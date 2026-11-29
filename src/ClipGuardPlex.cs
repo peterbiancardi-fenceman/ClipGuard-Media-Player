@@ -2411,6 +2411,15 @@ namespace ClipGuard
         void ApplyLowLatency()
         {
             try { Environment.SetEnvironmentVariable("CLIPGUARD_LOW_LATENCY", LowLatency() ? "1" : null); } catch (Exception) { }
+            try { Environment.SetEnvironmentVariable("CLIPGUARD_FRAME_LOCK", FrameLock() ? "1" : null); } catch (Exception) { }   // 1.2.1
+        }
+        // 1.2.1: Frame lock: films from the library are timed to the display's refreshes, each frame
+        // aimed at its own refresh, so they no longer land on whichever comes first. On by default.
+        bool FrameLock() { return Ini("FrameLock", "1") != "0"; }
+        bool IsFrameLockRow()
+        {
+            string[] r = SettingsRows();
+            return setIdx >= 0 && setIdx < r.Length && r[setIdx].StartsWith("Frame lock\t", StringComparison.Ordinal);
         }
         bool IsLowLatencyRow()
         {
@@ -2808,6 +2817,7 @@ namespace ClipGuard
                 "Menu sounds\t" + new[] { "Off", "Soft", "Normal" }[MenuSoundLevel()] + "   (Left / Right)"
                 , "Low latency\t" + (LowLatency() ? "On" : "Off") + "   (Video Processor, for lip sync; Left / Right)"   // 1.1.0
                 , "48 Hz for films\t" + (Films48() ? "On" : "Off") + "   (23.976 at 47.952 Hz; Enter: test it, Left / Right: Off)"   // 1.2.0
+                , "Frame lock\t" + (FrameLock() ? "On" : "Off") + "   (films from the library; Left / Right)"   // 1.2.1
                 , "About\tVersion, build and this PC   (Enter)"   // 2.89.1
                 };
 #else
@@ -2963,6 +2973,11 @@ namespace ClipGuard
                 ApplyLowLatency();
             }
             else if (k == Keys.Enter && IsFilms48Row()) T48Start();   // 1.2.0
+            else if ((k == Keys.Left || k == Keys.Right) && IsFrameLockRow())
+            {
+                SetIni("FrameLock", FrameLock() ? "0" : "1");   // 1.2.1
+                ApplyLowLatency();
+            }
             else if ((k == Keys.Left || k == Keys.Right) && IsFilms48Row())
             {
                 if (Films48()) SetIni("Films48", "0");
@@ -7746,7 +7761,8 @@ namespace ClipGuard
                 { int ii = i; Hit(r, delegate { navFocus = false; setIdx = ii; }); }   // 0.9.2: mouse
                 if (!navFocus && i == setIdx) Focus(g, r);
             }
-            string help = IsFilms48Row() ? "23.976 films and the Video Processor at 23.976 play at 47.952 Hz, each frame shown twice, so a late frame slips half a frame instead of a whole one. Needs an NVIDIA graphics card and a display that accepts 48 Hz. Enter tries it for 15 s: OK keeps it. Left / Right turns it off."
+            string help = IsFrameLockRow() ? "Films from the library are timed to the display's refreshes: each frame is aimed at its own refresh instead of landing on whichever comes first, so motion stays even. The picture is about 11 ms later. Off: the old timing. Works at once."
+                : IsFilms48Row() ? "23.976 films and the Video Processor at 23.976 play at 47.952 Hz, each frame shown twice, so a late frame slips half a frame instead of a whole one. Needs an NVIDIA graphics card and a display that accepts 48 Hz. Enter tries it for 15 s: OK keeps it. Left / Right turns it off."
                 : IsLowLatencyRow() ? "Video Processor shows each captured frame as soon as it is ready instead of on a schedule set when the capture starts, so the picture is less behind the sound (about 35 ms in the PC instead of about 150). No frame is dropped. The banner's Latency line shows the time. Off: as before. Works at once (the picture may pause for a moment when it changes)."
                 : IsAboutRow() ? "The player's version and build, this PC and its connections. Enter shows them; Copy puts them on the clipboard for a GitHub issue." : SetRow() == 0 ? HelpDelay() : SetRow() == 2
                 ? "Plays a flash with a beep. Left / Right moves the sound 10 ms; Enter keeps it, Esc cancels. Do it once with look-ahead Off (F7 menu)."

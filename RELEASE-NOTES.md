@@ -1,12 +1,8 @@
-**ClipGuard Media Player 1.2.0.** Download **ClipGuard Media Player Setup 1.2.0.exe** below and run it (no administrator rights needed). It installs over 1.1.0 and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.2.1.** Download **ClipGuard Media Player Setup 1.2.1.exe** below and run it (no administrator rights needed). It installs over 1.2.0 and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
 
-**New in 1.2.0**
+**New in 1.2.1**
 
-- **48 Hz for films:** 23.976 films and Video Processor can play at 47.952 Hz, with each frame shown twice, for smoother playback with fewer skipped frames. Settings > 48 Hz for films runs a 15-second test, and OK keeps it. Needs an NVIDIA graphics card and a projector that accepts 48 Hz.
-- **Low latency:** Video Processor now catches up if it falls a frame behind, instead of staying behind.
-- **Info banner (F6):** moves onto the picture once a letterboxed film starts.
-- **Library:** covers have depth, with a shadow, and the selected cover comes forward.
-- **Settings:** long lists scroll, and the help text no longer gets cut off.
+- **Frame lock (smoother film playback):** films from the library are now timed to the display's refreshes. Before, each frame landed on whichever refresh came first, so small timing jitter could make frames hitch, most noticeably at 48 Hz. Now each frame is aimed at its own refresh, so motion stays even. On by default; Settings > Frame lock turns it off. The picture is about 11 ms later than before.
 
 Video Processor needs an unencrypted HDMI signal.
 
