@@ -468,6 +468,103 @@ namespace ClipGuard
     // 2.92.0: the graphics card's output range (Full / Limited), as NVIDIA's control panel sets
     // it, read through NVAPI's colour control for the display the player is on. 0 when there is
     // no NVIDIA driver or it can't be read, so the banner says nothing rather than guess.
+    // 1.2.0: an NVIDIA custom resolution (NVAPI, IDs and layouts from NVIDIA's nvapi.h):
+    // NvAPI_DISP_GetTiming works out the timing (CVT reduced blanking, the timing both test
+    // projectors accepted at 48 Hz), NvAPI_DISP_TryCustomDisplay shows it without saving,
+    // then SaveCustomDisplay keeps it (on this monitor only) or RevertCustomDisplayTrial
+    // goes back. NV_TIMING_INPUT 32 bytes, NV_TIMING 96, NV_CUSTOM_DISPLAY 144 (timing at 44).
+    static class NvCustom
+    {
+        [DllImport("nvapi64.dll", EntryPoint = "nvapi_QueryInterface", CallingConvention = CallingConvention.Cdecl)]
+        static extern IntPtr QueryInterface(uint id);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int InitFn();
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int IdByNameFn([MarshalAs(UnmanagedType.LPStr)] string name, out uint id);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int TimingFn(uint id, IntPtr input, IntPtr timing);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int TryFn(ref uint ids, uint count, IntPtr cust);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int SaveFn(ref uint ids, uint count, uint outputOnly, uint monitorOnly);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int RevertFn(ref uint ids, uint count);
+        static bool tried, ok;
+        static IdByNameFn idByName; static TimingFn timing; static TryFn tryFn; static SaveFn save; static RevertFn revert;
+
+        static bool Init()
+        {
+            lock (typeof(NvCustom))
+            {
+                if (!tried)
+                {
+                    tried = true;
+                    try
+                    {
+                        IntPtr pi = QueryInterface(0x0150E828), pn = QueryInterface(0xAE457190), pt = QueryInterface(0x175167E9),
+                            py = QueryInterface(0x1F7DB630), ps = QueryInterface(0x49882876), pr = QueryInterface(0xCBBD40F0);
+                        if (pi == IntPtr.Zero || pn == IntPtr.Zero || pt == IntPtr.Zero || py == IntPtr.Zero || ps == IntPtr.Zero || pr == IntPtr.Zero) return false;
+                        if (((InitFn)Marshal.GetDelegateForFunctionPointer(pi, typeof(InitFn)))() != 0) return false;
+                        idByName = (IdByNameFn)Marshal.GetDelegateForFunctionPointer(pn, typeof(IdByNameFn));
+                        timing = (TimingFn)Marshal.GetDelegateForFunctionPointer(pt, typeof(TimingFn));
+                        tryFn = (TryFn)Marshal.GetDelegateForFunctionPointer(py, typeof(TryFn));
+                        save = (SaveFn)Marshal.GetDelegateForFunctionPointer(ps, typeof(SaveFn));
+                        revert = (RevertFn)Marshal.GetDelegateForFunctionPointer(pr, typeof(RevertFn));
+                        ok = true;
+                    }
+                    catch (Exception) { ok = false; }   // no NVIDIA driver (nvapi64.dll missing)
+                }
+                return ok;
+            }
+        }
+
+        // Shows w x h at hz on the display (not saved). "" when it is showing, else why not.
+        public static string Try(string device, int w, int h, float hz)
+        {
+            try
+            {
+                if (!Init()) return "not an NVIDIA graphics card (or its driver has no NVAPI)";
+                uint id;
+                int rc = idByName(device, out id);
+                if (rc != 0) return "NVAPI does not know the display (" + rc + ")";
+                IntPtr ti = Marshal.AllocHGlobal(32), tm = Marshal.AllocHGlobal(96), cd = Marshal.AllocHGlobal(144);
+                try
+                {
+                    for (int i = 0; i < 32; i++) Marshal.WriteByte(ti, i, 0);
+                    for (int i = 0; i < 96; i++) Marshal.WriteByte(tm, i, 0);
+                    for (int i = 0; i < 144; i++) Marshal.WriteByte(cd, i, 0);
+                    Marshal.WriteInt32(ti, 0, 32 | (1 << 16));          // NV_TIMING_INPUT_VER
+                    Marshal.WriteInt32(ti, 4, w);
+                    Marshal.WriteInt32(ti, 8, h);
+                    Marshal.WriteInt32(ti, 12, BitConverter.ToInt32(BitConverter.GetBytes(hz), 0));
+                    Marshal.WriteInt32(ti, 28, 6);                      // NV_TIMING_OVERRIDE_CVT_RB
+                    rc = timing(id, ti, tm);
+                    if (rc != 0) return "the driver could not work out a timing (" + rc + ")";
+                    Marshal.WriteInt32(cd, 0, 144 | (1 << 16));         // NV_CUSTOM_DISPLAY_VER
+                    Marshal.WriteInt32(cd, 4, w);
+                    Marshal.WriteInt32(cd, 8, h);
+                    Marshal.WriteInt32(cd, 12, 32);                     // depth
+                    Marshal.WriteInt32(cd, 16, 0);                      // NV_FORMAT_UNKNOWN
+                    float[] f = { 0f, 0f, 1f, 1f, 1f, 1f };             // srcPartition, xRatio, yRatio
+                    for (int i = 0; i < f.Length; i++) Marshal.WriteInt32(cd, 20 + 4 * i, BitConverter.ToInt32(BitConverter.GetBytes(f[i]), 0));
+                    byte[] t = new byte[96];
+                    Marshal.Copy(tm, t, 0, 96);
+                    Marshal.Copy(t, 0, cd + 44, 96);
+                    rc = tryFn(ref id, 1, cd);
+                    return rc == 0 ? "" : "the driver refused the mode (" + rc + ")";
+                }
+                finally { Marshal.FreeHGlobal(ti); Marshal.FreeHGlobal(tm); Marshal.FreeHGlobal(cd); }
+            }
+            catch (Exception ex) { return ex.Message; }
+        }
+
+        public static bool Save(string device)
+        {
+            try { uint id; return Init() && idByName(device, out id) == 0 && save(ref id, 1, 0, 1) == 0; }
+            catch (Exception) { return false; }
+        }
+
+        public static void Revert(string device)
+        {
+            try { uint id; if (Init() && idByName(device, out id) == 0) revert(ref id, 1); }
+            catch (Exception) { }
+        }
+    }
+
     static class NvRange
     {
         [DllImport("nvapi64.dll", EntryPoint = "nvapi_QueryInterface", CallingConvention = CallingConvention.Cdecl)]

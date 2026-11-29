@@ -814,7 +814,7 @@ namespace ClipGuard
             // while the player covers the screen, it comes back (not while a panel is open).
             focusTimer = new System.Windows.Forms.Timer();
             focusTimer.Interval = 300;
-            focusTimer.Tick += delegate { KeepFocus(); MenuAudioTick(); };   // 2.86.1: menu sound stream
+            focusTimer.Tick += delegate { KeepFocus(); MenuAudioTick(); T48Tick(); };   // 2.86.1: menu sound stream; 1.2.0: the 48 Hz test
             focusTimer.Start();
 #endif
 
@@ -1842,6 +1842,7 @@ namespace ClipGuard
             if (calState != 0) { CalDlgKey(keyData); Invalidate(); return true; }   // typing: no remote mapping
 #endif
             Keys tk = Remote.Translate(remote, keyData);
+            if (t48State != 0) { T48Key(tk); Invalidate(); return true; }   // 1.2.0: the 48 Hz test's answer
             if (OnKey(tk)) { MenuSound(tk & Keys.KeyCode); Invalidate(); return true; }   // 2.86.0: menu sounds
             return base.ProcessCmdKey(ref msg, keyData);
         }
@@ -2416,6 +2417,132 @@ namespace ClipGuard
             string[] r = SettingsRows();
             return setIdx >= 0 && setIdx < r.Length && r[setIdx].StartsWith("Low latency\t", StringComparison.Ordinal);
         }
+#if PLAYER
+        // ---- 1.2.0: 48 Hz for films ----------------------------------------------------------------
+        // 23.976 films (and the Video Processor at 23.976) play at 47.952 Hz, two refreshes per film
+        // frame, so a late frame slips half a frame instead of a whole one. Turned on by its test
+        // (Enter): an existing 4K 47.952/48 Hz mode, or an NVIDIA custom resolution (CVT reduced
+        // blanking), shown for 15 s; OK keeps it (saved), anything else or the time running out
+        // goes back. ini [MediaPlayer] Films48=0/1.
+        bool Films48() { return Ini("Films48", "0") == "1"; }
+        bool IsRowNamed(string name)
+        {
+            string[] r = SettingsRows();
+            return setIdx >= 0 && setIdx < r.Length && r[setIdx].StartsWith(name + "\t", StringComparison.Ordinal);
+        }
+        bool IsFilms48Row() { return IsRowNamed("48 Hz for films"); }
+
+        int t48State;          // 0 no test, 1 an existing mode on trial, 2 an NVIDIA custom mode on trial
+        DateTime t48Until;
+
+        // A 4K mode at 47.952 Hz (Windows reports 47) or 48 Hz with the desktop's colour depth.
+        bool Has48(string dev, out DEVMODE found)
+        {
+            found = NewMode();
+            DEVMODE cur = NewMode();
+            if (!EnumDisplaySettingsW(dev, ENUM_CURRENT_SETTINGS, ref cur)) return false;
+            foreach (int hz in new[] { 47, 48 })
+                for (int i = 0; ; i++)
+                {
+                    DEVMODE m = NewMode();
+                    if (!EnumDisplaySettingsW(dev, i, ref m)) break;
+                    if (m.dmPelsWidth == 3840 && m.dmPelsHeight == 2160 && m.dmDisplayFrequency == hz && m.dmBitsPerPel == cur.dmBitsPerPel) { found = m; return true; }
+                }
+            return false;
+        }
+
+        // The library's own message box (Say only shows over a playing film).
+        void Msg48(string text) { message = text; Invalidate(); }
+
+        // The display is at 4K 47.952 (47) or 48 Hz now.
+        bool Cur48(string dev)
+        {
+            DEVMODE cur = NewMode();
+            return EnumDisplaySettingsW(dev, ENUM_CURRENT_SETTINGS, ref cur) && cur.dmPelsWidth == 3840 && cur.dmPelsHeight == 2160
+                && (cur.dmDisplayFrequency == 47 || cur.dmDisplayFrequency == 48);
+        }
+
+        void T48Start()
+        {
+            string dev = FrmDevice();
+            if (Cur48(dev))
+            {
+                SetIni("Films48", "1");   // already there, nothing to test
+                Msg48("The display is already at 4K 47.952 Hz. 48 Hz for films is On.");
+                return;
+            }
+            DEVMODE m;
+            if (Has48(dev, out m))
+            {
+                DEVMODE set = m;
+                set.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+                int rc = ChangeDisplaySettingsExW(dev, ref set, IntPtr.Zero, CDS_FULLSCREEN, IntPtr.Zero);
+                if (rc != 0) { Msg48("Windows did not switch to 48 Hz (" + rc + ")."); return; }
+                t48State = 1;
+            }
+            else
+            {
+                string why = NvCustom.Try(dev, 3840, 2160, 47.952f);
+                if (why.Length > 0)
+                {
+                    Msg48("48 Hz could not be tried: " + why + ". Add 3840 x 2160 at 47.952 Hz (CVT reduced blank) as a custom resolution in NVIDIA Control Panel, then test again.");
+                    return;
+                }
+                t48State = 2;
+            }
+            t48Until = DateTime.Now.AddSeconds(15);
+            T48Tick();
+        }
+
+        void T48Tick()
+        {
+            if (t48State == 0) return;
+            int left = (int)Math.Ceiling((t48Until - DateTime.Now).TotalSeconds);
+            if (left <= 0) { T48End(false); return; }
+            Msg48("48 Hz test: if you can see this, press OK to keep it. Any other button goes back. Going back in " + left + " s.");
+        }
+
+        void T48Key(Keys k)
+        {
+            T48End((k & Keys.KeyCode) == Keys.Enter);
+        }
+
+        void T48End(bool keep)
+        {
+            string dev = FrmDevice();
+            int st = t48State;
+            t48State = 0;
+            if (!keep)
+            {
+                if (st == 2) NvCustom.Revert(dev);
+                else try { ChangeDisplaySettingsExW(dev, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero); } catch (Exception) { }
+                Bt2020Later(dev);
+                Msg48("Back to the mode before. 48 Hz for films stays " + (Films48() ? "On." : "Off."));
+                return;
+            }
+            bool saved = st != 2 || NvCustom.Save(dev);
+            DEVMODE m;
+            if (Has48(dev, out m))
+            {
+                DEVMODE set = m;
+                set.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+                try { ChangeDisplaySettingsExW(dev, ref set, IntPtr.Zero, 1 /* CDS_UPDATEREGISTRY */, IntPtr.Zero); } catch (Exception) { }
+            }
+            SetIni("Films48", "1");
+            Bt2020Later(dev);
+            Msg48(saved ? "48 Hz kept: 23.976 films now play at 47.952 Hz." : "48 Hz shows, but the NVIDIA driver did not save it. Add it in NVIDIA Control Panel to keep it.");
+        }
+#else
+        bool Films48() { return false; }
+        bool IsFilms48Row() { return false; }
+        int t48State = 0;
+        void T48Tick() { }
+        void T48Key(Keys k) { }
+        void T48Start() { }
+        bool Cur48(string dev) { return false; }
+        void Msg48(string text) { }
+        string FrmDevice() { return ""; }
+#endif
 
 #if PLAYER
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
@@ -2680,6 +2807,7 @@ namespace ClipGuard
                 "Theme\t" + ThemeNames[themeIdx] + "   (Left / Right)",
                 "Menu sounds\t" + new[] { "Off", "Soft", "Normal" }[MenuSoundLevel()] + "   (Left / Right)"
                 , "Low latency\t" + (LowLatency() ? "On" : "Off") + "   (Video Processor, for lip sync; Left / Right)"   // 1.1.0
+                , "48 Hz for films\t" + (Films48() ? "On" : "Off") + "   (23.976 at 47.952 Hz; Enter: test it, Left / Right: Off)"   // 1.2.0
                 , "About\tVersion, build and this PC   (Enter)"   // 2.89.1
                 };
 #else
@@ -2833,6 +2961,13 @@ namespace ClipGuard
             {
                 SetIni("LowLatency", LowLatency() ? "0" : "1");   // 1.1.0
                 ApplyLowLatency();
+            }
+            else if (k == Keys.Enter && IsFilms48Row()) T48Start();   // 1.2.0
+            else if ((k == Keys.Left || k == Keys.Right) && IsFilms48Row())
+            {
+                if (Films48()) SetIni("Films48", "0");
+                else if (Cur48(FrmDevice())) SetIni("Films48", "1");   // already at 48 Hz
+                else Msg48("The display is not at 48 Hz yet. Press Enter on this row to test it.");
             }
             else if ((k == Keys.Left || k == Keys.Right) && SetRow() == 0)
             {
@@ -3779,7 +3914,7 @@ namespace ClipGuard
         void DrawPicture(Graphics g)
         {
             const float rowH = 50;
-            int vis = 13;
+            int vis = 12;   // 1.2.0: was 13 (kHelpY)
             if (picSec < 0)
             {
                 List<int> secs = PicSections();
@@ -3794,7 +3929,7 @@ namespace ClipGuard
                     { int ii = i; Hit(rr, delegate { navFocus = false; picIdx = ii; }); }
                     if (!navFocus && i == picIdx) Focus(g, rr);
                 }
-                TextBox(g, "Enter opens a section; Back returns here. Changes are used when a film or Video Processor next starts.", 20, false, Grey, new RectangleF(96, 924, 1728, 90));
+                TextBox(g, "Enter opens a section; Back returns here. Changes are used when a film or Video Processor next starts.", 20, false, Grey, new RectangleF(96, kHelpY, 1728, 90));
                 return;
             }
             List<int> rows = UnpluggedSettings.SectionRows(picSec);
@@ -3819,7 +3954,7 @@ namespace ClipGuard
                 if (!navFocus && i == picIdx) Focus(g, rr);
             }
             string help = picIdx < rows.Count ? UnpluggedSettings.PRows[rows[picIdx]].Help : "";
-            TextBox(g, help + "   Left / Right changes it; Back: sections.", 20, false, Grey, new RectangleF(96, 924, 1728, 90));
+            TextBox(g, help + "   Left / Right changes it; Back: sections.", 20, false, Grey, new RectangleF(96, kHelpY, 1728, 90));
         }
 
         // ---- 2.65.0: frame rate matching -----------------------------------------------------
@@ -3857,10 +3992,12 @@ namespace ClipGuard
         static DEVMODE NewMode() { DEVMODE d = new DEVMODE(); d.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE)); return d; }
 
         // Windows' whole-number rates: 23 = 23.976, 59 = 59.94.
-        static int[] FrmTargets(double fps)
+        // 1.2.0: with 48 Hz for films, 23.976 and 24 go to 47.952 / 48 Hz first.
+        int[] FrmTargets(double fps)
         {
-            if (Math.Abs(fps - 23.976) < 0.02) return new[] { 23, 24 };
-            if (Math.Abs(fps - 24.0) < 0.02) return new[] { 24, 23 };
+            bool f48 = Films48();
+            if (Math.Abs(fps - 23.976) < 0.02) return f48 ? new[] { 47, 48, 23, 24 } : new[] { 23, 24 };
+            if (Math.Abs(fps - 24.0) < 0.02) return f48 ? new[] { 48, 47, 24, 23 } : new[] { 24, 23 };
             if (Math.Abs(fps - 25.0) < 0.05) return new[] { 50, 25 };
             if (Math.Abs(fps - 29.97) < 0.05) return new[] { 59, 60 };
             if (Math.Abs(fps - 30.0) < 0.05) return new[] { 60, 59 };
@@ -4275,7 +4412,7 @@ namespace ClipGuard
             IPlayerHost h = PHost;
             int n = h != null ? h.TabRowCount() : 0;
             const float rowH = 50;
-            int vis = 14;
+            int vis = 13;   // 1.2.0: was 14 (kHelpY)
             int first = Math.Max(0, Math.Min(cgIdx - vis / 2, n - vis));
             for (int r = 0; r < vis && first + r < n; r++)
             {
@@ -4289,7 +4426,7 @@ namespace ClipGuard
                 if (!navFocus && i == cgIdx) Focus(g, rr);
             }
             string help = cgIdx < CgHelp.Length ? CgHelp[cgIdx] : "";
-            TextBox(g, help + "   Left / Right changes it now; F7 shows the same settings while watching.", 20, false, Grey, new RectangleF(96, 924, 1728, 90));
+            TextBox(g, help + "   Left / Right changes it now; F7 shows the same settings while watching.", 20, false, Grey, new RectangleF(96, kHelpY, 1728, 90));
         }
 
         // ---- 2.68.0: TV shows: a show's seasons and episodes ----------------------------------
@@ -7037,9 +7174,20 @@ namespace ClipGuard
             Txt(g, "Arrows: move    Enter: open    Esc: back    F4: Video Processor", 18, false, Grey, 96, 1036);
         }
 
-        void Poster(Graphics g, Movie m, int idx, float x, float y, float w, float h, bool sel)
+        // 1.2.0: depth on the covers: a soft shadow under each; the chosen one comes forward (6%
+        // bigger, growing upwards so its title stays clear, with a deeper shadow and a soft glow);
+        // the others step back a little (dimmed) while one in the same row or grid is chosen;
+        // rounded corners and a faint light along the top edge, as if lit from above.
+        void Poster(Graphics g, Movie m, int idx, float x, float y, float w, float h, bool sel, bool dimmed = false)
         {
+            if (sel) { x -= w * 0.03f; y -= h * 0.06f; w *= 1.06f; h *= 1.06f; }
             RectangleF r = new RectangleF(x, y, w, h);
+            float rad = Math.Max(6f, w * 0.035f);
+            if (sel) SoftShadow(g, r, 12, 2.2f, 24, h * 0.035f, Color.Black);
+            else SoftShadow(g, r, 8, 1.6f, 20, h * 0.02f, Color.Black);
+            if (sel) SoftShadow(g, r, 8, 2.5f, 10, 0, Color.White);   // the glow
+            GraphicsState gs = g.Save();
+            using (GraphicsPath clip = RoundRect(r, rad)) g.SetClip(clip, CombineMode.Intersect);
             Image im = Img(m, m.Poster, w > 300 ? 720 : 440, w > 300 ? 1080 : 660);   // 2.52.1: sharp on a 4K screen; 2.68.0: an episode shows its show's poster
             if (im != null) DrawFit(g, im, r);
             else
@@ -7053,7 +7201,39 @@ namespace ClipGuard
                 using (SolidBrush b = new SolidBrush(Yellow)) g.FillRectangle(b, x, y + h - 6, w * Math.Min(1f, (float)m.Offset / m.Duration), 6);
             }
             if (w < 330) { float yb = ResBadge(g, m.Res, x + w - 7, y + 7); HdrTag(g, m, x + w - 7, yb + 4); }   // 2.88.0; 2.89.0: and the HDR tag
-            if (sel) Focus(g, r);
+            using (LinearGradientBrush lb = new LinearGradientBrush(new RectangleF(x, y, w, h * 0.22f + 1), Color.FromArgb(46, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), LinearGradientMode.Vertical))
+                g.FillRectangle(lb, x, y, w, h * 0.22f);
+            if (dimmed) using (SolidBrush b = new SolidBrush(Color.FromArgb(70, 0, 0, 0))) g.FillRectangle(b, r);
+            g.Restore(gs);
+            SmoothingMode sm = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            if (!sel) using (GraphicsPath edge = RoundRect(r, rad)) using (Pen p = new Pen(Color.FromArgb(60, 255, 255, 255), 1.2f)) g.DrawPath(p, edge);
+            else
+            {
+                // the focus outline (white outside, yellow inside), rounded like the cover
+                RectangleF o = r; o.Inflate(6, 6);
+                RectangleF i2 = r; i2.Inflate(2.5f, 2.5f);
+                using (GraphicsPath po = RoundRect(o, rad + 6)) using (Pen pw = new Pen(Color.White, 3)) g.DrawPath(pw, po);
+                using (GraphicsPath pi = RoundRect(i2, rad + 2.5f)) using (Pen py = new Pen(Yellow, 5)) g.DrawPath(py, pi);
+            }
+            g.SmoothingMode = sm;
+        }
+
+        // 1.2.0: a soft shadow (or glow) around a cover: rounded rectangles growing outwards, each
+        // faint, so the middle builds up and the edge fades.
+        static void SoftShadow(Graphics g, RectangleF r, int layers, float step, int alpha, float dropY, Color c)
+        {
+            SmoothingMode sm = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(alpha, c)))
+                for (int i = layers; i >= 1; i--)
+                {
+                    RectangleF sr = r;
+                    sr.Offset(0, dropY);
+                    sr.Inflate(i * step, i * step);
+                    using (GraphicsPath p = RoundRect(sr, Math.Max(6f, r.Width * 0.035f) + i * step)) g.FillPath(b, p);
+                }
+            g.SmoothingMode = sm;
         }
 
         // 2.88.0: the film's resolution on its cover: a small chrome-rimmed plate in the top
@@ -7344,12 +7524,15 @@ namespace ClipGuard
             int col = Math.Min(homeCol[row], Math.Max(0, l.Count - 1));
             if (col < homeScroll[row]) homeScroll[row] = col;
             if (col >= homeScroll[row] + vis) homeScroll[row] = col - vis + 1;
+            bool chosen = active && !navFocus;   // 1.2.0: a cover in this row is chosen: the others step back, it is drawn last (on top)
+            float selX = 0;
             for (int i = homeScroll[row], k = 0; i < l.Count && k < vis; i++, k++)
             {
                 float x = 96 + k * (w + gap);
                 Movie m = l[i];
                 { int ii = i, rw = row; Hit(new RectangleF(x, y, w, h + 60), delegate { navFocus = false; homeRow = rw; homeCol[rw] = ii; }); }   // 0.9.2: mouse
-                Poster(g, m, i + row * 3, x, y, w, h, active && !navFocus && i == col);
+                if (chosen && i == col) selX = x;
+                else Poster(g, m, i + row * 3, x, y, w, h, false, chosen);
                 bool ep = m.Type == "episode";
                 TextBox(g, ep ? m.ShowTitle : m.Title, 20, true, Color.White, new RectangleF(x, y + h + 10, w, 28));
                 string sub = row == 0 && m.Duration > 0 && m.Offset > 0 ? DurText(m.Duration - m.Offset) + " left" : (m.Year > 0 && !ep ? m.Year.ToString(CultureInfo.InvariantCulture) : "");
@@ -7357,6 +7540,7 @@ namespace ClipGuard
                 if (m.Type == "show" && row == 3) sub = m.SeasonNum > 0 ? "Season " + m.SeasonNum.ToString(CultureInfo.InvariantCulture) + " added" : "New episodes";   // 2.71.0
                 Txt(g, sub, 18, false, Grey, x, y + h + 38);
             }
+            if (chosen && col >= homeScroll[row] && col < homeScroll[row] + vis && col < l.Count) Poster(g, l[col], col + row * 3, selX, y, w, h, true);
         }
 
         static string DurText(long ms)
@@ -7404,6 +7588,8 @@ namespace ClipGuard
             if (r < gridScroll) gridScroll = r;
             if (r >= gridScroll + rows) gridScroll = r - rows + 1;
             if (movies.Count == 0) { Txt(g, scr == Screen2.Shows ? "No TV shows found." : "No movies found.", 24, false, Grey, 96, top); return; }
+            bool chosen = !navFocus;   // 1.2.0: the others step back; the chosen cover is drawn last (on top)
+            float selX = -1, selY = 0;
             for (int i = gridScroll * Cols; i < movies.Count && i < (gridScroll + rows + 1) * Cols; i++)
             {
                 int rr = i / Cols - gridScroll, cc = i % Cols;
@@ -7411,13 +7597,15 @@ namespace ClipGuard
                 if (y > 1000) break;
                 Movie m = movies[i];
                 { int ii = i; Hit(new RectangleF(x, y, w, h + 60), delegate { navFocus = false; GIdx = ii; }); }   // 0.9.2: mouse
-                Poster(g, m, i, x, y, w, h, !navFocus && i == gridIdx);
+                if (chosen && i == gridIdx) { selX = x; selY = y; }
+                else Poster(g, m, i, x, y, w, h, false, chosen);
                 TextBox(g, m.Title, 20, true, Color.White, new RectangleF(x, y + h + 10, w, 28));
                 string sub = m.Type == "show" && m.LeafCount > 0
                     ? (m.ViewedLeafCount >= m.LeafCount ? "Watched" : (m.LeafCount - m.ViewedLeafCount).ToString(CultureInfo.InvariantCulture) + " unwatched")
                     : (m.Year > 0 ? m.Year.ToString(CultureInfo.InvariantCulture) : "");
                 Txt(g, sub, 18, false, Grey, x, y + h + 38);
             }
+            if (selX >= 0 && gridIdx < movies.Count) Poster(g, movies[gridIdx], gridIdx, selX, selY, w, h, true);
             using (SolidBrush fb = new SolidBrush(Bg)) g.FillRectangle(fb, 0, 1024, 1920, 56);   // 2.88.0: the footer on its own band (the third row ran under it)
             Txt(g, string.Format(CultureInfo.InvariantCulture, "{0}   \u00b7   {1} of {2}   (OK on the tab: sort)", SortLabel(), gridIdx + 1, movies.Count), 18, false, Grey, 1240, 1036);   // 2.86.1
         }
@@ -7528,13 +7716,29 @@ namespace ClipGuard
 #endif
         }
 
+        // 1.2.0: the help line under the long setting pages sits at kHelpY (was y 924, where its
+        // lower half could fall off the visible picture), with one row fewer above it.
+        const float kHelpY = 866;
+
+        int setTop;   // 1.2.0: the first settings row shown
         void DrawSettings(Graphics g)
         {
             string[] rows = SettingsRows();
-            for (int i = 0; i < rows.Length; i++)
+            // 1.2.0: at most 14 rows show; more rows scroll with the focus.
+            const int kShow = 14;
+            if (rows.Length <= kShow) setTop = 0;
+            else
+            {
+                if (setIdx < setTop) setTop = setIdx;
+                if (setIdx >= setTop + kShow) setTop = setIdx - kShow + 1;
+                setTop = Math.Max(0, Math.Min(setTop, rows.Length - kShow));
+                if (setTop > 0) Txt(g, "\u25B2 more", 18, false, Grey, 1700, 108);
+                if (setTop + kShow < rows.Length) Txt(g, "\u25BC more", 18, false, Grey, 1700, 136 + kShow * 50 - 2);
+            }
+            for (int i = setTop; i < rows.Length && i < setTop + kShow; i++)
             {
                 string[] p = rows[i].Split('\t');
-                float y = 136 + i * (rows.Length > 14 ? 50 : 54);   // 2.87.1: fourteen rows (2.86.0: 58 apart, 2.75.0: 64); 2.89.1: fifteen, 50 apart
+                float y = 136 + (i - setTop) * (rows.Length > 13 ? 50 : 54);   // 2.87.1: fourteen rows (2.86.0: 58 apart, 2.75.0: 64); 2.89.1: fifteen, 50 apart
                 RectangleF r = new RectangleF(96, y, 1728, 48);
                 using (SolidBrush b = new SolidBrush(Card)) g.FillRectangle(b, r);
                 Txt(g, p[0], 24, true, Color.White, 126, y + 9);
@@ -7542,7 +7746,8 @@ namespace ClipGuard
                 { int ii = i; Hit(r, delegate { navFocus = false; setIdx = ii; }); }   // 0.9.2: mouse
                 if (!navFocus && i == setIdx) Focus(g, r);
             }
-            string help = IsLowLatencyRow() ? "Video Processor shows each captured frame as soon as it is ready instead of on a schedule set when the capture starts, so the picture is less behind the sound (about 35 ms in the PC instead of about 150). No frame is dropped. The banner's Latency line shows the time. Off: as before. Works at once (the picture may pause for a moment when it changes)."
+            string help = IsFilms48Row() ? "23.976 films and the Video Processor at 23.976 play at 47.952 Hz, each frame shown twice, so a late frame slips half a frame instead of a whole one. Needs an NVIDIA graphics card and a display that accepts 48 Hz. Enter tries it for 15 s: OK keeps it. Left / Right turns it off."
+                : IsLowLatencyRow() ? "Video Processor shows each captured frame as soon as it is ready instead of on a schedule set when the capture starts, so the picture is less behind the sound (about 35 ms in the PC instead of about 150). No frame is dropped. The banner's Latency line shows the time. Off: as before. Works at once (the picture may pause for a moment when it changes)."
                 : IsAboutRow() ? "The player's version and build, this PC and its connections. Enter shows them; Copy puts them on the clipboard for a GitHub issue." : SetRow() == 0 ? HelpDelay() : SetRow() == 2
                 ? "Plays a flash with a beep. Left / Right moves the sound 10 ms; Enter keeps it, Esc cancels. Do it once with look-ahead Off (F7 menu)."
                 : (SetRow() == 3 ? "All servers shows the movies of every server together; or choose one."
@@ -7558,7 +7763,7 @@ namespace ClipGuard
 #else
                 : ""));
 #endif
-            Txt(g, help, 20, false, Grey, 96, 926);
+            TextBox(g, help, 20, false, Grey, new RectangleF(96, kHelpY, 1728, 90));   // 1.2.0: wraps
         }
 
         void DrawSignIn(Graphics g)
