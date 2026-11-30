@@ -1,8 +1,10 @@
-**ClipGuard Media Player 1.2.1.** Download **ClipGuard Media Player Setup 1.2.1.exe** below and run it (no administrator rights needed). It installs over 1.2.0 and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.2.2.** Download **ClipGuard Media Player Setup 1.2.2.exe** below and run it (no administrator rights needed). It installs over 1.2.1 and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
 
-**New in 1.2.1**
+**New in 1.2.2:** three fixes from Unplugged by spedagadi (github.com/spedagadi), brought into ClipGuard Media Player. Thanks to spedagadi.
 
-- **Frame lock (smoother film playback):** films from the library are now timed to the display's refreshes. Before, each frame landed on whichever refresh came first, so small timing jitter could make frames hitch, most noticeably at 48 Hz. Now each frame is aimed at its own refresh, so motion stays even. On by default; Settings > Frame lock turns it off. The picture is about 11 ms later than before.
+- **10-bit on 10-bit displays** (Unplugged 2.3.0): 8-bit sources are now processed and sent at 10-bit when the display link is 10-bit (they were 8-bit throughout).
+- **No flash when the ML grade turns on or off** (Unplugged 2.3.0): the first frame after the switch was drawn with reset settings.
+- **Video Processor: no reload after a short HDMI dropout** (Unplugged 2.2.0): when the signal comes back in the same format, capture carries on instead of rebuilding.
 
 Video Processor needs an unencrypted HDMI signal.
 
