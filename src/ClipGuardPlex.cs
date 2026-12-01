@@ -1010,6 +1010,7 @@ namespace ClipGuard
                 viewAcc.Write(180, Grey.ToArgb() & 0xFFFFFF);
                 viewAcc.Write(184, Yellow.ToArgb() & 0xFFFFFF);
                 viewAcc.Write(164, 1);
+                viewAcc.Write(188, RifePct());   // 1.2.3: RIFE 48p, 0 off, 10-100 strength
                 viewAcc.Write(4, ++viewSeq);
                 viewAcc.Write(0, 0x56574543);
             }
@@ -3849,6 +3850,7 @@ namespace ClipGuard
                 else if (key == "!calrun") { if (k == Keys.Enter) CalBegin(); }
 #if PLAYER
                 else if (key == "!clipbit") { SetIni("ClipBit", ((ClipBitMode() + 6 + dir) % 6).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 0.9.6
+                else if (key == "!rife") { SetRifePct((RifePct() + (dir < 0 ? 100 : 10)) % 110); }   // 1.2.3
                 else if (key == "!cbdetail") { SetIni("BitrateDetail", Math.Max(0, Math.Min(100, DetDetail() + dir * 5)).ToString(CultureInfo.InvariantCulture)); PublishView(); }
                 else if (key == "!cbgrain") { SetIni("BitrateGrain", Math.Max(0, Math.Min(100, DetGrain() + dir * 5)).ToString(CultureInfo.InvariantCulture)); PublishView(); }
                 else if (key == "!lensup")   // 0.9.6: Lightweight / Standard / Neural 2x first
@@ -3910,6 +3912,7 @@ namespace ClipGuard
             if (key == "!calrun") return "Press Enter";
 #if PLAYER
             if (key == "!clipbit") return ClipBitNames[ClipBitMode()];   // 0.9.6
+            if (key == "!rife") return RifePct() == 0 ? "Off" : RifePct().ToString(CultureInfo.InvariantCulture) + "%" + (RifePct() == 100 ? " (full)" : "");   // 1.2.3
             if (key == "!cbdetail") return DetDetail() == 0 ? "Off" : DetDetail().ToString(CultureInfo.InvariantCulture);
             if (key == "!cbgrain") return DetGrain() == 0 ? "Off" : DetGrain().ToString(CultureInfo.InvariantCulture);
             if (key == "!lensup") { int lu = LensUp(); return lu == 1 ? "Neural 2\u00d7 first" : (lu == 2 ? "Lightweight" : "Standard"); }
@@ -4775,6 +4778,7 @@ namespace ClipGuard
             long pos, dur;
             string st = Engine.State(out gen, out pos, out dur);
             FrmFilmTick(st);   // 2.65.0: frame rate matching
+            if ((tickN & 7) == 0) rifeDelay = RifeAudioMs();   // 1.2.3
             // Unplugged re-pushes its settings on every graph generation (a rebuild drops them).
             if (gen >= 1 && gen != pushedGen) { pushedGen = gen; UnpluggedSettings.Push(); }
             ApplyDelay();   // follows ClipGuard's look-ahead when it is changed in the F7 menu
@@ -4871,7 +4875,7 @@ namespace ClipGuard
         // lip sync test's change while it runs); LAV Audio does it, + = sound later.
         void ApplyDelay()
         {
-            int d = TotalDelay() + (lipSync ? lipDelta : 0);
+            int d = TotalDelay() + rifeDelay + (lipSync ? lipDelta : 0);   // 1.2.3: + RIFE 48p's
             if (d == sentDelay) return;
             sentDelay = d;
             Engine.Cmd("{\"a\":\"set\",\"sets\":\"audio.delay=" + d.ToString(CultureInfo.InvariantCulture) + "\"}");
@@ -4887,6 +4891,7 @@ namespace ClipGuard
         void DepthOpen()
         {
             if (PHost == null) return;
+            rifeOpen = false;   // 1.2.3
             depthOpen = true;
             DepthShow();
         }
@@ -4913,6 +4918,100 @@ namespace ClipGuard
             }
             depthOpen = false;   // any other key closes it and does what it does
             return PlayerKey(k, false, false);
+        }
+
+        // ---- 1.2.3: RIFE 48p ------------------------------------------------------------------
+        // Strength 0 off, 10-100 in tens = how far toward the halfway picture (100 = halfway).
+        int RifePct()
+        {
+            int n;
+            if (int.TryParse(Ini("RifePct", ""), NumberStyles.Integer, CultureInfo.InvariantCulture, out n)) return Math.Max(0, Math.Min(100, n / 10 * 10));
+            return 0;
+        }
+        bool RifeOn() { return RifePct() > 0; }
+        void SetRifePct(int v) { SetIni("RifePct", Math.Max(0, Math.Min(100, v)).ToString(CultureInfo.InvariantCulture)); PublishView(); }
+        // The sound held back with RIFE on: its pictures are shown 3 refreshes later (files only:
+        // the Video Processor's sound doesn't go through the PC).
+        int rifeDelay;
+        int RifeAudioMs()
+        {
+            if (!RifeOn() || capturing) return 0;
+            double fps = 0;
+            try { fps = EngineFps(false); } catch (Exception) { }
+            if (Math.Abs(fps - 23.976) > 0.02) return 0;
+            DEVMODE cur = NewMode();
+            if (!EnumDisplaySettingsW(FrmDevice(), ENUM_CURRENT_SETTINGS, ref cur) || cur.dmDisplayFrequency != 47) return 0;
+            return 63;
+        }
+        // Up while watching: the RIFE bar. Left / Right change it in tens; Up / Down / OK / Back close it.
+        bool rifeOpen;
+        DateTime rifeUntil;
+        void RifeOpen()
+        {
+            depthOpen = false;
+            rifeOpen = true;
+            RifeShow();
+        }
+        void RifeShow()
+        {
+            rifeUntil = DateTime.Now.AddSeconds(8);
+            msgUntil = DateTime.MinValue;
+            Kick();
+        }
+        bool RifeKey(Keys k)
+        {
+            if (k == Keys.Left || k == Keys.Right)
+            {
+                SetRifePct(RifePct() + (k == Keys.Right ? 10 : -10));
+                RifeShow();
+                return true;
+            }
+            if (k == Keys.Down || k == Keys.Up || k == Keys.Enter || k == Keys.Escape || k == Keys.Back || k == Keys.BrowserBack)
+            {
+                rifeOpen = false;
+                Kick();
+                return true;
+            }
+            rifeOpen = false;
+            return PlayerKey(k, false, false);
+        }
+        void DrawRifeBar(Graphics g, float W)
+        {
+            const float BW = 1880, Scale = 0.5f;
+            GraphicsState st = g.Save();
+            try
+            {
+                g.TranslateTransform((W - BW * Scale) / 2, 0);
+                g.ScaleTransform(Scale, Scale);
+                DrawRifeBarFull(g, BW);
+            }
+            finally { g.Restore(st); }
+        }
+        // drawn dim (nothing above about 20% signal), so the bar itself hardly moves the laser
+        void DrawRifeBarFull(Graphics g, float W)
+        {
+            Color dimWhite = Color.FromArgb(52, 52, 52), dimYellow = Color.FromArgb(54, 44, 6);
+            const float H = 164;
+            int v = RifePct();
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(8, 8, 10))) g.FillRectangle(b, 0, 0, W, H);
+            using (SolidBrush b = new SolidBrush(dimYellow)) g.FillRectangle(b, 0, H - 5, W, 5);
+            Txt(g, "RIFE 48P", 26, true, v > 0 ? dimYellow : dimWhite, 56, 16);
+            Txt(g, "\u25C0 \u25B6  adjust     OK closes", 24, true, dimWhite, W - 520, 18);
+            float y = 70, x = 56;
+            RectangleF bd = new RectangleF(x, y, 160, 66);
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(24, 25, 30))) g.FillRectangle(b, bd);
+            using (Pen p = new Pen(dimWhite, 4)) g.DrawRectangle(p, bd.X, bd.Y, bd.Width, bd.Height);
+            using (Font f = F(40, true)) using (SolidBrush b = new SolidBrush(dimWhite)) using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                g.DrawString(v == 0 ? "Off" : v.ToString(CultureInfo.InvariantCulture) + "%", f, b, bd, sf);
+            x += 160 + 50;
+            float tw = W - x - 80, ty = y + 23, th = 20;
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(18, 18, 22))) g.FillRectangle(b, x, ty, tw, th);
+            using (SolidBrush b = new SolidBrush(dimYellow)) g.FillRectangle(b, x, ty, tw * v / 100f, th);
+            using (Pen p = new Pen(dimWhite, 3)) g.DrawRectangle(p, x, ty, tw, th);
+            float kx = x + tw * v / 100f;
+            using (SolidBrush b = new SolidBrush(dimWhite)) g.FillEllipse(b, kx - 18, ty + th / 2 - 18, 36, 36);
+            using (SolidBrush b = new SolidBrush(BeeInk)) g.FillEllipse(b, kx - 11, ty + th / 2 - 11, 22, 22);
+            using (SolidBrush b = new SolidBrush(dimWhite)) g.FillEllipse(b, kx - 8, ty + th / 2 - 8, 16, 16);
         }
 
         void Say(string text) { Say(text, 2500); }
@@ -4949,7 +5048,7 @@ namespace ClipGuard
 
         bool PreviewOn() { return seekTarget >= 0 && DateTime.Now < seekHold; }
         bool BarOn() { return !lipSync && playing != null && (DateTime.Now < barUntil || PreviewOn()); }   // 0.9.4: not held up while paused
-        bool OverlayWanted() { return player != null && ((depthOpen && DateTime.Now < depthUntil) || DateTime.Now < msgUntil || DateTime.Now < rateUntil || BarOn() || menuOpen || (capturing && DateTime.Now < capUntil)); }
+        bool OverlayWanted() { return player != null && ((depthOpen && DateTime.Now < depthUntil) || (rifeOpen && DateTime.Now < rifeUntil) || DateTime.Now < msgUntil || DateTime.Now < rateUntil || BarOn() || menuOpen || (capturing && DateTime.Now < capUntil)); }
 
         long PosMs() { return PreviewOn() ? seekTarget / 10000 : Math.Max(0, lastPos); }
         long DurMs() { return Math.Max(lastDur, playing != null ? playing.Duration : 0); }
@@ -4962,6 +5061,8 @@ namespace ClipGuard
             if (menuOpen) return MenuKey(k);
             if (depthOpen && DateTime.Now > depthUntil) depthOpen = false;   // 2.94.0: closed itself after a while
             if (depthOpen && !ctrl) return DepthKey(k);
+            if (rifeOpen && DateTime.Now > rifeUntil) rifeOpen = false;   // 1.2.3
+            if (rifeOpen && !ctrl) return RifeKey(k);
             if (paused) ShowBar(3000);   // 0.9.4: any key while paused brings the bar back for 3 s
             if (lipSync)
             {
@@ -5008,7 +5109,7 @@ namespace ClipGuard
                         return true;
                     }
                 case Keys.Down: DepthOpen(); return true;   // 2.94.0: the Depth bar
-                case Keys.Up: return true;
+                case Keys.Up: RifeOpen(); return true;   // 1.2.3: the RIFE bar
                 case Keys.PageUp: case Keys.MediaPreviousTrack: ChapterJump(-1); return true;
                 case Keys.PageDown: case Keys.MediaNextTrack: ChapterJump(1); return true;
                 case Keys.Home: SeekTo(0); return true;
@@ -5451,7 +5552,7 @@ namespace ClipGuard
         {
             DateTime now = DateTime.Now;
             return BarOn() && !menuOpen && now >= msgUntil && now >= rateUntil && !(depthOpen && now < depthUntil)
-                && !(capturing && now < capUntil);
+                && !(rifeOpen && now < rifeUntil) && !(capturing && now < capUntil);
         }
 
         void DrawOverlay(Graphics g, Size size)
@@ -5470,6 +5571,7 @@ namespace ClipGuard
                 if (DateTime.Now < msgUntil) DrawMsg(g, W);
                 if (DateTime.Now < rateUntil) DrawRateCard(g, W);   // 0.9.6
                 if (depthOpen && DateTime.Now < depthUntil && PHost != null) DrawBeeBar(g, W);   // 2.95.0
+                if (rifeOpen && DateTime.Now < rifeUntil) DrawRifeBar(g, W);   // 1.2.3
                 if (capturing && DateTime.Now < capUntil) DrawCapCard(g, W);
             }
             catch (Exception) { }
@@ -6227,6 +6329,7 @@ namespace ClipGuard
                 new PRow(S_LUT, "out.lutLevels", "Display levels", new[] { "From LUT", "Manual" }, 0, "", "From LUT: SDR display nits, Static nits and Display black are the white and black the calibration measured. Manual: your own values. Changing one of those rows switches to Manual."),
                 new PRow(S_LUT, "!caldir", "Calibration folder", null, 0, "", "Put .ccss corrections here (any name; the calibration lets you pick one). The LUTs and reports are saved here too."),
                 new PRow(S_OUT, "!gamma", "Output gamma", null, 0, "", "Set it to your projector's gamma. 2.2 is Unplugged's own; 2.4 and BT.1886 re-encode the picture at the very end. With a calibration LUT on, the LUT sets the gamma and this is not used."),
+                new PRow(S_OUT, "!rife", "RIFE 48p (test)", null, 0, "", "23.976 films at 47.952 Hz get a new picture in between each pair of frames (RIFE v4.6 on the NVIDIA GPU with TensorRT), so 48 different pictures a second instead of each frame shown twice. Needs \"Set up RIFE.bat\" run once on this PC, Windows at a custom 3840 x 2160 47.952 Hz mode with Match frame rate off, Frame lock on and 10-bit output. 20-30% helps motion without the soap opera look; 100% is the smoothest. Also on the Up bar while a film plays. The sound is held back 63 ms to match (files); at a scene cut the earlier frame is shown again."),
                 new PRow(S_OUT, "!frm", "Match frame rate", null, 0, "", "Switches the graphics card's refresh rate to the film's or the capture source's (23.976, 24, 50, 59.94, 60) and back in the library."),
                 new PRow(S_OUT, "out.interpolate50", "Interpolate at 50%", null, 0, "", "Frame interpolation at 50 %."),
                 new PRow(S_OUT, "out.swapEffect", "Swap effect", new[] { "Discard", "Flip" }, 0, "", "How frames are handed to Windows."),

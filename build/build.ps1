@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path "$PSScriptRoot\..").Path
 $bin = Join-Path $repo '_bin'
 $renderer = 'C:\cgmp-renderer'
-$rendererBranch = 'clipguard-media-player'
+$rendererBranch = 'rife-1.2.3'   # TEMP test build
 
 function Step($name) { Write-Host "::group::$name" }
 function EndStep { Write-Host "::endgroup::" }
@@ -87,6 +87,10 @@ foreach ($f in 'onnxruntime.dll', 'xgb_gamma_model.plxgb', 'xgb_highlight_rollof
     Copy-Item "$renderer\Source\onnxrt\$f" "$app\filters\"
 }
 Copy-Item "$s\lipsync.mkv" $app
+# 1.2.3: RIFE 48p setup (uses the vs-mlrt files the user downloads; no NVIDIA files here)
+New-Item -ItemType Directory -Force "$app\rife" | Out-Null
+Copy-Item "$repo\rife\Set up RIFE.bat" $app
+Copy-Item "$repo\rife\set-up-rife.ps1", "$repo\rife\7zr.exe" "$app\rife\"
 Copy-Item "$repo\README.txt" $app
 Copy-Item "$repo\LICENSE" "$app\LICENSE.txt"
 Copy-Item "$repo\licenses\*" "$app\licenses\"

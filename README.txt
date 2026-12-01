@@ -14,6 +14,11 @@ ClipGuard menu, F5 calibration LUT off / on, A sound and subtitles, I the film's
 or info, Down ClipBee while watching (Left / Right change it), Alt+F4 (or Power >
 Close) close the player.
 
+RIFE 48p (test): smoother motion for 23.976 films on an NVIDIA RTX GPU. Run "Set up
+RIFE.bat" once after downloading the 4 vs-mlrt v15.16 files (see the guide on GitHub),
+use a custom 3840 x 2160 47.952 Hz mode with Match frame rate off, then Settings >
+RIFE 48p (20-30% is a good start). Up changes it while watching.
+
 Mouse: point to select, click to open, right-click back, the wheel moves up and down.
 While watching, a click is Play / Pause and a right-click is back.
 

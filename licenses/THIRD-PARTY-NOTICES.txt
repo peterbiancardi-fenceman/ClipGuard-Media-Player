@@ -72,6 +72,20 @@ Bundled components, each under its own licence:
       See blackmagic_sdk_notice.txt and decklink_sdk_license.txt. The DeckLink
       driver (Desktop Video) is installed by the user and is not included.
 
+  7-Zip (rife\7zr.exe), by Igor Pavlov
+      GNU LGPL. The official, unmodified 7zr.exe, used by "Set up RIFE.bat" to
+      unpack the RIFE files the user downloads. Source: https://www.7-zip.org
+
+  NVIDIA TensorRT headers (renderer source, Source\trt)
+      Apache License 2.0, NVIDIA Corporation. TensorRT itself is not included:
+      the user downloads it (vs-mlrt release) and it is subject to NVIDIA's
+      license.
+
+  RIFE (Real-Time Intermediate Flow Estimation), by hzwer
+      MIT license. Not included: "Set up RIFE.bat" uses the RIFE v4.6 model
+      from the vs-mlrt release the user downloads.
+      https://github.com/hzwer/Practical-RIFE, https://github.com/AmusementClub/vs-mlrt
+
 Trademarks: Plex, Dolby, DTS, Blackmagic Design, DeckLink, PlayStation and the
 names of projectors are trademarks of their owners, named only to describe what
 the player works with. ClipGuard Media Player is not made, endorsed or supported

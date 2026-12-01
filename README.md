@@ -97,6 +97,7 @@ Settings and logs are kept in `%LOCALAPPDATA%\ClipGuard`.
 | F5 | Calibration LUT off / on |
 | A | Sound and subtitles |
 | Down | ClipBee, while watching (Left / Right change it, Down closes it) |
+| Up | RIFE 48p strength, while watching (Left / Right change it, Up closes it) |
 | L | Lens upscale, while watching: Lightweight / Standard / Neural 2x first (works paused too) |
 | I | The film's bar (in a film); Info (in Video Processor) |
 | Alt+F4 | Close the player (or Power > Close ClipGuard Media Player) |
@@ -107,6 +108,46 @@ running time) and Show (all, or unwatched only); each remembers its own choice.
 Settings > About shows the version and build, your PC (Windows, processor, memory,
 graphics card and driver, display mode) and the Plex server; OK copies it to the
 clipboard for an issue.
+
+## RIFE 48p (test)
+
+Real-time frame interpolation for 23.976 films: a new picture is made between each
+pair of frames, so motion is smoother than showing each frame twice. Works when
+playing files and with the Video Processor. Needs a powerful NVIDIA RTX GPU (tested
+on an RTX 4070).
+
+**Setup (once)**
+1. Download these 4 files from
+   [vs-mlrt v15.16](https://github.com/AmusementClub/vs-mlrt/releases/tag/v15.16)
+   (about 3.5 GB in total) and put them in one folder (Downloads is found by itself):
+   - `vsmlrt-cuda.v15.16.7z.001`
+   - `vsmlrt-cuda.v15.16.7z.002`
+   - `VSTRT-Windows-x64.v15.16.7z`
+   - `models.v15.16.7z`
+2. Close the Media Player. Run **Set up RIFE.bat** from the ClipGuard Media Player
+   folder (it asks for the folder if the files aren't in Downloads). It builds RIFE
+   for your GPU; this takes a few minutes. Run it again if you change your GPU.
+3. Windows: make a custom 3840 x 2160 47.952 Hz resolution in the NVIDIA Control
+   Panel and use it. Leave Match frame rate **off**.
+4. Use 10-bit output and keep Frame lock on.
+
+**Strength**
+- Settings > RIFE 48p: Off, then 10% to 100%.
+- 20-30% is a good setting: it helps motion without the "soap opera" look. 100% is
+  the smoothest.
+- Also on the Up bar while a film plays.
+
+**Good to know**
+- RIFE adds GPU load on top of the upscaler. If playback stutters with RIFE on, choose
+  a lighter upscaler (for example RAVU instead of Neural) or use a faster GPU. On an
+  RTX 4070, Neural with RIFE was too much for 1080p sources; RAVU fit.
+- Scene cuts are detected: at a cut the earlier frame is shown instead of a blend of
+  two shots.
+- Still areas such as titles and on-screen text keep the full-resolution picture.
+- Sound is delayed automatically to match when playing files.
+- Video Processor: with RIFE on, set lip sync on your processor or receiver; the PC
+  can't delay that sound.
+- The log's `# frame lock:` line shows what RIFE made.
 
 ## Mouse
 
@@ -188,6 +229,8 @@ It also uses:
 - SSimDownscaler by igv (LGPL v3)
 - JointBilateral and CfL chroma upsampling by Artoriuz (MIT)
 - Ultralytics YOLO models (AGPL v3)
+- RIFE by hzwer (MIT), set up from the vs-mlrt release the user downloads; NVIDIA
+  TensorRT (downloaded by the user, NVIDIA's license); 7-Zip's 7zr.exe (LGPL)
 
 Full notices are in [licenses/THIRD-PARTY-NOTICES.txt](licenses/THIRD-PARTY-NOTICES.txt) and
 in the `licenses` folder of every install.
