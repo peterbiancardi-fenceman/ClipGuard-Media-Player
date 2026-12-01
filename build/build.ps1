@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path "$PSScriptRoot\..").Path
 $bin = Join-Path $repo '_bin'
 $renderer = 'C:\cgmp-renderer'
-$rendererBranch = 'rife-1.2.3'   # TEMP test build
+$rendererBranch = 'clipguard-media-player'
 
 function Step($name) { Write-Host "::group::$name" }
 function EndStep { Write-Host "::endgroup::" }
