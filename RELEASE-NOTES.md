@@ -1,6 +1,11 @@
-**ClipGuard Media Player 1.2.3.** Download **ClipGuard Media Player Setup 1.2.3.exe** below and run it (no administrator rights needed). It installs over 1.2.2 and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.2.4.** Download **ClipGuard Media Player Setup 1.2.4.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
 
-## New: RIFE 48p (test)
+## Fixes in 1.2.4 (RIFE 48p)
+- Turning RIFE on in the middle of a film (Up bar) no longer risks stutter until the next film.
+- The extra frame queue RIFE uses is put back when RIFE is turned off.
+- If RIFE keeps failing (for example after a driver problem), it turns itself off and says so in the log.
+
+## RIFE 48p (test), new in 1.2.3
 
 Real-time frame interpolation for 23.976 films: a new picture is made between each pair of frames, so motion is smoother than showing each frame twice. Works when playing files and with the Video Processor. Needs a powerful NVIDIA RTX GPU (tested on an RTX 4070).
 
