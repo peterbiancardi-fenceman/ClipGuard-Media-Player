@@ -1,4 +1,7 @@
-**ClipGuard Media Player 1.2.4.** Download **ClipGuard Media Player Setup 1.2.4.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.2.5.** Download **ClipGuard Media Player Setup 1.2.5.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## Fix in 1.2.5
+- Titan Noir Max Predictive: brightness flicker in white areas and on credits is fixed. A highlight setting (the keep-band) switched on and off with every small change in the predicted laser level; it is off again.
 
 ## Fixes in 1.2.4 (RIFE 48p)
 - Turning RIFE on in the middle of a film (Up bar) no longer risks stutter until the next film.
