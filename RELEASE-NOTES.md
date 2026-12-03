@@ -1,4 +1,14 @@
-**ClipGuard Media Player 1.4.0.** Download **ClipGuard Media Player Setup 1.4.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.5.0.** Download **ClipGuard Media Player Setup 1.5.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.5.0: lens colour fringe correction
+
+An anamorphic lens bends red, green and blue slightly differently, so white edges get red and blue fringes, mostly towards the sides of the screen. 1.5.0 corrects it zone by zone.
+
+- **Colour fringe (lens)...** (Settings > Picture): plays a scope test pattern (grid lines and 15 numbered rings) stretched for your lens, with a panel that stays on screen.
+- **15 zones (5 x 3).** Pick a zone, then RED or BLUE, and move it with the arrows in quarter-pixel steps (hold for faster) until the white lines have no coloured edges. Green stays put. The correction is smooth between zones.
+- **The panel:** the zone map (a dot marks zones already set), the values, RED / BLUE, Undo zone, Zero zone, Save & exit and Cancel. It moves to the other side of the screen so it never covers the zone you're on. Remote (arrows, OK, Back, Play/Pause switches red and blue, Stop undoes the zone) or mouse.
+- **Applies everywhere:** films, Video Processor, and the player's own menus and on-screen bar. It runs after the screen geometry, so set the geometry first, with the lens where you watch.
+- **Colour fringe correction** turns it on or off; **Reset colour fringe** clears every zone. Saved with the screen settings.
 
 ## New in 1.4.0
 - **Separate subtitle files.** SRT, ASS, SSA and VTT subtitle files Plex has for a film now show in the Subtitles menu (A, or Menu on a remote) after the film's own tracks. Picking one fetches it from your Plex server and shows it. If Plex has one chosen for the film, it is on from the start. Picture subtitle files (SUP, IDX/SUB) are not supported.

@@ -990,6 +990,8 @@ namespace ClipGuard
             public int Lens, Screen = 240, Mode;   // Mode: 0 Auto, 1 Scope, 2 Not scope
             public bool GeoOn = true;
             public int[] Pt = new int[24];
+            public bool CaOn = true;            // 1.5.0: lens colour fringe correction
+            public int[] Ca = new int[60];      // 5 x 3 zones, row by row: red x, y, blue x, y (1/100 px at 4K; + right / down)
         }
         static readonly int[] LensVals = { 0, 125, 133, 150 };
         ScreenProf scrProf = new ScreenProf();
@@ -1019,6 +1021,13 @@ namespace ClipGuard
                         else if (k == "shape" && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out n)) p.Mode = Math.Max(0, Math.Min(2, n));
                         else if (k == "geometry") p.GeoOn = v != "0";
                         else if (k == "layout" && v == "2") layout2 = true;   // 0.9.5
+                        else if (k == "fringe") p.CaOn = v != "0";   // 1.5.0
+                        else if (k == "fringe_zones")
+                        {
+                            string[] parts = v.Split(',');
+                            for (int i = 0; i < 60 && i < parts.Length; i++)
+                                if (int.TryParse(parts[i].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out n)) p.Ca[i] = Math.Max(-800, Math.Min(800, n));
+                        }
                         else if (k == "points")
                         {
                             string[] parts = v.Split(',');
@@ -1038,8 +1047,9 @@ namespace ClipGuard
             try
             {
                 Directory.CreateDirectory(CalDir);
-                List<string> pts = new List<string>();
+                List<string> pts = new List<string>(), cas = new List<string>();
                 foreach (int v in scrProf.Pt) pts.Add(v.ToString(CultureInfo.InvariantCulture));
+                foreach (int v in scrProf.Ca) cas.Add(v.ToString(CultureInfo.InvariantCulture));
                 File.WriteAllLines(ScreenFile(), new[] {
                     "; ClipGuard screen: anamorphic lens and 12-point geometry",
                     "lens=" + scrProf.Lens.ToString(CultureInfo.InvariantCulture),
@@ -1047,7 +1057,9 @@ namespace ClipGuard
                     "shape=" + scrProf.Mode.ToString(CultureInfo.InvariantCulture),
                     "geometry=" + (scrProf.GeoOn ? "1" : "0"),
                     "layout=2",
-                    "points=" + string.Join(",", pts.ToArray()) });
+                    "points=" + string.Join(",", pts.ToArray()),
+                    "fringe=" + (scrProf.CaOn ? "1" : "0"),   // 1.5.0: lens colour fringe, 5 x 3 zones (red x, y, blue x, y in 1/100 px at 4K)
+                    "fringe_zones=" + string.Join(",", cas.ToArray()) });
             }
             catch (Exception) { }
             PublishView();
@@ -1098,6 +1110,10 @@ namespace ClipGuard
             for (int i = 0; i < 3; i++) a.Write(272 + i * 4, on ? (float)gmY[i] : 0f);
             a.Write(284, on ? (float)gmPrims.Gamma : 0f);
             a.Write(288, gmPrims != null && !gmPrims.Space2020 ? 0 : 1);
+            // 1.5.0: lens colour fringe: caOn 292, the 60 zone values from 296. Negated: the
+            // renderer's offset is where it reads from, so + moves the colour right / down.
+            a.Write(292, scrProf.CaOn ? 1 : 0);
+            for (int i = 0; i < 60; i++) a.Write(296 + i * 4, scrProf.Ca != null && i < scrProf.Ca.Length ? -scrProf.Ca[i] : 0);
         }
 
         void PublishView()
@@ -1161,6 +1177,212 @@ namespace ClipGuard
         static readonly int[] GeoOrder = { 0, 1, 2, 3, 10, 11, 7, 6, 5, 4, 9, 8 };
         static readonly float[] GeoU = { 0f, 1f / 3f, 2f / 3f, 1f, 0f, 1f / 3f, 2f / 3f, 1f, 0f, 0f, 1f, 1f };
         static readonly float[] GeoV = { 0f, 0f, 0f, 0f, 1f, 1f, 1f, 1f, 1f / 3f, 2f / 3f, 1f / 3f, 2f / 3f };
+
+        // ---- 1.5.0: lens colour fringe: the editor runs over a test pattern played as a film,
+        // so the renderer's correction is what you see ------------------------------------
+        bool caEdit;
+        int caZone = 7, caCh;   // caCh 0 red, 1 blue
+        int[] caUndo;
+        Keys caLastKey;
+        DateTime caLastAt;
+        int caRun;
+        // 1.5.0: an on-screen panel that stays up the whole time. Select mode: arrows move the
+        // yellow highlight between buttons, OK presses it. Adjust mode: arrows move the fringe,
+        // OK or Back go back to Select. The panel also takes mouse clicks.
+        bool caAdjust;
+        int caFocus = 7;
+        readonly List<KeyValuePair<RectangleF, int>> caHits = new List<KeyValuePair<RectangleF, int>>();
+        const int CaBRed = 15, CaBBlue = 16, CaBMove = 17, CaBUndoZone = 18, CaBZeroZone = 19, CaBSave = 20, CaBCancel = 21;
+        static readonly int[][] CaRows = {
+            new[] { 0, 1, 2, 3, 4 }, new[] { 5, 6, 7, 8, 9 }, new[] { 10, 11, 12, 13, 14 },
+            new[] { CaBRed, CaBBlue }, new[] { CaBMove }, new[] { CaBUndoZone, CaBZeroZone }, new[] { CaBSave, CaBCancel } };
+        static readonly string[] CaRowNames = { "top", "middle", "bottom" };
+        static readonly string[] CaColNames = { "left", "left of centre", "centre", "right of centre", "right" };
+        static readonly Color CaRed = Color.FromArgb(232, 32, 42), CaBlue = Color.FromArgb(40, 110, 230);
+
+        void CaEditStart()
+        {
+            string clip = Path.Combine(appDir, "ca_pattern.mkv");
+            if (!File.Exists(clip)) { message = "The colour fringe pattern is missing: " + clip; Invalidate(); return; }
+            caUndo = (int[])scrProf.Ca.Clone();
+            scrProf.CaOn = true;
+            caZone = 7; caCh = 0; caFocus = 7; caAdjust = false;
+            caEdit = true;
+            // 1.5.0: the pattern is a scope picture: shown as scope (stretched for the lens) without
+            // waiting for the renderer's letterbox check, which this clip (no film) doesn't start
+            viewAspect = 2400;
+            viewFilm++;
+            PublishView();
+            Launch(clip, 0, null, false);   // (the film starts a moment later: player is set then)
+        }
+
+        void CaEditEnd(bool keep)
+        {
+            if (!keep && caUndo != null) scrProf.Ca = (int[])caUndo.Clone();
+            caEdit = false; caAdjust = false;
+            SaveScreenProfile();
+            StopFilm(false);
+            viewAspect = scrProf.Mode == 1 ? 2400 : (scrProf.Mode == 2 ? -1 : 0);   // back to the screen's setting
+            PublishView();
+            message = keep ? "Colour fringe saved." : "Colour fringe left as it was.";
+            Invalidate();
+        }
+
+        void CaRefresh()
+        {
+            PublishView();
+            if (paused) UnpluggedSettings.Redraw();
+            Kick();
+            if (ovl != null) ovl.Invalidate();
+        }
+
+        // a button pressed (OK on it, or clicked)
+        void CaPress(int b)
+        {
+            caFocus = b;
+            if (b < 15) { caZone = b; caFocus = caCh == 0 ? CaBRed : CaBBlue; }   // then pick the colour
+            else if (b == CaBRed || b == CaBBlue) { caCh = b == CaBRed ? 0 : 1; caAdjust = true; }
+            else if (b == CaBMove) caAdjust = true;
+            else if (b == CaBUndoZone) { for (int n = 0; n < 4; n++) scrProf.Ca[caZone * 4 + n] = caUndo[caZone * 4 + n]; }
+            else if (b == CaBZeroZone) { for (int n = 0; n < 4; n++) scrProf.Ca[caZone * 4 + n] = 0; }
+            else if (b == CaBSave) { CaEditEnd(true); return; }
+            else if (b == CaBCancel) { CaEditEnd(false); return; }
+            CaRefresh();
+        }
+
+        // a click on the overlay, in the overlay's 1080-high layout
+        public void CaClick(PointF p, bool right)
+        {
+            if (!caEdit) return;
+            if (right) { CaEditKey(Keys.Escape); return; }
+            for (int i = caHits.Count - 1; i >= 0; i--)
+                if (caHits[i].Key.Contains(p)) { caAdjust = false; CaPress(caHits[i].Value); return; }
+        }
+
+        public void CaHover(PointF p)
+        {
+            if (!caEdit || caAdjust) return;
+            for (int i = caHits.Count - 1; i >= 0; i--)
+                if (caHits[i].Key.Contains(p)) { if (caFocus != caHits[i].Value) { caFocus = caHits[i].Value; if (ovl != null) ovl.Invalidate(); } return; }
+        }
+
+        bool CaEditKey(Keys k)
+        {
+            bool back = k == Keys.Back || k == Keys.BrowserBack || k == Keys.Escape;
+            bool play = k == Keys.MediaPlayPause || k == Keys.Space || k == Keys.Play || k == Keys.Pause;
+            bool arrow = k == Keys.Left || k == Keys.Right || k == Keys.Up || k == Keys.Down;
+            if (play) caCh = 1 - caCh;
+            else if (k == Keys.MediaStop) { for (int n = 0; n < 4; n++) scrProf.Ca[caZone * 4 + n] = caUndo[caZone * 4 + n]; }   // 1.5.0: undo zone, in either mode
+            else if (caAdjust)
+            {
+                if (back || k == Keys.Enter) { caAdjust = false; caFocus = CaBMove; }
+                else if (arrow)
+                {
+                    // a quarter pixel (at 4K) a press; held or pressed quickly, 1 pixel
+                    DateTime now = DateTime.Now;
+                    caRun = (k == caLastKey && (now - caLastAt).TotalMilliseconds < 300) ? Math.Min(caRun + 1, 40) : 0;
+                    caLastKey = k; caLastAt = now;
+                    int step = caRun < 8 ? 25 : 100;
+                    int i = caZone * 4 + caCh * 2;
+                    if (k == Keys.Left) scrProf.Ca[i] -= step;
+                    if (k == Keys.Right) scrProf.Ca[i] += step;
+                    if (k == Keys.Up) scrProf.Ca[i + 1] -= step;
+                    if (k == Keys.Down) scrProf.Ca[i + 1] += step;
+                    scrProf.Ca[i] = Math.Max(-800, Math.Min(800, scrProf.Ca[i]));
+                    scrProf.Ca[i + 1] = Math.Max(-800, Math.Min(800, scrProf.Ca[i + 1]));
+                }
+            }
+            else
+            {
+                if (back) { CaEditEnd(true); return true; }
+                if (k == Keys.Enter) { CaPress(caFocus); return true; }
+                if (arrow)
+                {
+                    int r = 0, c = 0;
+                    for (int a = 0; a < CaRows.Length; a++) { int x = Array.IndexOf(CaRows[a], caFocus); if (x >= 0) { r = a; c = x; } }
+                    if (k == Keys.Left) c = Math.Max(0, c - 1);
+                    else if (k == Keys.Right) c = Math.Min(CaRows[r].Length - 1, c + 1);
+                    else
+                    {
+                        // up / down: keep the same place across the width
+                        float u = (c + 0.5f) / CaRows[r].Length;
+                        r = k == Keys.Up ? Math.Max(0, r - 1) : Math.Min(CaRows.Length - 1, r + 1);
+                        c = Math.Min(CaRows[r].Length - 1, (int)(u * CaRows[r].Length));
+                    }
+                    caFocus = CaRows[r][c];
+                }
+            }
+            CaRefresh();
+            return true;
+        }
+
+        static string CaPx(int v) { return (v >= 0 ? "+" : "") + (v / 100.0).ToString("0.00", CultureInfo.InvariantCulture); }
+
+        void CaButton(Graphics g, RectangleF r, int id, string text, Color fill)
+        {
+            bool foc = !caAdjust && caFocus == id;
+            using (SolidBrush b = new SolidBrush(fill)) g.FillRectangle(b, r);
+            using (Pen p = new Pen(foc ? Yellow : Color.White, foc ? 6 : 2)) g.DrawRectangle(p, r.X, r.Y, r.Width, r.Height);
+            if (text != null)
+            {
+                SizeF s = g.MeasureString(text, FontC(20, true));
+                Txt(g, text, 20, true, Color.White, r.X + (r.Width - s.Width) / 2, r.Y + (r.Height - 28) / 2);
+            }
+            caHits.Add(new KeyValuePair<RectangleF, int>(r, id));
+        }
+
+        void DrawCaEdit(Graphics g, float W)
+        {
+            caHits.Clear();
+            int row = caZone / 5, col = caZone % 5;
+            // the panel at the side away from the zone being set, or (1.5.0) the zone the
+            // yellow box is on, so it moves before you land on a zone it covers
+            int sideCol = !caAdjust && caFocus < 15 ? caFocus % 5 : col;
+            float pw = 440, ph = 1000, px = sideCol >= 3 ? 30 : W - pw - 30, py = 40, x0 = px + 24, iw = pw - 48;
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(235, 14, 15, 18))) g.FillRectangle(b, px, py, pw, ph);
+            using (Pen p = new Pen(Color.White, 2)) g.DrawRectangle(p, px, py, pw, ph);
+            Txt(g, "COLOUR FRINGE", 26, true, Color.White, x0, py + 14);
+            // the mode, big
+            Color cc = caCh == 0 ? CaRed : CaBlue;
+            RectangleF mr = new RectangleF(x0, py + 82, iw, 64);
+            using (SolidBrush b = new SolidBrush(caAdjust ? cc : Color.FromArgb(42, 45, 51))) g.FillRectangle(b, mr);
+            using (Pen p = new Pen(caAdjust ? Yellow : Color.White, caAdjust ? 6 : 2)) g.DrawRectangle(p, mr.X, mr.Y, mr.Width, mr.Height);
+            Txt(g, caAdjust ? "ADJUSTING " + (caCh == 0 ? "RED" : "BLUE") : "SELECT", 28, true, Color.White, x0 + 16, py + 96);
+            // the 15 zones as the screen: a dot where a zone has a correction
+            float gy = py + 166, cw = (iw - 4 * 8) / 5f, chh = 52;
+            for (int z = 0; z < 15; z++)
+            {
+                RectangleF r = new RectangleF(x0 + (z % 5) * (cw + 8), gy + (z / 5) * (chh + 8), cw, chh);
+                bool cur = z == caZone;
+                CaButton(g, r, z, null, cur ? cc : Color.FromArgb(42, 45, 51));
+                Txt(g, (z + 1).ToString(CultureInfo.InvariantCulture), 18, true, Color.White, r.X + 8, r.Y + 4);
+                bool set = scrProf.Ca[z * 4] != 0 || scrProf.Ca[z * 4 + 1] != 0 || scrProf.Ca[z * 4 + 2] != 0 || scrProf.Ca[z * 4 + 3] != 0;
+                if (set) using (SolidBrush b = new SolidBrush(Color.White)) g.FillEllipse(b, r.Right - 18, r.Bottom - 18, 10, 10);
+            }
+            float y = gy + 3 * (chh + 8) + 6;
+            Txt(g, "Zone " + (caZone + 1).ToString(CultureInfo.InvariantCulture) + ": " + CaRowNames[row] + " " + CaColNames[col], 22, true, Color.White, x0, y);
+            y += 40;
+            float hw = (iw - 12) / 2;
+            CaButton(g, new RectangleF(x0, y, hw, 60), CaBRed, "RED", caCh == 0 ? CaRed : Color.FromArgb(42, 45, 51));
+            CaButton(g, new RectangleF(x0 + hw + 12, y, hw, 60), CaBBlue, "BLUE", caCh == 1 ? CaBlue : Color.FromArgb(42, 45, 51));
+            y += 72;
+            int i = caZone * 4;
+            Txt(g, "Red   x " + CaPx(scrProf.Ca[i]) + "   y " + CaPx(scrProf.Ca[i + 1]) + " px", 22, true, caCh == 0 ? Color.White : Color.FromArgb(200, 200, 200), x0, y);
+            Txt(g, "Blue  x " + CaPx(scrProf.Ca[i + 2]) + "   y " + CaPx(scrProf.Ca[i + 3]) + " px", 22, true, caCh == 1 ? Color.White : Color.FromArgb(200, 200, 200), x0, y + 32);
+            y += 76;
+            CaButton(g, new RectangleF(x0, y, iw, 60), CaBMove, "MOVE " + (caCh == 0 ? "RED" : "BLUE") + " WITH ARROWS", Color.FromArgb(42, 45, 51));
+            y += 72;
+            CaButton(g, new RectangleF(x0, y, hw, 54), CaBUndoZone, "Undo zone", Color.FromArgb(42, 45, 51));
+            CaButton(g, new RectangleF(x0 + hw + 12, y, hw, 54), CaBZeroZone, "Zero zone", Color.FromArgb(42, 45, 51));
+            y += 66;
+            CaButton(g, new RectangleF(x0, y, hw, 54), CaBSave, "Save & exit", Color.FromArgb(42, 45, 51));
+            CaButton(g, new RectangleF(x0 + hw + 12, y, hw, 54), CaBCancel, "Cancel", Color.FromArgb(42, 45, 51));
+            y += 74;
+            string[] help = caAdjust
+                ? new[] { "Arrows: move " + (caCh == 0 ? "red" : "blue") + " (hold: faster)", "until the white lines have no", "coloured edge in this zone.", "Play/Pause: switch red / blue", "Stop: undo this zone", "OK or Back: done" }
+                : new[] { "Arrows: move the yellow box", "OK: press it", "Pick a zone, then RED or BLUE", "Play/Pause: switch red / blue", "Stop: undo this zone", "Back: save & exit" };
+            foreach (string h in help) { Txt(g, h, 20, false, Color.White, x0, y); y += 30; }
+        }
 
         void GeoEditStart()
         {
@@ -1328,6 +1550,81 @@ namespace ClipGuard
             return dst;
         }
         int[] GeoPts() { return GeoActive() ? (int[])scrProf.Pt.Clone() : null; }
+
+        // 1.5.0: the lens colour fringe on the player's own screens (menus, the bar over a film,
+        // the fringe panel), after the geometry bend, as the renderer does on the film
+        int[] CaPts()
+        {
+            if (!scrProf.CaOn || scrProf.Ca == null) return null;
+            foreach (int v in scrProf.Ca) if (v != 0) return (int[])scrProf.Ca.Clone();
+            return null;
+        }
+
+        static int[] caBufA, caBufO;
+        // ca: per zone red x, y, blue x, y in 1/100 px at 4K; + moves the colour right / down.
+        // key: the overlay's see-through colour (0 for none): kept, and never mixed in.
+        static Bitmap CaShift(Bitmap src, int[] ca, int key)
+        {
+            int W = src.Width, H = src.Height;
+            System.Drawing.Imaging.PixelFormat pf = System.Drawing.Imaging.PixelFormat.Format32bppArgb;
+            Rectangle r = new Rectangle(0, 0, W, H);
+            if (caBufA == null || caBufA.Length != W * H) { caBufA = new int[W * H]; caBufO = new int[W * H]; }
+            int[] a = caBufA, o = caBufO;
+            System.Drawing.Imaging.BitmapData bd = src.LockBits(r, System.Drawing.Imaging.ImageLockMode.ReadOnly, pf);
+            try { System.Runtime.InteropServices.Marshal.Copy(bd.Scan0, a, 0, a.Length); } finally { src.UnlockBits(bd); }
+            float sc = W / 3840f / 100f;
+            System.Threading.Tasks.Parallel.For(0, H, delegate(int y)
+            {
+                int row = y * W;
+                float zy = Math.Max(0f, Math.Min(2f, (y + 0.5f) / H * 3f - 0.5f));
+                int z0y = Math.Min((int)zy, 1);
+                float fy = zy - z0y;
+                for (int x = 0; x < W; x++)
+                {
+                    int i = row + x, c = a[i];
+                    if (key != 0 && c == key) { o[i] = key; continue; }
+                    float zx = Math.Max(0f, Math.Min(4f, (x + 0.5f) / W * 5f - 0.5f));
+                    int z0x = Math.Min((int)zx, 3);
+                    float fx = zx - z0x;
+                    int za = (z0y * 5 + z0x) * 4, zb = za + 4, zc = za + 20, zd = za + 24;
+                    float w0 = (1 - fx) * (1 - fy), w1 = fx * (1 - fy), w2 = (1 - fx) * fy, w3 = fx * fy;
+                    // the colour moves by +v: it is read from -v away
+                    float rx = -(ca[za] * w0 + ca[zb] * w1 + ca[zc] * w2 + ca[zd] * w3) * sc;
+                    float ry = -(ca[za + 1] * w0 + ca[zb + 1] * w1 + ca[zc + 1] * w2 + ca[zd + 1] * w3) * sc;
+                    float bx = -(ca[za + 2] * w0 + ca[zb + 2] * w1 + ca[zc + 2] * w2 + ca[zd + 2] * w3) * sc;
+                    float by = -(ca[za + 3] * w0 + ca[zb + 3] * w1 + ca[zc + 3] * w2 + ca[zd + 3] * w3) * sc;
+                    int rr = CaSample(a, W, H, x + rx, y + ry, 16, key, (c >> 16) & 255);
+                    int bb = CaSample(a, W, H, x + bx, y + by, 0, key, c & 255);
+                    int px = unchecked((int)0xFF000000) | (rr << 16) | (c & 0x00FF00) | bb;
+                    if (key != 0 && px == key) px ^= 0x010000;   // a mix that lands on the key would show through
+                    o[i] = px;
+                }
+            });
+            Bitmap dst = new Bitmap(W, H, pf);
+            bd = dst.LockBits(r, System.Drawing.Imaging.ImageLockMode.WriteOnly, pf);
+            try { System.Runtime.InteropServices.Marshal.Copy(o, 0, bd.Scan0, o.Length); } finally { dst.UnlockBits(bd); }
+            return dst;
+        }
+
+        // one channel, bilinear; see-through (key) pixels left out; own value when none is left
+        static int CaSample(int[] a, int W, int H, float x, float y, int sh, int key, int own)
+        {
+            int x0 = (int)Math.Floor(x), y0 = (int)Math.Floor(y);
+            float fx = x - x0, fy = y - y0;
+            float sum = 0, wt = 0;
+            for (int j = 0; j < 2; j++)
+                for (int i = 0; i < 2; i++)
+                {
+                    int xx = Math.Max(0, Math.Min(W - 1, x0 + i)), yy = Math.Max(0, Math.Min(H - 1, y0 + j));
+                    int c = a[yy * W + xx];
+                    if (key != 0 && c == key) continue;
+                    float w = (i == 0 ? 1 - fx : fx) * (j == 0 ? 1 - fy : fy);
+                    sum += ((c >> sh) & 255) * w; wt += w;
+                }
+            if (wt <= 0.0001f) return own;
+            return Math.Max(0, Math.Min(255, (int)(sum / wt + 0.5f)));
+        }
+
 
         static PointF GeoWarp(int[] pt, float u, float v, float W, float H)
         {
@@ -4051,6 +4348,9 @@ namespace ClipGuard
                 else if (key == "!geodef") { if (k == Keys.Enter) GeoEditStart(); }
                 else if (key == "!geo") { scrProf.GeoOn = !scrProf.GeoOn; SaveScreenProfile(); }
                 else if (key == "!georeset") { if (k == Keys.Enter) { scrProf.Pt = new int[24]; SaveScreenProfile(); message = "Screen geometry reset."; } }
+                else if (key == "!cadef") { if (k == Keys.Enter) CaEditStart(); }   // 1.5.0
+                else if (key == "!ca") { scrProf.CaOn = !scrProf.CaOn; SaveScreenProfile(); }
+                else if (key == "!careset") { if (k == Keys.Enter) { scrProf.Ca = new int[60]; SaveScreenProfile(); message = "Colour fringe reset."; } }
 #endif
                 else if (key == "!lut") LutStep(dir);
                 else if (key == "!lutgamut") { if (k == Keys.Enter) GamutView.Open(this, UnpluggedSettings.LutFile()); }   // 1.3.0
@@ -4111,6 +4411,9 @@ namespace ClipGuard
             if (key == "!geodef") return "Press Enter";
             if (key == "!geo") return scrProf.GeoOn ? "On" : "Off";
             if (key == "!georeset") return "Press Enter";
+            if (key == "!cadef") return "Press Enter";   // 1.5.0
+            if (key == "!careset") return "Press Enter";
+            if (key == "!ca") { bool anyCa = false; foreach (int v in scrProf.Ca) if (v != 0) anyCa = true; return (scrProf.CaOn ? "On" : "Off") + (anyCa ? "" : "  (not set)"); }
 #endif
             if (key == "!lut") return LutName(UnpluggedSettings.LutFile());
             if (key == "!lutgamut") return GamutRowText();   // 1.3.0
@@ -4920,6 +5223,7 @@ namespace ClipGuard
                 if (rc != 0)
                 {
                     player = null;
+                    caEdit = false;   // 1.5.0
                     scr = lip || m == null ? Screen2.Settings : Screen2.Details;
                     message = "The player could not open " + (lip ? "the lip sync clip" : (m == null ? "\"" + Path.GetFileName(f) + "\"" : "\"" + m.Title + "\"")) + " (0x" + rc.ToString("X8") + "). The engine's log: " + Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".unplugged", "logs", "engine.log");
                     ShowOverVideo();   // 2.70.0
@@ -5118,6 +5422,11 @@ namespace ClipGuard
         public void StopFilm(bool saveLip)
         {
             if (player == null) return;
+            if (caEdit)
+            {
+                caEdit = false; caAdjust = false; SaveScreenProfile();   // 1.5.0: however the pattern ends, the colour fringe is kept
+                viewAspect = scrProf.Mode == 1 ? 2400 : (scrProf.Mode == 2 ? -1 : 0);
+            }
             playTimer.Stop();
             seekTimer.Stop();
             menuOpen = false;
@@ -5317,7 +5626,7 @@ namespace ClipGuard
 
         bool PreviewOn() { return seekTarget >= 0 && DateTime.Now < seekHold; }
         bool BarOn() { return !lipSync && playing != null && (DateTime.Now < barUntil || PreviewOn()); }   // 0.9.4: not held up while paused
-        bool OverlayWanted() { return player != null && ((depthOpen && DateTime.Now < depthUntil) || (rifeOpen && DateTime.Now < rifeUntil) || DateTime.Now < msgUntil || DateTime.Now < rateUntil || BarOn() || menuOpen || (capturing && DateTime.Now < capUntil)); }
+        bool OverlayWanted() { return player != null && (caEdit || (depthOpen && DateTime.Now < depthUntil) || (rifeOpen && DateTime.Now < rifeUntil) || DateTime.Now < msgUntil || DateTime.Now < rateUntil || BarOn() || menuOpen || (capturing && DateTime.Now < capUntil)); }
 
         long PosMs() { return PreviewOn() ? seekTarget / 10000 : Math.Max(0, lastPos); }
         long DurMs() { return Math.Max(lastDur, playing != null ? playing.Duration : 0); }
@@ -5326,6 +5635,7 @@ namespace ClipGuard
         public bool PlayerKey(Keys k, bool shift, bool ctrl)
         {
             if (player == null) return false;   // 2.73.0: Esc no longer closes the player
+            if (caEdit) return CaEditKey(k);   // 1.5.0
             if (capturing) return CaptureKey(k, ctrl);
             if (menuOpen) return MenuKey(k);
             if (depthOpen && DateTime.Now > depthUntil) depthOpen = false;   // 2.94.0: closed itself after a while
@@ -5418,6 +5728,12 @@ namespace ClipGuard
         public bool PlayerAppCommand(int cmd)
         {
             if (player == null) return false;
+            if (caEdit)   // 1.5.0: remote Play/Pause, Play, Pause, Stop and Back in the colour fringe editor
+            {
+                Keys t = cmd == 14 ? Keys.MediaPlayPause : cmd == 46 ? Keys.Play : cmd == 47 ? Keys.Pause : cmd == 13 ? Keys.MediaStop : cmd == 1 ? Keys.BrowserBack : Keys.None;
+                if (t != Keys.None) return CaEditKey(t);
+                return true;
+            }
             if (cmd == 7) { BannerKey(); return true; }   // 2.83.0: Home (browser home) is F6
             if (capturing)
             {
@@ -5845,7 +6161,7 @@ namespace ClipGuard
         bool OverlayBarOnly()
         {
             DateTime now = DateTime.Now;
-            return BarOn() && !menuOpen && now >= msgUntil && now >= rateUntil && !(depthOpen && now < depthUntil)
+            return BarOn() && !caEdit && !menuOpen && now >= msgUntil && now >= rateUntil && !(depthOpen && now < depthUntil)
                 && !(rifeOpen && now < rifeUntil) && !(capturing && now < capUntil);
         }
 
@@ -5867,6 +6183,7 @@ namespace ClipGuard
                 if (depthOpen && DateTime.Now < depthUntil && PHost != null) DrawBeeBar(g, W);   // 2.95.0
                 if (rifeOpen && DateTime.Now < rifeUntil) DrawRifeBar(g, W);   // 1.2.3
                 if (capturing && DateTime.Now < capUntil) DrawCapCard(g, W);
+                if (caEdit) DrawCaEdit(g, W);   // 1.5.0
             }
             catch (Exception) { }
         }
@@ -6136,9 +6453,36 @@ namespace ClipGuard
                 get { CreateParams cp = base.CreateParams; cp.ExStyle |= 0x08000000 | 0x80 | 0x20; return cp; }   // no activate, tool window, clicks pass through
             }
             static Rectangle Picture(Form v) { return v.RectangleToScreen(v.ClientRectangle); }
+            // 1.5.0: the colour fringe panel takes mouse clicks; otherwise clicks pass through
+            [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+            [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h, int i, int v);
+            bool clickable;
+            void SetClickable(bool on)
+            {
+                if (on == clickable || !IsHandleCreated) return;
+                clickable = on;
+                int ex = GetWindowLong(Handle, -20);
+                SetWindowLong(Handle, -20, on ? (ex & ~0x20) : (ex | 0x20));
+            }
+            PointF Layout(Point p)
+            {
+                float sc = Math.Max(1, ClientSize.Height) / 1080f;
+                return new PointF(p.X / (sc / owner.LensSqueeze()), p.Y / sc);
+            }
+            protected override void OnMouseClick(MouseEventArgs e)
+            {
+                base.OnMouseClick(e);
+                if (owner.caEdit) owner.CaClick(Layout(e.Location), e.Button == MouseButtons.Right);
+            }
+            protected override void OnMouseMove(MouseEventArgs e)
+            {
+                base.OnMouseMove(e);
+                if (owner.caEdit) owner.CaHover(Layout(e.Location));
+            }
             public void Kick()
             {
                 Form v = owner.video;
+                SetClickable(owner.caEdit);
                 if (v == null || !v.Visible || !owner.OverlayWanted()) { if (Visible) Hide(); return; }
                 Rectangle vr = Picture(v);   // 1.4.0: the picture area (inside the frame when windowed)
                 if (Bounds != vr) Bounds = vr;
@@ -6161,7 +6505,7 @@ namespace ClipGuard
                 if (v == null || !v.Visible || !owner.OverlayWanted()) { if (Visible) Hide(); return; }
                 if (!Visible || Bounds != Picture(v)) { Kick(); return; }
                 if (++tickN % 4 != 0) return;
-                if (owner.OverlayBarOnly() && owner.GeoPts() == null)   // 2.108.0: bent, it repaints whole
+                if (owner.OverlayBarOnly() && owner.GeoPts() == null && owner.CaPts() == null)   // 2.108.0: bent (1.5.0: or fringe-corrected), it repaints whole
                 {
                     float sc = ClientSize.Height / 1080f;
                     int top = (int)Math.Floor((1080 - 252) * sc);
@@ -6173,14 +6517,22 @@ namespace ClipGuard
             protected override void OnPaint(PaintEventArgs e)
             {
                 int[] gp = owner.GeoPts();   // 2.108.0: bent like the film under it
-                if (gp != null && ClientSize.Width > 16 && ClientSize.Height > 16)
+                int[] cp = owner.CaPts();   // 1.5.0: and the lens colour fringe
+                if ((gp != null || cp != null) && ClientSize.Width > 16 && ClientSize.Height > 16)
                 {
                     try
                     {
                         using (Bitmap flat = new Bitmap(ClientSize.Width, ClientSize.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
                         {
                             using (Graphics fg = Graphics.FromImage(flat)) { fg.Clear(KeyColor); owner.DrawOverlay(fg, ClientSize); }
-                            using (Bitmap bent = GeoBend(flat, gp, KeyColor.ToArgb())) e.Graphics.DrawImageUnscaled(bent, 0, 0);
+                            Bitmap bent = gp != null ? GeoBend(flat, gp, KeyColor.ToArgb()) : null;
+                            try
+                            {
+                                Bitmap shown = bent ?? flat;
+                                if (cp != null) using (Bitmap sh = CaShift(shown, cp, KeyColor.ToArgb())) e.Graphics.DrawImageUnscaled(sh, 0, 0);
+                                else e.Graphics.DrawImageUnscaled(shown, 0, 0);
+                            }
+                            finally { if (bent != null) bent.Dispose(); }
                         }
                         return;
                     }
@@ -6607,6 +6959,9 @@ namespace ClipGuard
                 new PRow(S_GEO, "!geodef", "Define screen...", null, 0, "", "12-point screen geometry, all on the edges: 4 along the top, 4 along the bottom, 2 on each side. Arrows move the point, OK goes to the next one round the edge, Back saves, Stop undoes. Saved and loaded at every start."),
                 new PRow(S_GEO, "!geo", "Screen geometry", null, 0, "", "The defined screen geometry on or off."),
                 new PRow(S_GEO, "!georeset", "Reset geometry", null, 0, "", "Puts all 12 points back where they started."),
+                new PRow(S_GEO, "!cadef", "Colour fringe (lens)...", null, 0, "", "Corrects the lens's colour fringes (lateral chromatic aberration: red and blue edges beside white lines, more towards the sides). Plays a test pattern with a panel on screen: pick one of 15 zones (5 x 3), then RED or BLUE, and move it with the arrows until the white lines have no coloured edges. Play/Pause: red or blue, Stop: undo the zone, Back: save. Also works with a mouse. Done after the screen geometry, at the lens position you watch with."),   // 1.5.0
+                new PRow(S_GEO, "!ca", "Colour fringe correction", null, 0, "", "The colour fringe correction on or off."),   // 1.5.0
+                new PRow(S_GEO, "!careset", "Reset colour fringe", null, 0, "", "Puts red and blue back in every zone."),   // 1.5.0
 #endif
                 new PRow(S_NLS, "geo.nls", "Enable NLS", null, 0, "", "Non-linear stretch on or off."),
                 new PRow(S_NLS, "geo.nlsBars", "Bars removed", null, 1, " %", "How much of the letterbox the fill takes (100 fills the screen)."),
@@ -7582,14 +7937,22 @@ namespace ClipGuard
 #if PLAYER
             // 2.108.0: with screen geometry on, drawn whole off screen, then bent to the screen
             int[] gp = GeoPts();
-            if (gp != null && ClientSize.Width > 16 && ClientSize.Height > 16)
+            int[] cp = CaPts();   // 1.5.0
+            if ((gp != null || cp != null) && ClientSize.Width > 16 && ClientSize.Height > 16)
             {
                 try
                 {
                     using (Bitmap flat = new Bitmap(ClientSize.Width, ClientSize.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
                     {
                         using (Graphics fg = Graphics.FromImage(flat)) PaintFlat(fg);
-                        using (Bitmap bent = GeoBend(flat, gp, 0)) e.Graphics.DrawImageUnscaled(bent, 0, 0);
+                        Bitmap bent = gp != null ? GeoBend(flat, gp, 0) : null;
+                        try
+                        {
+                            Bitmap shown = bent ?? flat;
+                            if (cp != null) using (Bitmap sh = CaShift(shown, cp, 0)) e.Graphics.DrawImageUnscaled(sh, 0, 0);
+                            else e.Graphics.DrawImageUnscaled(shown, 0, 0);
+                        }
+                        finally { if (bent != null) bent.Dispose(); }
                     }
                     return;
                 }

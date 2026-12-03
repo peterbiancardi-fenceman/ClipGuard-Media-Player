@@ -45,6 +45,12 @@ through a capture card, with the same picture processing.
   then SSimDownscaler; a powerful GPU with at least 8 GB of video memory is required). Define screen sets 12 points on the
   screen's edges; the picture is redrawn to fit them with EWA Lanczos, menus included.
   All are in Settings > Picture.
+- **Lens colour fringe correction.** An anamorphic lens puts red and blue slightly off
+  white edges, more towards the sides. Colour fringe (lens) plays a test pattern with an
+  on-screen panel: in each of 15 zones (5 x 3) red and blue are moved, in quarter-pixel
+  steps, until the white lines have no coloured edges. The correction is smooth between
+  zones and applies to films, Video Processor and the menus. Remote or mouse; Settings >
+  Picture.
 - **Scaling and detail.** RAVU-Zoom-AR upscales anything that isn't about 2x (FSRCNNX
   takes 2x). SSimDownscaler is a Downscaling choice. JointBilateral and CfL chroma
   upsampling. ClipBit brings back fine texture and adds fine grain on low-bitrate 4K
