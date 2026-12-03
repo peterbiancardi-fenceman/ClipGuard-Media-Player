@@ -351,6 +351,11 @@ namespace ClipGuard
         int calWhite;   // 2.96.0: 0 = perceptual white point (set with the live balance meter), 1 = as set by eye; 2.97.0: 2 = perceptual, set by the LUT
         const double PerceptualX = 0.3034, PerceptualY = 0.3061;   // CIE 1931 2 degree
         static readonly string[] CalModeNames = { "Normal", "Refresh (synced to the projector)" };
+        // 1.6.0: what a run does: a full calibration, only the check of the LUT this projector
+        // already has (nothing is changed), or the last run's readings fixed (the ones that break
+        // their colour ramp read again) and the LUT built again from them
+        static readonly string[] CalRunNames = { "Full calibration", "Check only (the LUT this projector has; nothing is changed)", "Fix bad readings from the last run, then rebuild the LUT" };
+        int calMode;
         volatile bool calWaiting;          // the run waits for Enter (or Esc)
         readonly AutoResetEvent calGo = new AutoResetEvent(false);
         volatile bool calEsc;
@@ -367,10 +372,13 @@ namespace ClipGuard
                 "White point:   " + (calWhite == 0 ? string.Format(CultureInfo.InvariantCulture, "Perceptual (x {0:0.0000}, y {1:0.0000}), set with the live meter", PerceptualX, PerceptualY)
                     : calWhite == 2 ? string.Format(CultureInfo.InvariantCulture, "Perceptual (x {0:0.0000}, y {1:0.0000}), set by the LUT (leave the projector's white as it is)", PerceptualX, PerceptualY)
                     : "As set (by eye)"),
-                "Meter mode:    " + CalModeNames[calRefresh] };
+                "Meter mode:    " + CalModeNames[calRefresh],
+                "Run:           " + CalRunNames[calMode] };
             for (int i = 0; i < rows.Length; i++) b.Append(i == calRow ? ">  " : "    ").Append(rows[i]).Append('\n');
             b.Append("\nUp / Down = choose a row   Left / Right = change   Enter = start   Esc = back\n");
             b.Append("N = noise check (which meter mode reads steadier, about 1 minute)\n\n");
+            if (calMode == 1) b.Append("Check only: reads the check patches before and through " + CalFile() + ".cube with the projector as it is now, and makes a report. Leave the projector's settings as they were for that LUT.\n");
+            if (calMode == 2) b.Append("Fix bad readings: takes the last run's readings, reads again the ones that break their colour ramp, builds the LUT again and checks it. Leave the projector's settings as they were for that run.\n");
             if (CalApp.On) b.Append(CalApp.Ccss.Length > 0 ? "Uses " + Path.GetFileName(CalApp.Ccss) : "No .ccss correction: accuracy depends on how well the meter matches this projector's light")
                 .Append(". Saves " + CalApp.File + ".cube and the report in " + CalApp.OutDir + ".\n");
             else b.Append("Uses " + CalProjFiles[calProj] + ".ccss next to ClipGuardMeter.exe and saves " + CalProjFiles[calProj] + ".cube.\n");
@@ -392,8 +400,8 @@ namespace ClipGuard
             }
             if (calSetup)
             {
-                if (k == Keys.Up) calRow = (calRow + 4) % 5;
-                else if (k == Keys.Down) calRow = (calRow + 1) % 5;
+                if (k == Keys.Up) calRow = (calRow + 5) % 6;
+                else if (k == Keys.Down) calRow = (calRow + 1) % 6;
                 else if (k == Keys.Left || k == Keys.Right)
                 {
                     int d = k == Keys.Right ? 1 : -1;
@@ -401,7 +409,8 @@ namespace ClipGuard
                     else if (calRow == 1) calGamma = (calGamma + 3 + d) % 3;
                     else if (calRow == 2) calSpace = (calSpace + 2 + d) % 2;
                     else if (calRow == 3) calWhite = (calWhite + 3 + d) % 3;   // 2.96.0; 2.97.0: three choices
-                    else calRefresh = 1 - calRefresh;
+                    else if (calRow == 4) calRefresh = 1 - calRefresh;
+                    else calMode = (calMode + 3 + d) % 3;   // 1.6.0
                 }
                 else if (k == Keys.N)
                 {
@@ -823,6 +832,145 @@ namespace ClipGuard
         }
 
         // ---- the run ----------------------------------------------------------------
+        // 1.6.0: the newest work folder of this projector's runs that has its readings
+        string CalLastWork(string file)
+        {
+            try
+            {
+                string dir = Path.Combine(appDir, "cal");
+                if (!Directory.Exists(dir)) return null;
+                string best = null;
+                foreach (string d in Directory.GetDirectories(dir, file + "_*"))
+                {
+                    string n = Path.GetFileName(d), st = n.Substring(file.Length + 1);
+                    if (st.Length != 17 || st[10] != '_' || !File.Exists(Path.Combine(d, "display.ti3"))) continue;   // yyyy-MM-dd_HHmmss
+                    if (best == null || string.CompareOrdinal(n, Path.GetFileName(best)) > 0) best = d;
+                }
+                return best;
+            }
+            catch (Exception) { return null; }
+        }
+
+        // 1.6.0: a run's .ti3 back to its patches (8-bit) and readings (cd/m2, as measured)
+        static void CalLoadTi3(string text, List<int[]> pts, List<double[]> xyz, out double[] white)
+        {
+            white = new double[3];
+            bool data = false;
+            foreach (string raw in text.Split('\n'))
+            {
+                string line = raw.Trim();
+                if (line.StartsWith("LUMINANCE_XYZ_CDM2", StringComparison.Ordinal))
+                {
+                    string[] v = line.Substring(18).Trim().Trim('"').Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                    for (int k = 0; k < 3 && k < v.Length; k++) double.TryParse(v[k], NumberStyles.Float, CultureInfo.InvariantCulture, out white[k]);
+                    continue;
+                }
+                if (line == "BEGIN_DATA") { data = true; continue; }
+                if (line == "END_DATA") { data = false; continue; }
+                if (!data) continue;
+                string[] f = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                if (f.Length < 7) continue;
+                double[] n = new double[6];
+                bool ok = true;
+                for (int k = 0; k < 6; k++) ok &= double.TryParse(f[k + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out n[k]);
+                if (!ok) continue;
+                pts.Add(new[] { (int)Math.Round(n[0] * 2.55), (int)Math.Round(n[1] * 2.55), (int)Math.Round(n[2] * 2.55) });
+                xyz.Add(new[] { n[3] * white[1] / 100, n[4] * white[1] / 100, n[5] * white[1] / 100 });
+            }
+        }
+
+        // 1.6.0: readings that break their colour ramp. Along each line of the 7-level cube
+        // where one channel rises (the others fixed), the reading (Y, or Z for blue) follows that
+        // channel's usual shape (the middle of all its lines), scaled to the line. Each point is
+        // compared with the line fitted without it; up to two per line that sit off by more than
+        // 10% of the line's rise are kept. Greys: each against its neighbours (power law).
+        static List<int> CalGuard(List<int[]> pts, List<double[]> xyz, double[] W)
+        {
+            HashSet<int> bad = new HashSet<int>();
+            Dictionary<int, int> at = new Dictionary<int, int>();
+            for (int i = 0; i < pts.Count; i++) if (xyz[i] != null) at[(pts[i][0] << 16) | (pts[i][1] << 8) | pts[i][2]] = i;
+            int[] lv = new int[7];
+            for (int k = 0; k < 7; k++) lv[k] = (int)Math.Round(k * 42.5);
+            List<int[]>[] lines = { new List<int[]>(), new List<int[]>(), new List<int[]>() };
+            for (int c = 0; c < 3; c++)
+                foreach (int a in lv) foreach (int b in lv)
+                {
+                    int[] ids = new int[7];
+                    bool ok = true;
+                    for (int k = 0; k < 7 && ok; k++)
+                    {
+                        int r = c == 0 ? lv[k] : a, g = c == 1 ? lv[k] : (c == 0 ? a : b), bl = c == 2 ? lv[k] : b;
+                        int id;
+                        ok = at.TryGetValue((r << 16) | (g << 8) | bl, out id);
+                        ids[k] = id;
+                    }
+                    if (ok) lines[c].Add(ids);
+                }
+            for (int c = 0; c < 3; c++)
+            {
+                int comp = c == 2 ? 2 : 1;
+                // the channel's usual shape
+                double[] shape = new double[7];
+                for (int k = 0; k < 7; k++)
+                {
+                    List<double> v = new List<double>();
+                    foreach (int[] ids in lines[c])
+                    {
+                        double y0 = xyz[ids[0]][comp], span = xyz[ids[6]][comp] - y0;
+                        if (span > 1e-9) v.Add((xyz[ids[k]][comp] - y0) / span);
+                    }
+                    if (v.Count == 0) { shape = null; break; }
+                    v.Sort();
+                    shape[k] = v[v.Count / 2];
+                }
+                if (shape == null) continue;
+                double floor = 0.002 * Math.Max(W[comp], 1e-9);
+                foreach (int[] ids in lines[c])
+                {
+                    double[] y = new double[7];
+                    for (int k = 0; k < 7; k++) y[k] = xyz[ids[k]][comp];
+                    bool[] outp = new bool[7];
+                    for (int it = 0; it < 2; it++)
+                    {
+                        int worst = -1; double wr = 0, wd = 0;
+                        for (int k = 0; k < 7; k++)
+                        {
+                            if (outp[k]) continue;
+                            double sx = 0, sy = 0, sxx = 0, sxy = 0; int m = 0;
+                            for (int j = 0; j < 7; j++) if (j != k && !outp[j]) { sx += shape[j]; sy += y[j]; sxx += shape[j] * shape[j]; sxy += shape[j] * y[j]; m++; }
+                            double den = m * sxx - sx * sx;
+                            if (m < 3 || Math.Abs(den) < 1e-12) continue;
+                            double a = (m * sxy - sx * sy) / den, b0 = (sy - a * sx) / m;
+                            if (a <= 1e-9) continue;
+                            double d = Math.Abs(y[k] - (a * shape[k] + b0)), r = d / a;
+                            if (r > wr) { worst = k; wr = r; wd = d; }
+                        }
+                        if (worst < 0 || wr <= 0.10 || wd <= floor) break;
+                        outp[worst] = true;
+                        bad.Add(ids[worst]);
+                    }
+                }
+            }
+            // greys, darkest left out (noise), white is read on its own
+            List<int> gr = new List<int>();
+            for (int i = 0; i < pts.Count; i++) if (xyz[i] != null && pts[i][0] == pts[i][1] && pts[i][1] == pts[i][2]) gr.Add(i);
+            gr.Sort((p, q) => pts[p][0].CompareTo(pts[q][0]));
+            int kb; double yk = at.TryGetValue(0, out kb) ? xyz[kb][1] : 0;
+            for (int j = 1; j + 1 < gr.Count; j++)
+            {
+                int v0 = pts[gr[j - 1]][0], v1 = pts[gr[j]][0], v2 = pts[gr[j + 1]][0];
+                if (v1 < 32) continue;
+                double y0 = xyz[gr[j - 1]][1] - yk, y1 = xyz[gr[j]][1] - yk, y2 = xyz[gr[j + 1]][1] - yk;
+                if (y0 <= 0 || y2 <= 0) continue;
+                double t = (Math.Log(v1) - Math.Log(v0)) / (Math.Log(v2) - Math.Log(v0));
+                double pred = Math.Exp(Math.Log(y0) + (Math.Log(y2) - Math.Log(y0)) * t);
+                if (Math.Abs(y1 - pred) > 0.10 * pred && Math.Abs(y1 - pred) > 0.002 * W[1]) bad.Add(gr[j]);
+            }
+            List<int> l = new List<int>(bad);
+            l.Sort();
+            return l;
+        }
+
         void CalRun()
         {
             string stamp = DateTime.Now.ToString("yyyy-MM-dd_HHmmss", CultureInfo.InvariantCulture);
@@ -850,7 +998,7 @@ namespace ClipGuard
                 if (!File.Exists(colprof) || !File.Exists(collink) || !File.Exists(srcIcm)) throw new CalStop("Stopped: Argyll's colprof, collink or " + Path.GetFileName(srcIcm) + " was not found next to spotread.");
                 CalStartMeter(sp, ccss, calRefresh == 1);
 
-                csv.AppendFormat(CultureInfo.InvariantCulture, "# ClipGuard Meter auto-cal {0}: {1}, gamma {2}, {3}; ccss {4}\n", stamp, CalName(), CalGammaNames[calGamma], CalSpaceNames[calSpace], ccss.Length > 0 ? Path.GetFileName(ccss) : "none");
+                csv.AppendFormat(CultureInfo.InvariantCulture, "# ClipGuard Meter auto-cal {0}: {1}, gamma {2}, {3}; ccss {4}; run: {5}\n", stamp, CalName(), CalGammaNames[calGamma], CalSpaceNames[calSpace], ccss.Length > 0 ? Path.GetFileName(ccss) : "none", CalRunNames[calMode]);
                 csv.Append("step,scene,bg,patch,box_level,box_area,box_pos,ramp,rep,t_switch,t_start,t_end,ok,X,Y,Z,error\n");
 
                 // 0. aim (1.7): off the screen, no diffuser; live reading on the white window
@@ -869,10 +1017,13 @@ namespace ClipGuard
 
                 // 1. dimming off, then white by eye
                 if (!CalWait(Full("dimming", 40, 40, 40, "Turn the projector's laser dimming (DBLE / EBL) OFF, then press Enter.   Esc = stop"))) throw new OperationCanceledException();
-                CalLevelChecks();   // 2.88.6: black and white level checks, with instructions
-                if (calWhite == 0) CalWhitePoint(sp);   // 2.96.0: the perceptual white, with the live balance meter
-                else if (calWhite == 2) { }             // 2.97.0: the LUT sets the white; the projector's stays as it is
-                else if (!CalWait(Full("white_eye", 255, 255, 255, "Adjust the projector's white balance until this white window looks right to you, then press Enter.   Esc = stop"))) throw new OperationCanceledException();
+                if (calMode == 0)   // 1.6.0: a check or a fix leaves the projector as it was for that LUT
+                {
+                    CalLevelChecks();   // 2.88.6: black and white level checks, with instructions
+                    if (calWhite == 0) CalWhitePoint(sp);   // 2.96.0: the perceptual white, with the live balance meter
+                    else if (calWhite == 2) { }             // 2.97.0: the LUT sets the white; the projector's stays as it is
+                    else if (!CalWait(Full("white_eye", 255, 255, 255, "Adjust the projector's white balance until this white window looks right to you, then press Enter.   Esc = stop"))) throw new OperationCanceledException();
+                }
                 Status("Reading your white...");
                 MReading w = CalRead("white", 255, 255, 255, 1.0, 3);
                 if (!w.Ok) throw new CalStop("Stopped: the meter gave no reading on white (" + w.Error + ").");
@@ -883,7 +1034,7 @@ namespace ClipGuard
                 // 1.3.0: the primaries check: full red, green and blue read first, shown as x, y and
                 // the coverage of BT.2020 / DCI-P3 / BT.709, so a wrong mode or setting shows before
                 // the long run. Enter goes on, Esc stops.
-                while (true)
+                while (calMode == 0)
                 {
                     Status("Reading red, green and blue...");
                     MReading[] pm = { CalRead("prim_r", 255, 0, 0, 1.0, 2), CalRead("prim_g", 0, 255, 0, 1.0, 2), CalRead("prim_b", 0, 0, 255, 1.0, 2) };
@@ -912,12 +1063,26 @@ namespace ClipGuard
 
                 // 2. profiling patches: a 7-level cube and 33 greys
                 List<int[]> pts = new List<int[]>();
+                List<double[]> xyz = new List<double[]>();
+                if (calMode == 2)
+                {
+                    // 1.6.0: the last run's readings, scaled to today's white
+                    string last = CalLastWork(file);
+                    if (last == null) throw new CalStop("Stopped: no earlier run of " + CalName() + " was found to fix (in " + Path.Combine(appDir, "cal") + "). Run a full calibration.");
+                    double[] wOld;
+                    CalLoadTi3(File.ReadAllText(Path.Combine(last, "display.ti3")), pts, xyz, out wOld);
+                    if (pts.Count < 300 || !(wOld[1] > 0)) throw new CalStop("Stopped: the last run's readings (" + last + ") are incomplete. Run a full calibration.");
+                    double sw = W[1] / wOld[1];
+                    for (int i = 0; i < xyz.Count; i++) if (xyz[i] != null) for (int k = 0; k < 3; k++) xyz[i][k] *= sw;
+                    csv.AppendFormat(CultureInfo.InvariantCulture, "# fix: the readings of {0} (white then {1:0.00} nits, now {2:0.00}: scaled by {3:0.0000})\n", Path.GetFileName(last), wOld[1], W[1], sw);
+                }
+                else if (calMode == 0)
+                {
                 HashSet<int> seen = new HashSet<int>();
                 Action<int, int, int> add = (r, g, b) => { int k = (r << 16) | (g << 8) | b; if (seen.Add(k)) pts.Add(new int[] { r, g, b }); };
                 for (int i = 0; i <= 32; i++) { int v = (int)Math.Round(i * 255.0 / 32); add(v, v, v); }
                 for (int r = 0; r <= 6; r++) for (int g = 0; g <= 6; g++) for (int b = 0; b <= 6; b++)
                     add((int)Math.Round(r * 42.5), (int)Math.Round(g * 42.5), (int)Math.Round(b * 42.5));
-                List<double[]> xyz = new List<double[]>();
                 int failRun = 0;   // 2.88.4: failed patches in a row
                 DateTime t0 = DateTime.Now;
                 for (int i = 0; i < pts.Count; i++)
@@ -934,8 +1099,52 @@ namespace ClipGuard
                 }
                 int nMiss = 0; foreach (double[] x in xyz) if (x == null) nMiss++;
                 if (nMiss > pts.Count / 50) throw new CalStop("Stopped: " + nMiss + " of " + pts.Count + " patches had no reading, too many for a good LUT. Nothing was changed. Press C to check the meter, then run it again.");
+                }
+                int guardN = 0, guardChanged = 0;
+                if (calMode != 1)
+                {
+                    // 1.6.0: readings that break their colour ramp are read twice more and the
+                    // middle of the three is kept (the 3 Dec Valerion run: 83% red read like 67%
+                    // red once, and the LUT pushed red up from 70% to 95%)
+                    List<int> bad = CalGuard(pts, xyz, W);
+                    guardN = bad.Count;
+                    if (bad.Count > 0) csv.AppendFormat(CultureInfo.InvariantCulture, "# guard: {0} readings break their ramp; reading them again\n", bad.Count);
+                    for (int j = 0; j < bad.Count; j++)
+                    {
+                        int i = bad[j];
+                        Status(string.Format(CultureInfo.InvariantCulture, "Reading again {0}/{1} (readings that didn't fit)", j + 1, bad.Count));
+                        MReading m2 = CalRead("p" + i + "_guard1", pts[i][0], pts[i][1], pts[i][2], 1.5, 1);
+                        MReading m3 = CalRead("p" + i + "_guard2", pts[i][0], pts[i][1], pts[i][2], 1.0, 1);
+                        List<double[]> got = new List<double[]>();
+                        if (xyz[i] != null) got.Add(xyz[i]);
+                        if (m2.Ok) got.Add(new double[] { m2.X, m2.Y, m2.Z });
+                        if (m3.Ok) got.Add(new double[] { m3.X, m3.Y, m3.Z });
+                        if (got.Count == 0) continue;
+                        double[] med = new double[3];
+                        for (int k = 0; k < 3; k++)
+                        {
+                            List<double> v = new List<double>();
+                            foreach (double[] g in got) v.Add(g[k]);
+                            v.Sort();
+                            med[k] = v.Count % 2 == 1 ? v[v.Count / 2] : (v[v.Count / 2 - 1] + v[v.Count / 2]) / 2;
+                        }
+                        double[] was = xyz[i];
+                        bool changed = was == null || Math.Abs(med[1] - was[1]) > 0.03 * Math.Max(Math.Max(med[1], was[1]), 0.002 * W[1]) || Math.Abs(med[2] - was[2]) > 0.03 * Math.Max(Math.Max(med[2], was[2]), 0.002 * W[2]);
+                        if (changed) guardChanged++;
+                        xyz[i] = med;
+                        csv.AppendFormat(CultureInfo.InvariantCulture, "# guard: RGB {0},{1},{2}: Y {3} then {4} {5}: kept {6:0.###} ({7})\n", pts[i][0], pts[i][1], pts[i][2],
+                            was != null ? was[1].ToString("0.###", CultureInfo.InvariantCulture) : "none", m2.Ok ? m2.Y.ToString("0.###", CultureInfo.InvariantCulture) : "none", m3.Ok ? m3.Y.ToString("0.###", CultureInfo.InvariantCulture) : "none", med[1], changed ? "changed" : "as before");
+                    }
+                }
 
                 // 3. build: .ti3 -> colprof -> collink -> .cube
+                string cubeWork = null;
+                double whiteCost = 0;
+                double gamUsed = calGamma == 0 ? 2.2 : 2.4;   // BT.1886: read as 2.4
+                double[,] gmM = null, gmI = null; double[] gmY = null;
+                Cube cube = null;
+                if (calMode != 1)
+                {
                 Status("Building the LUT (a minute or two)...");
                 string work = Path.Combine(appDir, "cal", file + "_" + stamp);
                 Directory.CreateDirectory(work);
@@ -958,14 +1167,13 @@ namespace ClipGuard
                 RunTool(colprof, "-qm -aX -r 1.0 -D \"ClipGuard " + CalShortName().Replace("\"", "") + "\" -O display.icc display", work, 15 * 60000);   // -O: Windows Argyll names it .icm otherwise
                 string iarg = calGamma == 2 ? "-I B" : (calGamma == 0 ? "-I g:2.2" : "-I g:2.4");
                 RunTool(collink, "-qm -G -ir " + iarg + " -3c -r65 \"" + srcIcm + "\" display.icc link.icc", work, 20 * 60000);
-                string cubeWork = Path.Combine(work, "link.cube");
+                cubeWork = Path.Combine(work, "link.cube");
                 if (!File.Exists(cubeWork)) throw new Exception("collink made no .cube");
                 // Black and the darkest steps stay as the projector makes them: the
                 // correction fades in from about 2% to 25% (by the brightest channel).
                 string cubeFinal = Path.Combine(work, "final.cube");
                 Cube.BlendDark(cubeWork, cubeFinal, 0.02, 0.25, 0.80, 1.0);   // 2.88.7: and the gamut edge kept native
                 cubeWork = cubeFinal;
-                double whiteCost = 0;
                 double[] kcUsed = null;   // 1.3.0: the white's per-channel scale, for the gamut-mapped LUT too
                 if (calWhite == 2)
                 {
@@ -1010,9 +1218,7 @@ namespace ClipGuard
                 // (BT.709 or BT.2020, whichever the target is). The check goes through the same
                 // mapping. Without the player (ClipGuard's own LUTs) the edge fade stays.
                 calPrims = LutGamut.FromTi3(ti3Text);
-                double gamUsed = calGamma == 0 ? 2.2 : 2.4;   // BT.1886: read as 2.4
                 calGm = CalApp.On && calPrims != null;
-                double[,] gmM = null, gmI = null; double[] gmY = null;
                 if (calGm)
                 {
                     calPrims.Space2020 = calSpace == 1; calPrims.Gamma = gamUsed;
@@ -1021,7 +1227,7 @@ namespace ClipGuard
                     LutGamut.BlendNoEdge(Path.Combine(work, "link.cube"), cubeGm, 0.02, 0.25, kcUsed, "ClipGuard: ArgyllCMS LUT, no edge fade (the edge is gamut-mapped by the player), black and near-black left native");
                     cubeWork = cubeGm;
                 }
-                Cube cube = Cube.Load(cubeWork);
+                cube = Cube.Load(cubeWork);
                 if (calWhite == 2)
                 {
                     // the white through the LUT, measured: the white the check, the report and the levels use
@@ -1033,6 +1239,33 @@ namespace ClipGuard
                         W[0] = wl.X; W[1] = wl.Y; W[2] = wl.Z;
                         yBlack = bk.Ok ? Math.Max(0, bk.Y / wl.Y) : yBlack;
                     }
+                }
+                }
+                else
+                {
+                    // 1.6.0: check only: the LUT this projector already has, as the player uses it
+                    string lutDir = CalApp.On ? CalApp.OutDir : Path.GetDirectoryName(seedIni);
+                    cubeWork = Path.Combine(lutDir, file + ".cube");
+                    if (!File.Exists(cubeWork)) throw new CalStop("Stopped: " + file + ".cube was not found in " + lutDir + ", so there is nothing to check. Run a full calibration.");
+                    cube = Cube.Load(cubeWork);
+                    calPrims = LutGamut.Read(cubeWork);
+                    calGm = CalApp.On && calPrims != null && calPrims.EdgeByMap;
+                    if (calPrims != null)
+                    {
+                        calSpace = calPrims.Space2020 ? 1 : 0;   // the LUT's own target
+                        if (Math.Abs(calPrims.Gamma - 2.2) < 0.05) calGamma = 0; else if (calGamma == 0) calGamma = 1;
+                        gamUsed = calPrims.Gamma;
+                    }
+                    if (calGm) LutGamut.Matrices(calPrims, out gmM, out gmI, out gmY);
+                    // the white through the LUT: the white the check and the report use
+                    double[] ow = cube.Apply(1, 1, 1);
+                    MReading wl = CalRead("white_lut", (int)Math.Round(ow[0] * 255), (int)Math.Round(ow[1] * 255), (int)Math.Round(ow[2] * 255), 1.0, 3);
+                    if (wl.Ok && wl.Y > 0)
+                    {
+                        W[0] = wl.X; W[1] = wl.Y; W[2] = wl.Z;
+                        yBlack = bk.Ok ? Math.Max(0, bk.Y / wl.Y) : yBlack;
+                    }
+                    csv.AppendFormat(CultureInfo.InvariantCulture, "# check only: {0} ({1}, gamut-mapped {2})\n", cubeWork, CalSpaceNames[calSpace], calGm ? "yes" : "no");
                 }
 
                 // 4. check: before (raw) and after (through the LUT, as the renderer applies it)
@@ -1085,22 +1318,27 @@ namespace ClipGuard
                 string iniDir = Path.GetDirectoryName(seedIni);
                 string live = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "Unplugged", "filters");
                 if (CalApp.On) { Directory.CreateDirectory(CalApp.OutDir); iniDir = live = CalApp.OutDir; }   // 2.66.0: the player's Calibration folder
+                string desc = string.Format(CultureInfo.InvariantCulture, "{0}, {1} {2}, dE {3:0.0}, {4}", CalShortName(), CalSpaceNames[calSpace], CalGammaNames[calGamma], avgA, DateTime.Now.ToString("d MMM", CultureInfo.InvariantCulture));
+                if (calMode != 1)   // 1.6.0: a check changes nothing
+                {
                 if (!Directory.Exists(live)) throw new CalStop("Stopped: ClipGuard's renderer folder was not found (" + live + "). Start ClipGuard once, then run auto-cal again.");
                 File.Copy(cubeWork, Path.Combine(live, file + ".cube"), true);
                 File.Copy(cubeWork, Path.Combine(iniDir, file + ".cube"), true);
-                string desc = string.Format(CultureInfo.InvariantCulture, "{0}, {1} {2}, dE {3:0.0}, {4}", CalShortName(), CalSpaceNames[calSpace], CalGammaNames[calGamma], avgA, DateTime.Now.ToString("d MMM", CultureInfo.InvariantCulture));
                 // 2.91.0: the measured white and black too, so the player can set its display levels from the LUT
                 string levels = string.Format(CultureInfo.InvariantCulture, "white_nits={0:0.0}\nblack_nits={1:0.0000}\n", W[1], yBlack * W[1]);
-                string prim = calPrims != null ? LutGamut.Lines(calPrims, calSpace == 1, gamUsed, calGm) : "";   // 1.3.0; 1.3.0: edge=map for the player's LUT
+                string prim = calPrims != null ? LutGamut.Lines(calPrims, calSpace == 1, gamUsed, calGm) : "";   // 1.3.0: edge=map for the player's LUT
                 File.WriteAllText(Path.Combine(live, file + ".txt"), desc + "\n" + levels + prim);
                 File.WriteAllText(Path.Combine(iniDir, file + ".txt"), desc + "\n" + levels + prim);
+                }
 
                 // 6. report
-                pdfPath = Path.Combine(iniDir, "clipguard_" + file + "_" + DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".pdf");
+                pdfPath = Path.Combine(iniDir, "clipguard_" + file + (calMode == 1 ? "_check" : "") + "_" + DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".pdf");
                 CalReport(pdfPath, chk, W, yBlack, avgB, maxB, avgA, maxA, stamp, ccss.Length > 0 ? Path.GetFileName(ccss) : "none (no spectral correction)", MeterName(sp.Exe));
-                if (CalApp.On) report.Add("LUT saved: " + file + ".cube (" + desc + "). Choose it in the player: Picture > Calibration LUT > LUT.");
+                if (calMode == 1) report.Add("Checked " + file + ".cube as it is (nothing was changed).");
+                else if (CalApp.On) report.Add("LUT saved: " + file + ".cube (" + desc + "). Choose it in the player: Picture > Calibration LUT > LUT.");
                 else report.Add("LUT saved: " + file + ".cube (" + desc + "). ClipGuard loads it within a few seconds when the menu's LUT row is set to " + (file == "titan" ? "Titan" : "Valerion") + ".");
-                if (calGm) report.Add("Gamut-mapped LUT: colours the projector can't show are mapped onto its measured primaries by the player, just before the LUT (" + CalSpaceNames[calSpace] + " output, Full 3D). The check went through the same mapping.");   // 1.3.0
+                if (calMode != 1) report.Add(guardN == 0 ? "All readings fit their colour ramps." : string.Format(CultureInfo.InvariantCulture, "{0} readings didn't fit their colour ramp and were read again; {1} came out different and were corrected.", guardN, guardChanged));   // 1.6.0
+                if (calGm) report.Add("Gamut-mapped LUT: the player maps colours the projector can't show just before the LUT (" + CalSpaceNames[calSpace] + " output, Full 3D): a colour slightly too bright for its primaries is dimmed a little, one just outside its colours goes to the nearest edge, and only colours well outside are pulled towards grey. The check went through the same mapping.");   // 1.3.0; 1.6.0
                 report.Add(string.Format(CultureInfo.InvariantCulture, "Average error: {0:0.0} before, {1:0.0} after. Worst: {2:0.0} before, {3:0.0} after.", avgB, avgA, maxB, maxA));
                 if (calWhite == 2) report.Add(string.Format(CultureInfo.InvariantCulture, "White set by the LUT to x {0:0.0000} y {1:0.0000}: {2:0.0} nits ({3:0}% of the projector's own white).", PerceptualX, PerceptualY, W[1], (1 - whiteCost) * 100));
                 report.Add("Report: " + pdfPath);
@@ -1203,7 +1441,7 @@ namespace ClipGuard
             p.Text(L + 18, y + 128, 10, string.Format(CultureInfo.InvariantCulture, "Coverage (xy area):   BT.2020 {0:0.0}%      DCI-P3 {1:0.0}%      BT.709 {2:0.0}%",
                 LutGamut.Coverage(g, LutGamut.B2020) * 100, LutGamut.Coverage(g, LutGamut.DciP3) * 100, LutGamut.Coverage(g, LutGamut.B709) * 100), true, cardText);
             p.Text(L, 716, 8.5, "Coverage is the share of each standard's triangle inside the projector's, on the CIE 1931 xy chart.", false, soft);
-            p.Text(L, 730, 8.5, (calGm ? "The LUT uses these readings: the player pulls colours outside the red triangle onto its edge first." : "The player's calibration makes a gamut-mapped LUT from these readings."), false, soft);
+            p.Text(L, 730, 8.5, (calGm ? "The LUT uses these readings: the player maps colours outside the red triangle to its edge first (dimmed a little or to the nearest edge; well outside, towards grey)." : "The player's calibration makes a gamut-mapped LUT from these readings."), false, soft);
         }
 
         static Color DeColor(double de) { return de < 1 ? CBlue : (de < 3 ? CYellow : CRed); }
@@ -1316,7 +1554,7 @@ namespace ClipGuard
             p.Text(L, y + 16, 9, string.Format(CultureInfo.InvariantCulture, "Peak white {0:0.0} nits (10% window)   |   black {1:0.000} cd/m2   |   contrast {2:0}:1   |   x {3:0.0000}  y {4:0.0000}   (about {5:0} K)",
                 W[1], yBlack * W[1], yBlack > 0 ? 1 / yBlack : 0, xy[0], xy[1], Math.Round(Cal.Cct(W) / 50) * 50), false, ink);
             p.Text(L, y + 40, 11, "LUT", true, ink);
-            p.Text(L, y + 56, 9, CalFile() + ".cube   |   65 x 65 x 65   |   ArgyllCMS   |   " + (calGm ? "gamut-mapped to the measured primaries by the player, near-black left native" : "edge colours and near-black left native") + "   |   loaded by ClipGuard for " + CalName(), false, ink);
+            p.Text(L, y + 56, 9, CalFile() + ".cube   |   65 x 65 x 65   |   ArgyllCMS   |   " + (calGm ? "gamut-mapped to the measured primaries by the player, near-black left native" : "edge colours and near-black left native") + (calMode == 1 ? "   |   check only" : "") + "   |   loaded by ClipGuard for " + CalName(), false, ink);
             p.Line(L, 742, R, 742, Color.FromArgb(215, 215, 222), 1, false);
             p.Text(L, 756, 8, "Errors are against the target with your white as white, so white itself reads 0. Before = without the LUT, after = through it.   Run " + stamp, false, soft);
             if (calPrims != null) GamutPage(p, calPrims, ink, soft, card, cardText, cardSoft);   // 1.3.0

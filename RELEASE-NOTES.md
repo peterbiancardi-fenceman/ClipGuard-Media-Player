@@ -1,4 +1,16 @@
-**ClipGuard Media Player 1.5.1.** Download **ClipGuard Media Player Setup 1.5.1.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.6.0.** Download **ClipGuard Media Player Setup 1.6.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.6.0: better gamut mapping and a safer calibration
+
+**Gamut mapping keeps saturation near the projector's edge.** Works on the gamut-mapped LUTs you already have; no new calibration needed.
+- Before, every colour the projector couldn't reach was pulled towards grey of the same brightness. Colours just past the edge lost far more saturation than needed: on a Valerion Max, BT.2020 yellow measured a colour error of 15.3 and blue 4.7 through the LUT.
+- Now a colour slightly too bright for the projector is dimmed a little (up to 15%) instead, a colour just outside its colours goes to the nearest edge, and only colours well outside are still pulled towards grey, smoothly.
+- Measured on the same Valerion Max: yellow 15.3 to 4.0, blue 4.7 to 2.2. Green trades a little hue for more saturation (2.4 to 2.9).
+
+**Calibration**
+- **Bad readings are caught.** After the patches, any reading that doesn't fit its colour ramp is read twice more and the middle of the three is kept, before the LUT is built. On the Valerion Max one 83% red reading had read like 67% red, which made the LUT push red up between 70% and 95% (red 75% measured 4.5 through the LUT; 0.6 once fixed). The results say how many were read again.
+- **Run: Check only.** Measures the check patches before and through the LUT you already have, with the gamut mapping, and makes a report. Nothing is changed.
+- **Run: Fix bad readings.** Takes the last run's readings, reads again the ones that don't fit, rebuilds the LUT, checks it and installs it: a few minutes instead of a full run. Keep the projector's settings as they were for that run.
 
 ## New in 1.5.1: sharper colour fringe correction
 

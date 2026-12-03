@@ -9000,24 +9000,42 @@ namespace ClipGuard
             }
             return Math.Max(s, 0);
         }
+        // 1.6.0: near the edge the saturation is kept (as ps_final_pass.hlsl GamutMap): a colour
+        // too bright for the primaries is dimmed by up to 15% first; a colour only slightly
+        // outside goes to the nearest edge, blending into the roll-off towards grey further out.
+        static double Smooth(double a, double b, double x) { double t = Math.Max(0, Math.Min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); }
         public static double[] Map(double[] v, double[,] M, double[,] Mi, double[] gy, double gamma, double knee)
         {
             double[] c2 = new double[3];
             for (int i = 0; i < 3; i++) c2[i] = Math.Pow(Math.Max(0, Math.Min(1, v[i])), gamma);
             double[] c = Mul(M, c2);
+            double mx = Math.Max(c[0], Math.Max(c[1], c[2])), mn = Math.Min(c[0], Math.Min(c[1], c[2]));
+            if (mn >= 0 && mx <= 1) return v;
+            double k = mx > 1 ? Math.Max(1 / mx, 0.85) : 1;
+            for (int i = 0; i < 3; i++) c[i] *= k;
+            mx *= k; mn *= k;
+            double[] oA = new double[3];
+            for (int i = 0; i < 3; i++) oA[i] = Math.Max(0, Math.Min(1, c[i]));
             double Y = Math.Max(0, Math.Min(1, gy[0] * c[0] + gy[1] * c[1] + gy[2] * c[2]));
-            if (Y <= 1e-6) return v;
-            double[] g = { Y, Y, Y }, d = { c[0] - Y, c[1] - Y, c[2] - Y };
-            double sP = Reach(g, d);
-            if (sP >= 1) return v;
-            double s2 = Math.Max(Reach(g, new double[] { c2[0] - Y, c2[1] - Y, c2[2] - Y }), 1);
-            double r = 1 / Math.Max(sP, 1e-6), rmax = s2 * r, t = knee, D = rmax - t, E = 1 - t, r2;
-            if (r <= t) r2 = r;
-            else if (D <= E + 1e-5) r2 = Math.Min(r, 1);
-            else { double a = D * E / (D - E), x = r - t; r2 = t + x / (1 + x / a); }
-            r2 = Math.Min(r2, 1);
+            if (Y > 1e-6)
+            {
+                double[] g = { Y, Y, Y }, d = { c[0] - Y, c[1] - Y, c[2] - Y };
+                double sP = Reach(g, d);
+                if (sP < 1)
+                {
+                    double s2 = Math.Max(Reach(g, new double[] { c2[0] * k - Y, c2[1] * k - Y, c2[2] * k - Y }), 1);
+                    double r = 1 / Math.Max(sP, 1e-6), rmax = s2 * r, t = knee, D = rmax - t, E = 1 - t, r2;
+                    if (r <= t) r2 = r;
+                    else if (D <= E + 1e-5) r2 = Math.Min(r, 1);
+                    else { double a = D * E / (D - E), x = r - t; r2 = t + x / (1 + x / a); }
+                    r2 = Math.Min(r2, 1);
+                    for (int i = 0; i < 3; i++) oA[i] = Math.Max(0, Math.Min(1, g[i] + d[i] * (r2 / r)));
+                }
+            }
+            double nrel = Math.Max(-mn, 0) / Math.Max(mx, 1e-6);
+            double w = (1 - Smooth(0.05, 0.15, nrel)) * (1 - Smooth(1.0, 1.05, mx));
             double[] o = new double[3];
-            for (int i = 0; i < 3; i++) o[i] = Math.Max(0, Math.Min(1, g[i] + d[i] * (r2 / r)));
+            for (int i = 0; i < 3; i++) o[i] = oA[i] * (1 - w) + Math.Max(0, Math.Min(1, c[i])) * w;
             double[] o2 = Mul(Mi, o);
             for (int i = 0; i < 3; i++) o2[i] = Math.Pow(Math.Max(0, Math.Min(1, o2[i])), 1 / gamma);
             return o2;
@@ -9136,7 +9154,7 @@ namespace ClipGuard
                 gr.DrawString("BT.2020  " + F(LutGamut.Coverage(g, LutGamut.B2020) * 100, "0.0") + "%", mid, bt, lx, ty); ty += 34 * u;
                 gr.DrawString("DCI-P3   " + F(LutGamut.Coverage(g, LutGamut.DciP3) * 100, "0.0") + "%", mid, bt, lx, ty); ty += 34 * u;
                 gr.DrawString("BT.709   " + F(LutGamut.Coverage(g, LutGamut.B709) * 100, "0.0") + "%", mid, bt, lx, ty); ty += 56 * u;
-                if (lutNote) gr.DrawString(g.EdgeByMap ? "This LUT is gamut-mapped: colours outside the red triangle are pulled onto its edge before the LUT (BT.2020 output, Full 3D)."
+                if (lutNote) gr.DrawString(g.EdgeByMap ? "This LUT is gamut-mapped: colours outside the red triangle are mapped to its edge before the LUT: dimmed a little or to the nearest edge, and only colours well outside pulled towards grey (BT.2020 output, Full 3D)."
                     : "This LUT keeps the edge native (made before 1.3.0). A new calibration makes a gamut-mapped one.", small, bs, new RectangleF(lx, ty, W - lx - 60 * u, 120 * u));
                 gr.DrawString("Readings: full red, green and blue less black, before the LUT.   " + foot, small, bs, 60 * u, H - 50 * u);
             }

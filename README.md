@@ -34,6 +34,9 @@ through a capture card, with the same picture processing.
   projector's gains. Two other choices: As set (the white you set by eye), or set by the
   LUT, for a projector mode whose own controls can't reach it (the LUT turns the
   channels down, and the results say how much of the projector's white is kept).
+  Readings that break their colour ramp (a meter glitch) are read again before the LUT
+  is built. Two more runs: Check only (measures the LUT you have, changes nothing) and
+  Fix bad readings (re-reads the last run's suspect readings and rebuilds the LUT).
 - **Anamorphic lens and screen geometry.** With a lens set (1.25x, 1.33x or 1.5x)
   and a 2.35 or 2.40 screen, a scope film fills the screen with its letterbox cut off,
   and any other film fills the screen's height at its own shape (a 2.00 or 2.10
