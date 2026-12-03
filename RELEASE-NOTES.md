@@ -1,4 +1,8 @@
-**ClipGuard Media Player 1.3.0.** Download **ClipGuard Media Player Setup 1.3.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.4.0.** Download **ClipGuard Media Player Setup 1.4.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.4.0
+- **Separate subtitle files.** SRT, ASS, SSA and VTT subtitle files Plex has for a film now show in the Subtitles menu (A, or Menu on a remote) after the film's own tracks. Picking one fetches it from your Plex server and shows it. If Plex has one chosen for the film, it is on from the start. Picture subtitle files (SUP, IDX/SUB) are not supported.
+- **Windowed** (Settings): the player in a normal window that can be moved, resized and maximised, instead of full screen. Its place and size are kept, and the window's close button closes the player. Frame rate matching and 48 Hz for films work the same as in full screen.
 
 ## New in 1.3.0: gamut mapping to your projector's measured primaries
 

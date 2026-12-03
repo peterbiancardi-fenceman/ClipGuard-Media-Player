@@ -52,6 +52,7 @@ namespace ClipGuard
         public long Id, Index = -1;
         public string Name = "";
         public bool Selected, External;
+        public string Key = "", Codec = "";   // 1.4.0: a separate file's download path and format
     }
 
     // 2.57.0: a chapter (times in ms).
@@ -402,7 +403,8 @@ namespace ClipGuard
                             if (n.Length == 0) n = Str(st, "displayTitle");
                             if (n.Length == 0) n = Str(st, "language");
                             v.Subs.Add(new PStream { Id = Num(st, "id"), Index = Get(st, "index") != null ? Num(st, "index") : -1,
-                                Name = n, Selected = Bool(st, "selected"), External = Get(st, "key") != null || Get(st, "index") == null });
+                                Name = n, Selected = Bool(st, "selected"), External = Get(st, "key") != null || Get(st, "index") == null,
+                                Key = Str(st, "key"), Codec = Str(st, "codec").ToLowerInvariant() });
                         }
                     }
                     v.Audio = audio.Length > 0 ? audio : audioAny;
@@ -755,11 +757,9 @@ namespace ClipGuard
             remote = Remote.Load(seedIni);
 
             Text = "ClipGuard Media Player";
-            FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
-            Bounds = UnpluggedScreen().Bounds;   // real pixels: ClipGuard is DPI aware in the Test build (2.52.1)
+            WindowStyle(this);   // 1.4.0: full screen, or a normal window (Settings > Windowed)
             BackColor = Bg;
-            TopMost = true;
             KeyPreview = true;
             DoubleBuffered = true;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
@@ -869,6 +869,91 @@ namespace ClipGuard
             return System.Windows.Forms.Screen.PrimaryScreen;
         }
 
+        // ---- 1.4.0: Windowed ----------------------------------------------------------------------
+        // Settings > Windowed: the library and the film in a normal window that can be moved,
+        // resized and maximised, instead of borderless full screen on top of everything. Its
+        // place and size are kept (ini [MediaPlayer] Windowed=0/1, WindowRect=x,y,w,h). Frame
+        // rate matching and 48 Hz for films work the same as full screen.
+        bool Windowed() { return Ini("Windowed", "0") == "1"; }
+
+        Rectangle StageBounds()
+        {
+            Rectangle full = UnpluggedScreen().Bounds;
+            if (!Windowed()) return full;
+            string[] p = Ini("WindowRect", "").Split(',');
+            int x, y, w, h;
+            if (p.Length == 4 && int.TryParse(p[0], out x) && int.TryParse(p[1], out y) && int.TryParse(p[2], out w) && int.TryParse(p[3], out h) && w >= 320 && h >= 180)
+            {
+                Rectangle r = new Rectangle(x, y, w, h);
+                foreach (System.Windows.Forms.Screen sc in System.Windows.Forms.Screen.AllScreens)
+                    if (sc.WorkingArea.IntersectsWith(r)) return r;
+            }
+            Rectangle wa = UnpluggedScreen().WorkingArea;
+            int ww = wa.Width * 2 / 3, wh = ww * 9 / 16;
+            return new Rectangle(wa.X + (wa.Width - ww) / 2, wa.Y + (wa.Height - wh) / 2, ww, wh);
+        }
+
+        void WindowStyle(Form f)
+        {
+            bool w = Windowed();
+            if (!w && f.WindowState != FormWindowState.Normal) f.WindowState = FormWindowState.Normal;
+            f.FormBorderStyle = w ? FormBorderStyle.Sizable : FormBorderStyle.None;
+            f.TopMost = !w;
+            f.MinimumSize = w ? new Size(480, 300) : Size.Empty;
+            f.Bounds = StageBounds();
+        }
+
+#if PLAYER
+        // The window moved or was resized: kept, and the other window (library / film) follows.
+        bool windowSync;
+        void WindowMoved(Form from)
+        {
+            if (!Windowed() || windowSync || from.WindowState == FormWindowState.Minimized) return;
+            windowSync = true;
+            try
+            {
+                Form other = from == this ? (Form)video : this;
+                if (from.WindowState == FormWindowState.Normal)
+                {
+                    Rectangle r = from.Bounds;
+                    SetIni("WindowRect", r.X.ToString(CultureInfo.InvariantCulture) + "," + r.Y.ToString(CultureInfo.InvariantCulture) + "," + r.Width.ToString(CultureInfo.InvariantCulture) + "," + r.Height.ToString(CultureInfo.InvariantCulture));
+                    if (other != null) { if (other.WindowState != FormWindowState.Normal) other.WindowState = FormWindowState.Normal; other.Bounds = r; }
+                }
+                else if (other != null && other.WindowState != from.WindowState) other.WindowState = from.WindowState;
+            }
+            finally { windowSync = false; }
+            Invalidate();
+            if (ovl != null && video != null && video.Visible) ovl.Kick();
+        }
+
+        void SetWindowed(bool on)
+        {
+            SetIni("Windowed", on ? "1" : "0");
+            WindowStyle(this);
+            if (video != null) WindowStyle(video);
+#if PLAYER
+            try
+            {
+                if (on) { if (backdrop != null) { backdrop.Close(); backdrop = null; } }
+                else if (backdrop == null) { backdrop = new Backdrop(this, Bounds); backdrop.Show(); BringToFront(); }
+            }
+            catch (Exception) { }
+#endif
+            Activate();
+            Invalidate();
+        }
+
+        protected override void OnResize(EventArgs e) { base.OnResize(e); Invalidate(); }
+        protected override void OnResizeEnd(EventArgs e) { base.OnResizeEnd(e); WindowMoved(this); }
+        protected override void OnSizeChanged(EventArgs e) { base.OnSizeChanged(e); if (WindowState != FormWindowState.Normal || Windowed()) WindowMoved(this); }
+        // The window's close button closes the player, the same as Power > Close.
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (e.CloseReason == CloseReason.UserClosing && !quitting) { e.Cancel = true; Quit(); return; }
+            base.OnFormClosing(e);
+        }
+#endif
+
         bool cursorHidden;
         protected override void OnShown(EventArgs e)
         {
@@ -876,9 +961,12 @@ namespace ClipGuard
 #if PLAYER
             try
             {
-                backdrop = new Backdrop(this, Bounds);
-                backdrop.Show();
-                BringToFront();
+                if (!Windowed())   // 1.4.0: no black backdrop behind a window
+                {
+                    backdrop = new Backdrop(this, Bounds);
+                    backdrop.Show();
+                    BringToFront();
+                }
             }
             catch (Exception) { }
 #endif
@@ -2905,6 +2993,7 @@ namespace ClipGuard
                 , "Low latency\t" + (LowLatency() ? "On" : "Off") + "   (Video Processor, for lip sync; Left / Right)"   // 1.1.0
                 , "48 Hz for films\t" + (Films48() ? "On" : "Off") + "   (23.976 at 47.952 Hz; Enter: test it, Left / Right: Off)"   // 1.2.0
                 , "Frame lock\t" + (FrameLock() ? "On" : "Off") + "   (films from the library; Left / Right)"   // 1.2.1
+                , "Windowed\t" + (Windowed() ? "On" : "Off") + "   (a normal window you can move and resize; Left / Right)"   // 1.4.0
                 , "About\tVersion, build and this PC   (Enter)"   // 2.89.1
                 };
 #else
@@ -2965,7 +3054,7 @@ namespace ClipGuard
             string au = a >= 0 && a < audioNames.Count ? audioNames[a] : v.Audio;
             if (au.Length > 0) l.Add("Audio: " + InfoShared.Ascii(au.Replace("  \u00b7  ", " \u00B7 ")));
             int sb = SubNow();
-            string su = sb >= 0 && sb < subNames.Count ? subNames[sb] : "Off";
+            string su = sb >= 0 && sb < subNames.Count + extSubs.Count ? SubName(sb) : "Off";
             l.Add("Subtitles: " + InfoShared.Ascii(su.Replace("  \u00b7  ", " \u00B7 ")));
             if (m.Edition.Length > 0) l.Add("Edition: " + InfoShared.Ascii(m.Edition));
             return l;
@@ -3060,6 +3149,9 @@ namespace ClipGuard
                 ApplyLowLatency();
             }
             else if (k == Keys.Enter && IsFilms48Row()) T48Start();   // 1.2.0
+#if PLAYER
+            else if ((k == Keys.Left || k == Keys.Right) && IsRowNamed("Windowed")) SetWindowed(!Windowed());   // 1.4.0
+#endif
             else if ((k == Keys.Left || k == Keys.Right) && IsFrameLockRow())
             {
                 SetIni("FrameLock", FrameLock() ? "0" : "1");   // 1.2.1
@@ -3510,12 +3602,17 @@ namespace ClipGuard
             if (video == null)
             {
                 video = new VideoForm(this, UnpluggedScreen().Bounds);
+                WindowStyle(video);   // 1.4.0
                 video.Show();
                 ControlForm.PlayerVideoWindow = video.Handle;   // 2.54.0: ClipGuard's keys work on the picture
                 Engine.Attach(video.Host.Handle);
                 ovl = new Overlay(this);
             }
-            else video.Show();
+            else
+            {
+                if (Windowed() && WindowState == FormWindowState.Normal) video.Bounds = Bounds;   // 1.4.0: where the library window is
+                video.Show();
+            }
             video.Activate();
         }
 
@@ -4795,6 +4892,10 @@ namespace ClipGuard
             // 2.57.0: start on the sound and subtitles Plex has chosen for this film.
             audioCur = PlexTrack(curVer == null ? null : curVer.Audios);
             subCur = PlexTrack(curVer == null ? null : curVer.Subs);
+            // 1.4.0: or a separate subtitle file, when that is what Plex has chosen.
+            extSubs = Externals(curVer == null ? null : curVer.Subs);
+            extCur = -1; extFile = null;
+            if (subCur < 0) for (int i = 0; i < extSubs.Count; i++) if (extSubs[i].Selected) { extCur = i; break; }
             audioNames = new List<string>(); subNames = new List<string>(); engAudio = -1; engSub = -1; tracksKnown = false;
             reconnects = 0; reconnecting = false; paused = false;
             lastMovePos = -1; lastMove = DateTime.Now;
@@ -4825,6 +4926,7 @@ namespace ClipGuard
                     return;
                 }
                 player = Process.GetCurrentProcess();   // "a film is playing"
+                if (extCur >= 0) LoadExtSub(extCur, false);   // 1.4.0
                 // 2.55.0: resume where Plex says you stopped.
                 if (startMs > 0) Engine.Cmd("{\"a\":\"seek\",\"pos\":" + (startMs * 10000L).ToString(CultureInfo.InvariantCulture) + "}");
                 lastPos = startMs > 0 ? startMs : 0;
@@ -4850,7 +4952,70 @@ namespace ClipGuard
             if (audioCur >= 0) j.Append(",\"atrack\":").Append(audioCur.ToString(CultureInfo.InvariantCulture));
             if (subCur >= 0) j.Append(",\"strack\":").Append(subCur.ToString(CultureInfo.InvariantCulture));
             j.Append(",\"url\":\"").Append(Engine.Esc(url)).Append("\"}");
-            return Engine.Cmd(j.ToString());
+            int rc = Engine.Cmd(j.ToString());
+            // 1.4.0: a new open starts without the separate subtitle file: give it back.
+            if (rc == 0 && extCur >= 0 && extFile != null) SendExtSub(extFile);
+            return rc;
+        }
+
+        // 1.4.0: separate subtitle files (SRT / ASS / SSA / VTT) Plex keeps next to the film.
+        // They follow the film's own tracks in the Subtitles menu.
+        List<PStream> extSubs = new List<PStream>();
+        int extCur = -1;          // which of extSubs is showing (-1: none)
+        string extFile;           // its downloaded copy
+
+        static List<PStream> Externals(List<PStream> l)
+        {
+            List<PStream> e = new List<PStream>();
+            if (l == null) return e;
+            foreach (PStream p in l)
+                if (p.External && p.Key.Length > 0 && ExtSubExt(p.Codec) != null) e.Add(p);
+            return e;
+        }
+
+        static string ExtSubExt(string codec)
+        {
+            switch (codec)
+            {
+                case "srt": case "subrip": return ".srt";
+                case "ass": return ".ass";
+                case "ssa": return ".ssa";
+                case "vtt": case "webvtt": return ".vtt";
+                default: return null;   // picture subtitles (PGS, VobSub) as separate files are not supported
+            }
+        }
+
+        static int SendExtSub(string path)
+        {
+            if (path.Length > 0) Engine.Cmd("{\"a\":\"subvisible\",\"on\":1}");
+            return Engine.Cmd("{\"a\":\"subfile\",\"path\":\"" + Engine.Esc(path) + "\"}");
+        }
+
+        // Fetched from the Plex server as it is (no conversion), kept in %TEMP%\ClipGuard\subs.
+        void LoadExtSub(int i, bool say)
+        {
+            Movie m = playing;
+            if (m == null || m.Srv == null || i < 0 || i >= extSubs.Count) return;
+            PStream p = extSubs[i];
+            Server sv = m.Srv;
+            string file = Path.Combine(Path.GetTempPath(), "ClipGuard", "subs", p.Id.ToString(CultureInfo.InvariantCulture) + ExtSubExt(p.Codec));
+            Bg2(delegate
+            {
+                byte[] b = Plex.Bytes(sv.Uri + p.Key + (p.Key.Contains("?") ? "&" : "?") + "X-Plex-Token=" + Uri.EscapeDataString(sv.Token), 30000);
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
+                System.IO.File.WriteAllBytes(file, b);
+            }, delegate
+            {
+                if (playing != m || extCur != i || player == null) return;   // something else was picked meanwhile
+                if (SendExtSub(file) != 0) { extCur = -1; extFile = null; Say("That subtitle file could not be read: " + p.Name, 5000); return; }
+                extFile = file;
+                if (say) Say("Subtitles: " + p.Name, 3000);
+            }, delegate(Exception ex)
+            {
+                if (playing != m || extCur != i) return;
+                extCur = -1; extFile = null;
+                Say("The subtitle file could not be fetched from Plex: " + p.Name, 5000);
+            });
         }
 
         // The engine's number (its place among the file's own streams of that kind) of the
@@ -5386,10 +5551,20 @@ namespace ClipGuard
             subNames = subPlex ? ps.ConvertAll(delegate(PStream p) { return p.Name; }) : es;
             if (ea.Count > 0) { tracksKnown = true; engAudio = ca; }
             engSub = es.Count > 0 ? cs : subCur;
+            extSubs = Externals(curVer == null ? null : curVer.Subs);   // 1.4.0
         }
 
         int AudioNow() { return audioCur >= 0 ? audioCur : (engAudio >= 0 ? engAudio : 0); }
-        int SubNow() { return tracksKnown ? engSub : subCur; }
+        // 1.4.0: menu position: the film's own tracks, then the separate files.
+        int SubNow() { return extCur >= 0 ? subNames.Count + extCur : (tracksKnown ? engSub : subCur); }
+
+        string SubName(int i)
+        {
+            if (i < 0) return "Off";
+            if (i < subNames.Count) return subNames[i];
+            int x = i - subNames.Count;
+            return x < extSubs.Count ? extSubs[x].Name : "Track " + (i + 1).ToString(CultureInfo.InvariantCulture);
+        }
 
         string AudioLabel()
         {
@@ -5399,8 +5574,7 @@ namespace ClipGuard
 
         string SubLabel()
         {
-            int i = SubNow();
-            return i < 0 ? "Off" : (i < subNames.Count ? subNames[i] : "Track " + (i + 1).ToString(CultureInfo.InvariantCulture));
+            return SubName(SubNow());
         }
 
         bool menuOpen;
@@ -5425,7 +5599,7 @@ namespace ClipGuard
         static readonly string[] AudioPanels = new string[0];
 #endif
 
-        int MenuCount() { return menuTab == 0 ? audioNames.Count + AudioPanels.Length : subNames.Count + 1; }
+        int MenuCount() { return menuTab == 0 ? audioNames.Count + AudioPanels.Length : subNames.Count + extSubs.Count + 1; }
 
         // 2.80.0: TV-style: Up from the first line goes to the Sound / Subtitles row, where
         // Left / Right picks the tab (Left = Sound, Right = Subtitles, so a doubled key press
@@ -5490,11 +5664,27 @@ namespace ClipGuard
             {
                 int s = menuIdx - 1;
                 if (s == SubNow()) return;
+                if (s >= subNames.Count)
+                {
+                    // 1.4.0: a separate subtitle file. The film's own track (if one is on) goes
+                    // off first; the file is fetched from Plex and shown when it arrives.
+                    int x = s - subNames.Count;
+                    if (x >= extSubs.Count) return;
+                    if (extCur < 0 && SubNow() >= 0) Engine.Cmd("{\"a\":\"subtrack\",\"index\":-1}");
+                    subCur = -1; engSub = -1;
+                    extCur = x; extFile = null;
+                    Say("Subtitles: loading " + extSubs[x].Name + "...", 3000);
+                    LoadExtSub(x, true);
+                    if (m != null && curVer != null && curVer.PartId > 0)
+                        RememberInPlex(m, "subtitleStreamID=" + extSubs[x].Id.ToString(CultureInfo.InvariantCulture));
+                    return;
+                }
+                if (extCur >= 0) { extCur = -1; extFile = null; SendExtSub(""); }
                 subCur = s;
                 if (s >= 0) Engine.Cmd("{\"a\":\"subvisible\",\"on\":1}");
                 Engine.Cmd("{\"a\":\"subtrack\",\"index\":" + s.ToString(CultureInfo.InvariantCulture) + "}");
                 engSub = s;
-                Say(s < 0 ? "Subtitles Off" : "Subtitles: " + subNames[s], 3000);
+                Say(s < 0 ? "Subtitles Off" : "Subtitles: " + SubName(s), 3000);
                 if (subPlex && m != null && curVer != null && curVer.PartId > 0)
                     RememberInPlex(m, "subtitleStreamID=" + (s < 0 ? "0" : Embedded(curVer.Subs)[s].Id.ToString(CultureInfo.InvariantCulture)));
             }
@@ -5797,7 +5987,7 @@ namespace ClipGuard
             for (int r = 0; r < vis && first + r < n; r++)
             {
                 int i = first + r;
-                string name = menuTab == 0 ? (i < audioNames.Count ? audioNames[i] : AudioPanels[i - audioNames.Count]) : (i == 0 ? "Off" : subNames[i - 1]);
+                string name = menuTab == 0 ? (i < audioNames.Count ? audioNames[i] : AudioPanels[i - audioNames.Count]) : (i == 0 ? "Off" : SubName(i - 1));
                 float ry = my + 110 + r * row;
                 RectangleF rr = new RectangleF(mx + 30, ry, mw - 60, row - 8);
                 bool sel = i == menuIdx && !menuOnTabs;
@@ -5945,12 +6135,15 @@ namespace ClipGuard
             {
                 get { CreateParams cp = base.CreateParams; cp.ExStyle |= 0x08000000 | 0x80 | 0x20; return cp; }   // no activate, tool window, clicks pass through
             }
+            static Rectangle Picture(Form v) { return v.RectangleToScreen(v.ClientRectangle); }
             public void Kick()
             {
                 Form v = owner.video;
                 if (v == null || !v.Visible || !owner.OverlayWanted()) { if (Visible) Hide(); return; }
-                if (Bounds != v.Bounds) Bounds = v.Bounds;
+                Rectangle vr = Picture(v);   // 1.4.0: the picture area (inside the frame when windowed)
+                if (Bounds != vr) Bounds = vr;
                 bool shown = false;
+                if (TopMost != v.TopMost) TopMost = v.TopMost;   // 1.4.0: windowed, it stays with its window only
                 if (!owned) { owned = true; Show(v); shown = true; } else if (!Visible) { Show(); shown = true; }
                 // 2.63.7: showing a TopMost form can still activate it, and the overlay never
                 // takes keys: the keyboard goes back to the video window.
@@ -5966,7 +6159,7 @@ namespace ClipGuard
             {
                 Form v = owner.video;
                 if (v == null || !v.Visible || !owner.OverlayWanted()) { if (Visible) Hide(); return; }
-                if (!Visible || Bounds != v.Bounds) { Kick(); return; }
+                if (!Visible || Bounds != Picture(v)) { Kick(); return; }
                 if (++tickN % 4 != 0) return;
                 if (owner.OverlayBarOnly() && owner.GeoPts() == null)   // 2.108.0: bent, it repaints whole
                 {
@@ -6992,6 +7185,8 @@ namespace ClipGuard
                 Host = new Panel();
                 Host.BackColor = Color.Black;
                 Host.Bounds = new Rectangle(0, 0, Math.Max(16, bounds.Width), Math.Max(16, bounds.Height));
+                Host.Dock = DockStyle.Fill;   // 1.4.0: follows the window when it is resized
+                Host.Resize += delegate { if (Engine.Attached) Engine.Cmd("{\"a\":\"resize\"}"); };
                 Controls.Add(Host);
             }
             protected override void OnFormClosing(FormClosingEventArgs e)
@@ -7021,6 +7216,8 @@ namespace ClipGuard
                 base.WndProc(ref m);
             }
             protected override void OnResize(EventArgs e) { base.OnResize(e); if (Engine.Attached) Engine.Cmd("{\"a\":\"resize\"}"); }
+            protected override void OnResizeEnd(EventArgs e) { base.OnResizeEnd(e); owner.WindowMoved(this); }   // 1.4.0
+            protected override void OnSizeChanged(EventArgs e) { base.OnSizeChanged(e); owner.WindowMoved(this); }
             protected override void OnPaintBackground(PaintEventArgs e) { e.Graphics.Clear(Color.Black); }
         }
 
@@ -8158,7 +8355,11 @@ namespace ClipGuard
                 { int ii = i; Hit(r, delegate { navFocus = false; setIdx = ii; }); }   // 0.9.2: mouse
                 if (!navFocus && i == setIdx) Focus(g, r);
             }
-            string help = IsFrameLockRow() ? "Films from the library are timed to the display's refreshes: each frame is aimed at its own refresh instead of landing on whichever comes first, so motion stays even. The picture is about 11 ms later. Off: the old timing. Works at once."
+            string help =
+#if PLAYER
+                IsRowNamed("Windowed") ? "The player in a normal window that can be moved, resized and maximised (the close button closes the player), instead of full screen. Its place and size are kept. Frame rate matching and 48 Hz for films work the same as full screen. Off: full screen again. Works at once." :
+#endif
+                IsFrameLockRow() ? "Films from the library are timed to the display's refreshes: each frame is aimed at its own refresh instead of landing on whichever comes first, so motion stays even. The picture is about 11 ms later. Off: the old timing. Works at once."
                 : IsFilms48Row() ? "23.976 films and the Video Processor at 23.976 play at 47.952 Hz, each frame shown twice, so a late frame slips half a frame instead of a whole one. Needs an NVIDIA graphics card and a display that accepts 48 Hz. Enter tries it for 15 s: OK keeps it. Left / Right turns it off."
                 : IsLowLatencyRow() ? "Video Processor shows each captured frame as soon as it is ready instead of on a schedule set when the capture starts, so the picture is less behind the sound (about 35 ms in the PC instead of about 150). No frame is dropped. The banner's Latency line shows the time. Off: as before. Works at once (the picture may pause for a moment when it changes)."
                 : IsAboutRow() ? "The player's version and build, this PC and its connections. Enter shows them; Copy puts them on the clipboard for a GitHub issue." : SetRow() == 0 ? HelpDelay() : SetRow() == 2

@@ -11,7 +11,7 @@ through a capture card, with the same picture processing.
   laser is dimmed.
 - **Plex library.** Movies and TV shows from your Plex server: Continue Watching, Next Up, Recently Added Movies and TV,
   seasons and episodes, next episode, resume, watched status, sound and subtitle
-  tracks.
+  tracks, including separate SRT / ASS / SSA / VTT subtitle files Plex has for a film.
 - **Bitstream audio.** Lossless and surround tracks go untouched to your AV receiver
   or processor.
 - **Frame rate matching.** The display's refresh rate follows the film (23.976,
@@ -55,6 +55,8 @@ through a capture card, with the same picture processing.
 - **Remote control and mouse.** It learns your remote's buttons (see [Remote control](#remote-control)),
   and works with a mouse (see [Mouse](#mouse)).
 - **Covers.** A gold resolution badge (4K, 1080p, 720p) and an HDR or HLG tag on each cover.
+- **Full screen or windowed.** Settings > Windowed puts the player in a normal window
+  that can be moved, resized and maximised.
 - **Made for a home theater PC.** A Power tab (close or restart the player, shut down
   the HTPC), Start with Windows, five dark colour themes, soft menu sounds, and Sort /
   Show (unwatched only) for Movies and TV Shows.
