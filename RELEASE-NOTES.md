@@ -1,4 +1,11 @@
-**ClipGuard Media Player 1.5.0.** Download **ClipGuard Media Player Setup 1.5.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.5.1.** Download **ClipGuard Media Player Setup 1.5.1.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.5.1: sharper colour fringe correction
+
+- **One resample instead of two.** With screen geometry on, the colour fringe correction now happens inside the geometry's own EWA Lanczos resample: red and blue are each read from their own shifted position. Before, the picture was resampled for the geometry and then again for the fringe.
+- **Lanczos3 when geometry is off.** The separate fringe pass uses Lanczos3 (6 x 6, with anti-ringing) instead of Catmull-Rom: sharper.
+- **Menus:** the fringe shift on the player's menus and on-screen bar is bicubic instead of bilinear.
+- Your fringe settings carry over unchanged.
 
 ## New in 1.5.0: lens colour fringe correction
 

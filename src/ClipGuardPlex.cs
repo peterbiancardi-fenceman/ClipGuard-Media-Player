@@ -1606,25 +1606,37 @@ namespace ClipGuard
             return dst;
         }
 
-        // one channel, bilinear; see-through (key) pixels left out; own value when none is left
+        // one channel, bicubic (1.5.1: Catmull-Rom, 4 x 4; was bilinear); see-through (key)
+        // pixels left out; own value when none is left; kept within the nearest 4 (no halos)
         static int CaSample(int[] a, int W, int H, float x, float y, int sh, int key, int own)
         {
             int x0 = (int)Math.Floor(x), y0 = (int)Math.Floor(y);
             float fx = x - x0, fy = y - y0;
-            float sum = 0, wt = 0;
-            for (int j = 0; j < 2; j++)
-                for (int i = 0; i < 2; i++)
+            float wx0, wx1, wx2, wx3, wy0, wy1, wy2, wy3;
+            CaCubic(fx, out wx0, out wx1, out wx2, out wx3);
+            CaCubic(fy, out wy0, out wy1, out wy2, out wy3);
+            float sum = 0, wt = 0, lo = 255, hi = 0;
+            for (int j = 0; j < 4; j++)
+                for (int i = 0; i < 4; i++)
                 {
-                    int xx = Math.Max(0, Math.Min(W - 1, x0 + i)), yy = Math.Max(0, Math.Min(H - 1, y0 + j));
+                    float wxi = i == 0 ? wx0 : i == 1 ? wx1 : i == 2 ? wx2 : wx3, wyj = j == 0 ? wy0 : j == 1 ? wy1 : j == 2 ? wy2 : wy3;
+                    int xx = Math.Max(0, Math.Min(W - 1, x0 + i - 1)), yy = Math.Max(0, Math.Min(H - 1, y0 + j - 1));
                     int c = a[yy * W + xx];
                     if (key != 0 && c == key) continue;
-                    float w = (i == 0 ? 1 - fx : fx) * (j == 0 ? 1 - fy : fy);
-                    sum += ((c >> sh) & 255) * w; wt += w;
+                    float v = (c >> sh) & 255, w = wxi * wyj;
+                    sum += v * w; wt += w;
+                    if (i >= 1 && i <= 2 && j >= 1 && j <= 2) { if (v < lo) lo = v; if (v > hi) hi = v; }
                 }
-            if (wt <= 0.0001f) return own;
-            return Math.Max(0, Math.Min(255, (int)(sum / wt + 0.5f)));
+            if (Math.Abs(wt) <= 0.0001f) return own;
+            float r = sum / wt;
+            if (hi >= lo) r = Math.Max(lo, Math.Min(hi, r));
+            return Math.Max(0, Math.Min(255, (int)(r + 0.5f)));
         }
-
+        static void CaCubic(float t, out float w0, out float w1, out float w2, out float w3)
+        {
+            float t2 = t * t, t3 = t2 * t;
+            w0 = -0.5f * t3 + t2 - 0.5f * t; w1 = 1.5f * t3 - 2.5f * t2 + 1; w2 = -1.5f * t3 + 2 * t2 + 0.5f * t; w3 = 0.5f * t3 - 0.5f * t2;
+        }
 
         static PointF GeoWarp(int[] pt, float u, float v, float W, float H)
         {
