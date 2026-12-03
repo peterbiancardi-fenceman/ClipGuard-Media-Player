@@ -346,12 +346,15 @@ namespace ClipGuard
         static readonly string[] CalSpaceNames = { "BT.709", "BT.2020" };
         volatile bool calSetup;
         int calRow, calProj, calGamma, calSpace = 1, calRefresh;   // calRefresh: 0 = normal, 1 = refresh mode (spotread -Y r)
+        LutGamut.Prims calPrims;
+        bool calGm;   // 1.3.0: the LUT is the gamut-mapped kind (the player's calibration)   // 1.3.0: the measured primaries (for the .txt and the report)
         int calWhite;   // 2.96.0: 0 = perceptual white point (set with the live balance meter), 1 = as set by eye; 2.97.0: 2 = perceptual, set by the LUT
         const double PerceptualX = 0.3034, PerceptualY = 0.3061;   // CIE 1931 2 degree
         static readonly string[] CalModeNames = { "Normal", "Refresh (synced to the projector)" };
         volatile bool calWaiting;          // the run waits for Enter (or Esc)
         readonly AutoResetEvent calGo = new AutoResetEvent(false);
         volatile bool calEsc;
+        volatile bool calAgain;            // 1.3.0
         volatile bool calSkip;             // 2.88.6: S / Right on a check screen = carry on
 
         string CalSetupText()
@@ -383,6 +386,7 @@ namespace ClipGuard
             {
                 if (k == Keys.Enter || k == Keys.Return) { calEsc = false; calSkip = false; calGo.Set(); return true; }
                 if (k == Keys.S || k == Keys.Right) { calEsc = false; calSkip = true; calGo.Set(); return true; }
+                if (k == Keys.R || k == Keys.Left) { calEsc = false; calAgain = true; calGo.Set(); return true; }   // 1.3.0: the primaries check: read again
                 if (k == Keys.Escape) { calEsc = true; cancel = true; calGo.Set(); return true; }
                 return true;
             }
@@ -876,6 +880,36 @@ namespace ClipGuard
                 double[] W = { w.X, w.Y, w.Z };
                 double yBlack = bk.Ok ? Math.Max(0, bk.Y / w.Y) : 0;
 
+                // 1.3.0: the primaries check: full red, green and blue read first, shown as x, y and
+                // the coverage of BT.2020 / DCI-P3 / BT.709, so a wrong mode or setting shows before
+                // the long run. Enter goes on, Esc stops.
+                while (true)
+                {
+                    Status("Reading red, green and blue...");
+                    MReading[] pm = { CalRead("prim_r", 255, 0, 0, 1.0, 2), CalRead("prim_g", 0, 255, 0, 1.0, 2), CalRead("prim_b", 0, 0, 255, 1.0, 2) };
+                    LutGamut.Prims pc = new LutGamut.Prims();
+                    string bad = null;
+                    for (int c = 0; c < 3 && bad == null; c++)
+                    {
+                        if (!pm[c].Ok) { bad = "the meter gave no reading on " + (c == 0 ? "red" : c == 1 ? "green" : "blue") + " (" + pm[c].Error + ")"; break; }
+                        double X = pm[c].X - (bk.Ok ? bk.X : 0), Y = pm[c].Y - (bk.Ok ? bk.Y : 0), Z = pm[c].Z - (bk.Ok ? bk.Z : 0), sum = X + Y + Z;
+                        if (!(sum > 0) || !(Y > 0)) { bad = "the " + (c == 0 ? "red" : c == 1 ? "green" : "blue") + " reading is too low"; break; }
+                        pc.P[c] = new double[] { X / sum, Y / sum, Y / w.Y };
+                    }
+                    if (bad != null) throw new CalStop("Stopped at the primaries check: " + bad + ".");
+                    double ws = w.X + w.Y + w.Z; pc.White = new double[] { w.X / ws, w.Y / ws };
+                    double c2020 = LutGamut.Coverage(pc, LutGamut.B2020) * 100, cP3 = LutGamut.Coverage(pc, LutGamut.DciP3) * 100, c709 = LutGamut.Coverage(pc, LutGamut.B709) * 100;
+                    csv.AppendFormat(CultureInfo.InvariantCulture, "# primaries check: R {0:0.0000},{1:0.0000} G {2:0.0000},{3:0.0000} B {4:0.0000},{5:0.0000}; coverage xy BT.2020 {6:0.0}% DCI-P3 {7:0.0}% BT.709 {8:0.0}%\n",
+                        pc.P[0][0], pc.P[0][1], pc.P[1][0], pc.P[1][1], pc.P[2][0], pc.P[2][1], c2020, cP3, c709);
+                    MScene sc = Full("prim_check", 0, 0, 0, string.Format(CultureInfo.InvariantCulture,
+                        "Primaries check: BT.2020 {0:0.0}%, DCI-P3 {1:0.0}%, BT.709 {2:0.0}% (xy).   Enter = start the full run   R / Left = read again   Esc = stop", c2020, cP3, c709));
+                    sc.Gamut = pc;
+                    sc.Window = 0;
+                    calAgain = false;
+                    if (!CalWait(sc)) throw new OperationCanceledException();
+                    if (!calAgain) break;
+                }
+
                 // 2. profiling patches: a 7-level cube and 33 greys
                 List<int[]> pts = new List<int[]>();
                 HashSet<int> seen = new HashSet<int>();
@@ -932,6 +966,7 @@ namespace ClipGuard
                 Cube.BlendDark(cubeWork, cubeFinal, 0.02, 0.25, 0.80, 1.0);   // 2.88.7: and the gamut edge kept native
                 cubeWork = cubeFinal;
                 double whiteCost = 0;
+                double[] kcUsed = null;   // 1.3.0: the white's per-channel scale, for the gamut-mapped LUT too
                 if (calWhite == 2)
                 {
                     // 2.97.0: the white set by the LUT. From the measured red, green and blue (full and
@@ -966,8 +1001,25 @@ namespace ClipGuard
                     string cubeW = Path.Combine(work, "white.cube");
                     Cube.ScaleOut(cubeWork, cubeW, kc);
                     cubeWork = cubeW;
+                    kcUsed = kc;
                     csv.AppendFormat(CultureInfo.InvariantCulture, "# white set by the LUT: gains R {0:0.0000} G {1:0.0000} B {2:0.0000} (code x {3:0.0000} {4:0.0000} {5:0.0000})\n",
                         gain[0] / gmax, gain[1] / gmax, gain[2] / gmax, kc[0], kc[1], kc[2]);
+                }
+                // 1.3.0: the player's calibration makes one LUT, without the edge fade: the player
+                // maps colours the projector can't show onto its measured primaries just before it
+                // (BT.709 or BT.2020, whichever the target is). The check goes through the same
+                // mapping. Without the player (ClipGuard's own LUTs) the edge fade stays.
+                calPrims = LutGamut.FromTi3(ti3Text);
+                double gamUsed = calGamma == 0 ? 2.2 : 2.4;   // BT.1886: read as 2.4
+                calGm = CalApp.On && calPrims != null;
+                double[,] gmM = null, gmI = null; double[] gmY = null;
+                if (calGm)
+                {
+                    calPrims.Space2020 = calSpace == 1; calPrims.Gamma = gamUsed;
+                    LutGamut.Matrices(calPrims, out gmM, out gmI, out gmY);
+                    string cubeGm = Path.Combine(work, "gm.cube");
+                    LutGamut.BlendNoEdge(Path.Combine(work, "link.cube"), cubeGm, 0.02, 0.25, kcUsed, "ClipGuard: ArgyllCMS LUT, no edge fade (the edge is gamut-mapped by the player), black and near-black left native");
+                    cubeWork = cubeGm;
                 }
                 Cube cube = Cube.Load(cubeWork);
                 if (calWhite == 2)
@@ -991,7 +1043,9 @@ namespace ClipGuard
                     CalPatch p = chk[i];
                     Status(string.Format(CultureInfo.InvariantCulture, "Checking {0}/{1}", i + 1, chk.Count));
                     MReading b0 = CalRead("chk_raw_" + p.Name, p.R, p.G, p.B, 0.5, 3);
-                    double[] o = cube.Apply(p.R / 255.0, p.G / 255.0, p.B / 255.0);
+                    double[] inp = { p.R / 255.0, p.G / 255.0, p.B / 255.0 };
+                    if (calGm) inp = LutGamut.Map(inp, gmM, gmI, gmY, gamUsed, 0.80);   // 1.3.0: as the renderer does
+                    double[] o = cube.Apply(inp[0], inp[1], inp[2]);
                     int ar = (int)Math.Round(Math.Max(0, Math.Min(1, o[0])) * 255), ag = (int)Math.Round(Math.Max(0, Math.Min(1, o[1])) * 255), ab = (int)Math.Round(Math.Max(0, Math.Min(1, o[2])) * 255);
                     MReading a0 = CalRead("chk_lut_" + p.Name, ar, ag, ab, 0.5, 3);
                     if (!b0.Ok && !a0.Ok && ++chkFail >= 3) throw new CalStop("Stopped during the check: the meter stopped answering (" + (a0.Error ?? "no reading") + "). The LUT was built but not installed; nothing was changed. Press C to check the meter, then run it again.");
@@ -1006,6 +1060,22 @@ namespace ClipGuard
                     if (p.After != null) { sumA += p.DeAfter; maxA = Math.Max(maxA, p.DeAfter); na++; }
                 }
                 double avgB = sumB / Math.Max(1, nb), avgA = sumA / Math.Max(1, na);
+                // 1.3.0: full red, green and blue as measured through the LUT (and the gamut
+                // mapping): where the primaries land, less black
+                if (calPrims != null)
+                {
+                    double[][] lp = new double[3][];
+                    string[] pn = { "Red", "Green", "Blue" };
+                    for (int c = 0; c < 3; c++)
+                    {
+                        CalPatch q = chk.Find(x => x.Name == pn[c]);
+                        if (q == null || q.After == null) { lp = null; break; }
+                        double X = q.After[0] - (bk.Ok ? bk.X : 0), Yv = q.After[1] - (bk.Ok ? bk.Y : 0), Z = q.After[2] - (bk.Ok ? bk.Z : 0), sum = X + Yv + Z;
+                        if (!(sum > 0)) { lp = null; break; }
+                        lp[c] = new double[] { X / sum, Yv / sum };
+                    }
+                    calPrims.L = lp;
+                }
                 if (na < chk.Count * 3 / 4) throw new CalStop("Stopped: only " + na + " of " + chk.Count + " check patches were read, so the LUT can't be checked. It was not installed; nothing was changed. Press C to check the meter, then run it again.");   // 2.88.4
 
                 // 5. install for the renderer: <file>.cube + <file>.txt next to clipguard.ini
@@ -1021,14 +1091,16 @@ namespace ClipGuard
                 string desc = string.Format(CultureInfo.InvariantCulture, "{0}, {1} {2}, dE {3:0.0}, {4}", CalShortName(), CalSpaceNames[calSpace], CalGammaNames[calGamma], avgA, DateTime.Now.ToString("d MMM", CultureInfo.InvariantCulture));
                 // 2.91.0: the measured white and black too, so the player can set its display levels from the LUT
                 string levels = string.Format(CultureInfo.InvariantCulture, "white_nits={0:0.0}\nblack_nits={1:0.0000}\n", W[1], yBlack * W[1]);
-                File.WriteAllText(Path.Combine(live, file + ".txt"), desc + "\n" + levels);
-                File.WriteAllText(Path.Combine(iniDir, file + ".txt"), desc + "\n" + levels);
+                string prim = calPrims != null ? LutGamut.Lines(calPrims, calSpace == 1, gamUsed, calGm) : "";   // 1.3.0; 1.3.0: edge=map for the player's LUT
+                File.WriteAllText(Path.Combine(live, file + ".txt"), desc + "\n" + levels + prim);
+                File.WriteAllText(Path.Combine(iniDir, file + ".txt"), desc + "\n" + levels + prim);
 
                 // 6. report
                 pdfPath = Path.Combine(iniDir, "clipguard_" + file + "_" + DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".pdf");
                 CalReport(pdfPath, chk, W, yBlack, avgB, maxB, avgA, maxA, stamp, ccss.Length > 0 ? Path.GetFileName(ccss) : "none (no spectral correction)", MeterName(sp.Exe));
                 if (CalApp.On) report.Add("LUT saved: " + file + ".cube (" + desc + "). Choose it in the player: Picture > Calibration LUT > LUT.");
                 else report.Add("LUT saved: " + file + ".cube (" + desc + "). ClipGuard loads it within a few seconds when the menu's LUT row is set to " + (file == "titan" ? "Titan" : "Valerion") + ".");
+                if (calGm) report.Add("Gamut-mapped LUT: colours the projector can't show are mapped onto its measured primaries by the player, just before the LUT (" + CalSpaceNames[calSpace] + " output, Full 3D). The check went through the same mapping.");   // 1.3.0
                 report.Add(string.Format(CultureInfo.InvariantCulture, "Average error: {0:0.0} before, {1:0.0} after. Worst: {2:0.0} before, {3:0.0} after.", avgB, avgA, maxB, maxA));
                 if (calWhite == 2) report.Add(string.Format(CultureInfo.InvariantCulture, "White set by the LUT to x {0:0.0000} y {1:0.0000}: {2:0.0} nits ({3:0}% of the projector's own white).", PerceptualX, PerceptualY, W[1], (1 - whiteCost) * 100));
                 report.Add("Report: " + pdfPath);
@@ -1057,6 +1129,83 @@ namespace ClipGuard
         // Colour-blind friendly: blue / yellow / red with white outlines on dark panels.
         static readonly Color CBlue = Color.FromArgb(40, 110, 230), CYellow = Color.FromArgb(240, 200, 30), CRed = Color.FromArgb(220, 40, 40);
         static readonly Color CPanel = Color.FromArgb(40, 40, 46), CGrid = Color.FromArgb(90, 90, 100);
+        // 1.3.0: where the measured primaries lie: the xy chart against BT.2020 and BT.709, the
+        // readings, and the coverage. Blue = BT.2020, yellow = BT.709, red = the projector,
+        // each with a white outline on a dark card.
+        void GamutPage(Pdf p, LutGamut.Prims g, Color ink, Color soft, Color card, Color cardText, Color cardSoft)
+        {
+            p.NewPage();
+            double L = 44, R = Pdf.PW - 44, Wd = R - L;
+            p.Text(L, 58, 24, "Measured primaries", true, ink);
+            p.Text(L, 80, 11, CalName() + "   |   full red, green and blue, less black (raw, before the LUT)", false, soft);
+            // chart: x 0..0.8, y 0..0.9
+            double cx = L, cy = 100, cw = Wd, chh = 420;
+            p.Rect(cx, cy, cw, chh, card, null, 0);
+            double px = cx + 46, py = cy + 18, pw = cw - 70, ph = chh - 56;
+            double sx = pw / 0.8, sy = ph / 0.9, s = Math.Min(sx, sy);
+            pw = 0.8 * s; ph = 0.9 * s;
+            Func<double, double> X = v => px + v * s;
+            Func<double, double> Y = v => py + ph - v * s;
+            Color grid = Color.FromArgb(70, 72, 80);
+            for (int i = 0; i <= 8; i++) { p.Line(X(i / 10.0), Y(0), X(i / 10.0), Y(0.9), grid, 0.5, false); p.Text(X(i / 10.0) - 6, Y(0) + 14, 8, (i / 10.0).ToString("0.0", CultureInfo.InvariantCulture), false, cardSoft); }
+            for (int i = 0; i <= 9; i++) { p.Line(X(0), Y(i / 10.0), X(0.8), Y(i / 10.0), grid, 0.5, false); p.Text(X(0) - 22, Y(i / 10.0) + 3, 8, (i / 10.0).ToString("0.0", CultureInfo.InvariantCulture), false, cardSoft); }
+            p.Text(X(0.4) - 3, Y(0) + 28, 9, "x", false, cardSoft);
+            p.Text(X(0) - 40, Y(0.45), 9, "y", false, cardSoft);
+            // the spectral locus (CIE 1931 2 degree, every 10 nm 380-700), for orientation
+            double[] loc = { 0.1741,0.0050, 0.1738,0.0049, 0.1733,0.0048, 0.1726,0.0048, 0.1714,0.0051, 0.1689,0.0069, 0.1644,0.0109, 0.1566,0.0177, 0.1440,0.0297, 0.1241,0.0578, 0.0913,0.1327,
+                0.0454,0.2950, 0.0082,0.5384, 0.0139,0.7502, 0.0743,0.8338, 0.1547,0.8059, 0.2296,0.7543, 0.3016,0.6923, 0.3731,0.6245, 0.4441,0.5547, 0.5125,0.4866, 0.5752,0.4242,
+                0.6270,0.3725, 0.6658,0.3340, 0.6915,0.3083, 0.7079,0.2920, 0.7190,0.2809, 0.7260,0.2740, 0.7300,0.2700, 0.7320,0.2680, 0.7334,0.2666, 0.7344,0.2656, 0.7347,0.2653 };
+            Color lc = Color.FromArgb(150, 152, 165);
+            for (int i = 0; i + 3 < loc.Length; i += 2) p.Line(X(loc[i]), Y(loc[i + 1]), X(loc[i + 2]), Y(loc[i + 3]), lc, 0.8, false);
+            p.Line(X(loc[loc.Length - 2]), Y(loc[loc.Length - 1]), X(loc[0]), Y(loc[1]), lc, 0.8, true);
+            Action<double[][], Color, double, bool> tri = (t, c, w, dash) =>
+            {
+                for (int i = 0; i < 3; i++) p.Line(X(t[i][0]), Y(t[i][1]), X(t[(i + 1) % 3][0]), Y(t[(i + 1) % 3][1]), Color.White, w + 2, false);
+                for (int i = 0; i < 3; i++) p.Line(X(t[i][0]), Y(t[i][1]), X(t[(i + 1) % 3][0]), Y(t[(i + 1) % 3][1]), c, w, dash);
+            };
+            tri(LutGamut.B2020, CBlue, 1.6, false);
+            tri(LutGamut.B709, CYellow, 1.6, false);
+            if (g.L != null)
+            {
+                // 1.3.0: raw thin and dashed, through the LUT solid
+                for (int i = 0; i < 3; i++) p.Line(X(g.P[i][0]), Y(g.P[i][1]), X(g.P[(i + 1) % 3][0]), Y(g.P[(i + 1) % 3][1]), CRed, 1.2, true);
+                tri(g.L, CRed, 2.2, false);
+            }
+            else tri(new[] { g.P[0], g.P[1], g.P[2] }, CRed, 2.2, false);
+            foreach (double[] q in g.L ?? g.P) p.Rect(X(q[0]) - 3.5, Y(q[1]) - 3.5, 7, 7, CRed, Color.White, 1.2);
+            if (g.White != null) p.Rect(X(g.White[0]) - 3, Y(g.White[1]) - 3, 6, 6, Color.White, Color.Black, 0.8);
+            // legend
+            double lx = X(0.46), ly = Y(0.86);
+            Action<int, Color, string> leg = (i, c, t) =>
+            {
+                p.Line(lx, ly + i * 16, lx + 24, ly + i * 16, Color.White, 4, false);
+                p.Line(lx, ly + i * 16, lx + 24, ly + i * 16, c, 2, false);
+                p.Text(lx + 32, ly + i * 16 + 3, 9, t, false, cardText);
+            };
+            leg(0, CRed, g.L != null ? "Through the LUT (dashed: raw)" : "This projector (measured)");
+            leg(1, CBlue, "BT.2020");
+            leg(2, CYellow, "BT.709");
+            p.Text(lx + 32, ly + 3 * 16 + 3, 8, "grey line: the visible colours (spectral locus)", false, cardSoft);
+            // readings
+            double y = 540;
+            p.Rect(L, y, Wd, 150, card, null, 0);
+            p.Text(L + 18, y + 22, 12, "Readings", true, cardText);
+            string[] nm = { "Red", "Green", "Blue" };
+            for (int i = 0; i < 3; i++)
+            {
+                double[] t = LutGamut.B2020[i];
+                p.Text(L + 18, y + 46 + i * 18, 10, nm[i], true, cardText);
+                p.Text(L + 70, y + 46 + i * 18, 8.5, string.Format(CultureInfo.InvariantCulture, "raw x {0:0.0000}  y {1:0.0000}  Y {2:0.0}%", g.P[i][0], g.P[i][1], g.P[i][2] * 100)
+                    + (g.L != null ? string.Format(CultureInfo.InvariantCulture, "     through the LUT x {0:0.0000}  y {1:0.0000}", g.L[i][0], g.L[i][1]) : "")
+                    + string.Format(CultureInfo.InvariantCulture, "     BT.2020 x {0:0.000}  y {1:0.000}", t[0], t[1]), false, cardText);
+            }
+            if (g.White != null) p.Text(L + 18, y + 46 + 3 * 18, 10, string.Format(CultureInfo.InvariantCulture, "White   x {0:0.0000}   y {1:0.0000}   (raw, before the LUT)", g.White[0], g.White[1]), false, cardText);
+            p.Text(L + 18, y + 128, 10, string.Format(CultureInfo.InvariantCulture, "Coverage (xy area):   BT.2020 {0:0.0}%      DCI-P3 {1:0.0}%      BT.709 {2:0.0}%",
+                LutGamut.Coverage(g, LutGamut.B2020) * 100, LutGamut.Coverage(g, LutGamut.DciP3) * 100, LutGamut.Coverage(g, LutGamut.B709) * 100), true, cardText);
+            p.Text(L, 716, 8.5, "Coverage is the share of each standard's triangle inside the projector's, on the CIE 1931 xy chart.", false, soft);
+            p.Text(L, 730, 8.5, (calGm ? "The LUT uses these readings: the player pulls colours outside the red triangle onto its edge first." : "The player's calibration makes a gamut-mapped LUT from these readings."), false, soft);
+        }
+
         static Color DeColor(double de) { return de < 1 ? CBlue : (de < 3 ? CYellow : CRed); }
 
         void CalReport(string path, List<CalPatch> chk, double[] W, double yBlack, double avgB, double maxB, double avgA, double maxA,
@@ -1167,9 +1316,10 @@ namespace ClipGuard
             p.Text(L, y + 16, 9, string.Format(CultureInfo.InvariantCulture, "Peak white {0:0.0} nits (10% window)   |   black {1:0.000} cd/m2   |   contrast {2:0}:1   |   x {3:0.0000}  y {4:0.0000}   (about {5:0} K)",
                 W[1], yBlack * W[1], yBlack > 0 ? 1 / yBlack : 0, xy[0], xy[1], Math.Round(Cal.Cct(W) / 50) * 50), false, ink);
             p.Text(L, y + 40, 11, "LUT", true, ink);
-            p.Text(L, y + 56, 9, CalFile() + ".cube   |   65 x 65 x 65   |   ArgyllCMS   |   edge colours and near-black left native   |   loaded by ClipGuard for " + CalName(), false, ink);
+            p.Text(L, y + 56, 9, CalFile() + ".cube   |   65 x 65 x 65   |   ArgyllCMS   |   " + (calGm ? "gamut-mapped to the measured primaries by the player, near-black left native" : "edge colours and near-black left native") + "   |   loaded by ClipGuard for " + CalName(), false, ink);
             p.Line(L, 742, R, 742, Color.FromArgb(215, 215, 222), 1, false);
             p.Text(L, 756, 8, "Errors are against the target with your white as white, so white itself reads 0. Before = without the LUT, after = through it.   Run " + stamp, false, soft);
+            if (calPrims != null) GamutPage(p, calPrims, ink, soft, card, cardText, cardSoft);   // 1.3.0
             p.Save(path);
         }
     }

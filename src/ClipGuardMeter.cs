@@ -70,6 +70,7 @@ namespace ClipGuard
         public double PatchArea;  // 1.3: centre patch area, share of the screen (0 = the usual 10%-wide square)
         public int FR = -1, FG, FB;  // 1.4: auto-cal: the whole screen in this colour
         public string Note;          // 1.4: auto-cal: an instruction at the bottom
+        public LutGamut.Prims Gamut; // 1.3.0: auto-cal: the primaries check (chart and list on black)
         public double Window;        // 1.6: auto-cal: the colour only in a centred window of this share of the screen, black around it
         public Bitmap Frame;         // 1.9: frame test: a picture, its point (FrameX, FrameY) at the screen centre, black around it
         public float FrameX, FrameY;
@@ -603,6 +604,7 @@ namespace ClipGuard
                 }
                 else
                     using (SolidBrush b = new SolidBrush(Color.FromArgb(sc.FR, sc.FG, sc.FB))) g.FillRectangle(b, 0, 0, W, H);
+                if (sc.Gamut != null) LutGamut.Draw(g, sc.Gamut, "", W, H * 0.9f, "", false);   // 1.3.0
                 if (sc.Note != null)
                     using (Font f = new Font("Segoe UI", Math.Max(12, H / 55f)))
                     using (SolidBrush b = new SolidBrush(lum > 128 ? Color.FromArgb(70, 70, 70) : Color.FromArgb(200, 200, 200)))

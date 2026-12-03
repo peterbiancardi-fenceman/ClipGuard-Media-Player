@@ -814,7 +814,7 @@ namespace ClipGuard
             // while the player covers the screen, it comes back (not while a panel is open).
             focusTimer = new System.Windows.Forms.Timer();
             focusTimer.Interval = 300;
-            focusTimer.Tick += delegate { KeepFocus(); MenuAudioTick(); T48Tick(); };   // 2.86.1: menu sound stream; 1.2.0: the 48 Hz test
+            focusTimer.Tick += delegate { KeepFocus(); MenuAudioTick(); T48Tick(); LibraryWatchTick(); };   // 2.86.1: menu sound stream; 1.2.0: the 48 Hz test
             focusTimer.Start();
 #endif
 
@@ -976,6 +976,42 @@ namespace ClipGuard
             PublishView();
         }
 
+        // 1.3.0: gamut mapping to the projector's measured primaries: only for a LUT built
+        // without the edge fade (its .txt says edge=map) for BT.2020. The renderer also needs
+        // BT.2020 output and the LUT in Full 3D.
+        string gmKey;
+        LutGamut.Prims gmPrims;
+        double[,] gmM, gmI; double[] gmY;
+        void WriteGamut(MemoryMappedViewAccessor a)
+        {
+            string f = UnpluggedSettings.LutFile();
+            string t = string.IsNullOrEmpty(f) ? "" : Path.ChangeExtension(f, ".txt");
+            string key = f + "|" + (t.Length > 0 && File.Exists(t) ? File.GetLastWriteTimeUtc(t).Ticks.ToString(CultureInfo.InvariantCulture) : "");
+            if (key != gmKey)
+            {
+                gmKey = key;
+                gmPrims = LutGamut.Read(f);
+                gmM = gmI = null; gmY = null;
+                if (gmPrims != null && gmPrims.EdgeByMap)   // 1.3.0: BT.709 too
+                {
+                    try { LutGamut.Matrices(gmPrims, out gmM, out gmI, out gmY); } catch (Exception) { gmM = null; }
+                    if (gmM != null) for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) if (double.IsNaN(gmM[i, j]) || double.IsInfinity(gmM[i, j]) || double.IsNaN(gmI[i, j]) || double.IsInfinity(gmI[i, j])) gmM = null;
+                }
+            }
+            bool on = gmM != null;
+            // 1.3.0: the renderer's ViewShared: gmOn 196, gmM 200, gmI 236, gmY 272, gmGamma 284, gmSpace 288
+            a.Write(196, on ? 1 : 0);
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 3; j++)
+                {
+                    a.Write(200 + (i * 3 + j) * 4, on ? (float)gmM[i, j] : 0f);
+                    a.Write(236 + (i * 3 + j) * 4, on ? (float)gmI[i, j] : 0f);
+                }
+            for (int i = 0; i < 3; i++) a.Write(272 + i * 4, on ? (float)gmY[i] : 0f);
+            a.Write(284, on ? (float)gmPrims.Gamma : 0f);
+            a.Write(288, gmPrims != null && !gmPrims.Space2020 ? 0 : 1);
+        }
+
         void PublishView()
         {
             try
@@ -1011,6 +1047,8 @@ namespace ClipGuard
                 viewAcc.Write(184, Yellow.ToArgb() & 0xFFFFFF);
                 viewAcc.Write(164, 1);
                 viewAcc.Write(188, RifePct());   // 1.2.3: RIFE 48p, 0 off, 10-100 strength
+                viewAcc.Write(192, RifeUp());   // 1.3.0: the made frame's upscale: 0 Lanczos, 1 RAVU-Zoom-AR
+                WriteGamut(viewAcc);   // 1.3.0
                 viewAcc.Write(4, ++viewSeq);
                 viewAcc.Write(0, 0x56574543);
             }
@@ -1609,9 +1647,57 @@ namespace ClipGuard
         // ---- the library -----------------------------------------------------------
         void LoadLibrary() { LoadLibrary(false); }
 
+        // 1.3.0: films added to Plex show up without a restart. While the library is on screen,
+        // every 2 minutes (and just after a film ends) the servers' library sections are asked
+        // (one small request each); when a section's update or scan time changed since the last
+        // look, the library reloads quietly (where you are stays as it is).
+        DateTime libNextCheck = DateTime.MaxValue;
+        string libSig;
+        bool libChecking;
+        bool CapNow
+        {
+            get
+            {
+#if PLAYER
+                return capturing || quitting;
+#else
+                return false;   // ClipGuard Meter compiles this file too, without Video Processor
+#endif
+            }
+        }
+        void LibraryWatchTick()
+        {
+            if (libChecking || DateTime.Now < libNextCheck) return;
+            if (player != null || CapNow || servers == null || servers.Count == 0) return;
+            if (!(scr == Screen2.Home || scr == Screen2.Movies || scr == Screen2.Details || scr == Screen2.Shows || scr == Screen2.Show)) return;
+            libChecking = true;
+            libNextCheck = DateTime.Now.AddMinutes(2);
+            List<Server> use = Chosen();
+            string sig = null;
+            Bg2(delegate
+            {
+                StringBuilder sb = new StringBuilder();
+                foreach (Server sv in use)
+                {
+                    object secs = Plex.Get(Plex.Json(Plex.Http("GET", Url(sv, "/library/sections"), sv.Token, 10000)), "MediaContainer");
+                    foreach (object d in Plex.Arr(secs, "Directory"))
+                        sb.Append(sv.Id).Append(':').Append(Plex.Str(d, "key")).Append(':').Append(Plex.Str(d, "updatedAt")).Append(':')
+                          .Append(Plex.Str(d, "scannedAt")).Append(':').Append(Plex.Str(d, "contentChangedAt")).Append(';');
+                }
+                sig = sb.ToString();
+            }, delegate
+            {
+                libChecking = false;
+                bool changed = libSig != null && sig != libSig;
+                libSig = sig;
+                if (changed && player == null && !CapNow) LoadLibrary(true);
+            }, delegate(Exception ex) { libChecking = false; });
+        }
+
         // quiet: the cached library stays on screen and is swapped for the fresh one.
         void LoadLibrary(bool quiet)
         {
+            libSig = null; libNextCheck = DateTime.Now.AddSeconds(30);   // 1.3.0: a new baseline soon after this load
             if (!quiet) Busy("Loading your movies...");
             List<Movie> all = new List<Movie>(), c = new List<Movie>(), rec = new List<Movie>(), tv = new List<Movie>(), rtv = new List<Movie>();
             List<Server> use = Chosen();
@@ -3850,7 +3936,9 @@ namespace ClipGuard
                 else if (key == "!calrun") { if (k == Keys.Enter) CalBegin(); }
 #if PLAYER
                 else if (key == "!clipbit") { SetIni("ClipBit", ((ClipBitMode() + 6 + dir) % 6).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 0.9.6
-                else if (key == "!rife") { SetRifePct((RifePct() + (dir < 0 ? 100 : 10)) % 110); }   // 1.2.3
+                else if (key == "!rife") { SetRifePct((RifePct() + (dir < 0 ? 100 : 5)) % 105); }   // 1.3.0: 5% steps
+                else if (key == "!chroma") { if (k == Keys.Enter) ChromaTest.Open(this); }   // 1.3.0
+                else if (key == "!rifeup") { SetIni("RifeUp", RifeUp() == 1 ? "0" : "1"); PublishView(); }   // 1.3.0
                 else if (key == "!cbdetail") { SetIni("BitrateDetail", Math.Max(0, Math.Min(100, DetDetail() + dir * 5)).ToString(CultureInfo.InvariantCulture)); PublishView(); }
                 else if (key == "!cbgrain") { SetIni("BitrateGrain", Math.Max(0, Math.Min(100, DetGrain() + dir * 5)).ToString(CultureInfo.InvariantCulture)); PublishView(); }
                 else if (key == "!lensup")   // 0.9.6: Lightweight / Standard / Neural 2x first
@@ -3868,6 +3956,7 @@ namespace ClipGuard
                 else if (key == "!georeset") { if (k == Keys.Enter) { scrProf.Pt = new int[24]; SaveScreenProfile(); message = "Screen geometry reset."; } }
 #endif
                 else if (key == "!lut") LutStep(dir);
+                else if (key == "!lutgamut") { if (k == Keys.Enter) GamutView.Open(this, UnpluggedSettings.LutFile()); }   // 1.3.0
                 else if (key == "!caldir") { }
                 else if (key == "!copy")
                 {
@@ -3912,6 +4001,8 @@ namespace ClipGuard
             if (key == "!calrun") return "Press Enter";
 #if PLAYER
             if (key == "!clipbit") return ClipBitNames[ClipBitMode()];   // 0.9.6
+            if (key == "!chroma") return "Press Enter";   // 1.3.0
+            if (key == "!rifeup") return RifeUp() == 1 ? "RAVU-Zoom-AR" : "Lanczos";   // 1.3.0
             if (key == "!rife") return RifePct() == 0 ? "Off" : RifePct().ToString(CultureInfo.InvariantCulture) + "%" + (RifePct() == 100 ? " (full)" : "");   // 1.2.3
             if (key == "!cbdetail") return DetDetail() == 0 ? "Off" : DetDetail().ToString(CultureInfo.InvariantCulture);
             if (key == "!cbgrain") return DetGrain() == 0 ? "Off" : DetGrain().ToString(CultureInfo.InvariantCulture);
@@ -3925,6 +4016,7 @@ namespace ClipGuard
             if (key == "!georeset") return "Press Enter";
 #endif
             if (key == "!lut") return LutName(UnpluggedSettings.LutFile());
+            if (key == "!lutgamut") return GamutRowText();   // 1.3.0
             if (key == "!caldir") return CalDir;
             return "";
         }
@@ -4385,6 +4477,17 @@ namespace ClipGuard
             if (i < 0) i = 0;
             i = ((i + dir) % l.Count + l.Count) % l.Count;
             UnpluggedSettings.SetLut(l[i]);
+            PublishView();   // 1.3.0: the gamut mapping follows the LUT
+        }
+
+        // 1.3.0: the selected LUT's measured primaries, and the gamut-mapped LUT from the last run.
+        string GamutRowText()
+        {
+            string f = UnpluggedSettings.LutFile();
+            if (string.IsNullOrEmpty(f)) return "No LUT chosen";
+            LutGamut.Prims p = LutGamut.Read(f);
+            if (p == null) return "Not in this LUT's file";
+            return "BT.2020 " + (LutGamut.Coverage(p, LutGamut.B2020) * 100).ToString("0.0", CultureInfo.InvariantCulture) + "%  (Enter)";
         }
 
         // F5 while watching: the LUT off and on, for comparing (2.66.0, in the player).
@@ -4925,10 +5028,11 @@ namespace ClipGuard
         int RifePct()
         {
             int n;
-            if (int.TryParse(Ini("RifePct", ""), NumberStyles.Integer, CultureInfo.InvariantCulture, out n)) return Math.Max(0, Math.Min(100, n / 10 * 10));
+            if (int.TryParse(Ini("RifePct", ""), NumberStyles.Integer, CultureInfo.InvariantCulture, out n)) return Math.Max(0, Math.Min(100, n / 5 * 5));
             return 0;
         }
         bool RifeOn() { return RifePct() > 0; }
+        int RifeUp() { return Ini("RifeUp", "0") == "1" ? 1 : 0; }   // 1.3.0
         void SetRifePct(int v) { SetIni("RifePct", Math.Max(0, Math.Min(100, v)).ToString(CultureInfo.InvariantCulture)); PublishView(); }
         // The sound held back with RIFE on: its pictures are shown 3 refreshes later (files only:
         // the Video Processor's sound doesn't go through the PC).
@@ -4962,7 +5066,7 @@ namespace ClipGuard
         {
             if (k == Keys.Left || k == Keys.Right)
             {
-                SetRifePct(RifePct() + (k == Keys.Right ? 10 : -10));
+                SetRifePct(RifePct() + (k == Keys.Right ? 5 : -5));
                 RifeShow();
                 return true;
             }
@@ -6325,11 +6429,14 @@ namespace ClipGuard
                 new PRow(S_NLS, "geo.nlsLock", "Lock band", null, 0, "", "Keeps the detected black band from moving."),
                 new PRow(S_LUT, "!calrun", "Calibrate a projector...", null, 0, "", "Measures the projector with the meter and builds a 3D LUT around your white, with a check and a PDF report. Enter starts: the projector's name, then a .ccss correction from the Calibration folder, or none."),
                 new PRow(S_LUT, "!lut", "LUT", null, 0, "", "The calibration LUT the picture uses: None, or a projector you calibrated. F5 while watching turns it off and on for comparing."),
+                new PRow(S_LUT, "!lutgamut", "Measured primaries", null, 0, "", "Where the chosen LUT's projector reaches: its red, green and blue as measured by the calibration (x, y and brightness), on a chart against BT.2020 and BT.709, with the coverage. Enter shows the chart."),   // 1.3.0
                 new PRow(S_LUT, "out.cubeLutMode", "LUT mode", new[] { "Off", "Gamma only", "Greyscale", "Full 3D" }, 0, "", "How the calibration LUT is applied (Full 3D for a calibration)."),
                 new PRow(S_LUT, "out.lutLevels", "Display levels", new[] { "From LUT", "Manual" }, 0, "", "From LUT: SDR display nits, Static nits and Display black are the white and black the calibration measured. Manual: your own values. Changing one of those rows switches to Manual."),
                 new PRow(S_LUT, "!caldir", "Calibration folder", null, 0, "", "Put .ccss corrections here (any name; the calibration lets you pick one). The LUTs and reports are saved here too."),
                 new PRow(S_OUT, "!gamma", "Output gamma", null, 0, "", "Set it to your projector's gamma. 2.2 is Unplugged's own; 2.4 and BT.1886 re-encode the picture at the very end. With a calibration LUT on, the LUT sets the gamma and this is not used."),
                 new PRow(S_OUT, "!rife", "RIFE 48p (test)", null, 0, "", "23.976 films at 47.952 Hz get a new picture in between each pair of frames (RIFE v4.6 on the NVIDIA GPU with TensorRT), so 48 different pictures a second instead of each frame shown twice. Needs \"Set up RIFE.bat\" run once on this PC, Windows at a custom 3840 x 2160 47.952 Hz mode with Match frame rate off, Frame lock on and 10-bit output. 20-30% helps motion without the soap opera look; 100% is the smoothest. Also on the Up bar while a film plays. The sound is held back 63 ms to match (files); at a scene cut the earlier frame is shown again."),
+                new PRow(S_OUT, "!rifeup", "RIFE upscale", null, 0, "", "How RIFE's made pictures (worked out at 1080p) are scaled up to the screen: Lanczos (light) or RAVU-Zoom-AR (sharper edges, more GPU). The real frame's fine detail is added either way. The log's frame lock line shows which ran (up=) and its GPU time (after=)."),   // 1.3.0
+                new PRow(S_OUT, "!chroma", "Chroma test (4:4:4)", null, 0, "", "Test patterns drawn pixel for pixel (not through the video renderer), to check that colour reaches the screen at full resolution (4:4:4) and isn't cut to 4:2:2 or 4:2:0 on the way (Windows' output format, the cable, a processor, the projector). Enter shows them; Left / Right change the pattern; Back or OK closes. Each pattern has a reference beside it showing what 4:2:2 / 4:2:0 would look like. Projectors that shift pixels for 4K can soften 1-pixel lines themselves: then the text pattern is the better guide."),   // 1.3.0
                 new PRow(S_OUT, "!frm", "Match frame rate", null, 0, "", "Switches the graphics card's refresh rate to the film's or the capture source's (23.976, 24, 50, 59.94, 60) and back in the library."),
                 new PRow(S_OUT, "out.interpolate50", "Interpolate at 50%", null, 0, "", "Frame interpolation at 50 %."),
                 new PRow(S_OUT, "out.swapEffect", "Swap effect", new[] { "Discard", "Flip" }, 0, "", "How frames are handed to Windows."),
@@ -6646,6 +6753,192 @@ namespace ClipGuard
         }
 
 #if PLAYER
+        // 1.3.0: chroma test patterns, drawn pixel for pixel full screen on the player's screen.
+        // 1: 1-pixel coloured columns (4:2:2 halves colour across: they blur), 2: rows (4:2:0
+        // halves it down too), 3: coloured text. Beside each, what 4:2:2 / 4:2:0 would show
+        // (BT.709 colour averaged over 2 x 1 / 2 x 2 pixels), and black / white lines for the
+        // 1:1 check (grey there: the picture is being scaled, not a chroma problem).
+        // 1.3.0: the chosen LUT's measured primaries on the xy chart (against BT.2020 and BT.709),
+        // listed, with the coverage. Red = the projector, blue = BT.2020, yellow = BT.709, each
+        // with a white outline. Any key closes.
+        sealed class GamutView : Form
+        {
+            readonly LutGamut.Prims g;
+            readonly string name;
+            GamutView(Rectangle r, LutGamut.Prims p, string n)
+            {
+                g = p; name = n;
+                FormBorderStyle = FormBorderStyle.None;
+                StartPosition = FormStartPosition.Manual;
+                Bounds = r;
+                BackColor = Color.FromArgb(20, 20, 24);
+                TopMost = true; KeyPreview = true; ShowInTaskbar = false; DoubleBuffered = true;
+            }
+            public static void Open(Form owner, string cube)
+            {
+                LutGamut.Prims p = LutGamut.Read(cube);
+                Rectangle r = Screen.FromControl(owner).Bounds;
+                using (GamutView f = new GamutView(r, p, string.IsNullOrEmpty(cube) ? "" : Path.GetFileNameWithoutExtension(cube))) f.ShowDialog(owner);
+                try { owner.Activate(); } catch (Exception) { }
+            }
+            protected override void OnKeyDown(KeyEventArgs e) { Close(); e.Handled = true; }
+            protected override void OnMouseClick(MouseEventArgs e) { Close(); }
+            static string F(double v, string f) { return v.ToString(f, CultureInfo.InvariantCulture); }
+            protected override void OnPaint(PaintEventArgs e) { LutGamut.Draw(e.Graphics, g, name, ClientSize.Width, ClientSize.Height, "Any key closes.", true); }
+        }
+
+        sealed class ChromaTest : Form
+        {
+            int page;
+            Bitmap bmp;
+            readonly Rectangle area;
+            ChromaTest(Rectangle r)
+            {
+                area = r;
+                FormBorderStyle = FormBorderStyle.None;
+                StartPosition = FormStartPosition.Manual;
+                Bounds = r;
+                BackColor = Color.Black;
+                TopMost = true;
+                KeyPreview = true;
+                ShowInTaskbar = false;
+                DoubleBuffered = true;
+                Make();
+            }
+            public static void Open(Form owner)
+            {
+                Rectangle r = Screen.FromControl(owner).Bounds;
+                using (ChromaTest f = new ChromaTest(r)) f.ShowDialog(owner);
+                try { owner.Activate(); } catch (Exception) { }
+            }
+            protected override void OnKeyDown(KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Right) { page = (page + (e.KeyCode == Keys.Right ? 1 : 2)) % 3; Make(); Invalidate(); }
+                else if (e.KeyCode == Keys.Escape || e.KeyCode == Keys.Back || e.KeyCode == Keys.BrowserBack || e.KeyCode == Keys.Enter) Close();
+                e.Handled = true;
+            }
+            protected override void OnMouseClick(MouseEventArgs e) { Close(); }
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                if (bmp != null) e.Graphics.DrawImageUnscaled(bmp, 0, 0);
+            }
+            protected override void Dispose(bool disposing) { if (disposing && bmp != null) { bmp.Dispose(); bmp = null; } base.Dispose(disposing); }
+
+            // BT.709 (full range here: only the colour averaging matters)
+            static void ToYcc(int r, int g, int b, out double y, out double cb, out double cr)
+            {
+                double R = r / 255.0, G = g / 255.0, B = b / 255.0;
+                y = 0.2126 * R + 0.7152 * G + 0.0722 * B;
+                cb = (B - y) / 1.8556; cr = (R - y) / 1.5748;
+            }
+            static int Clamp(double v) { int i = (int)Math.Round(v * 255.0); return i < 0 ? 0 : i > 255 ? 255 : i; }
+            static int FromYcc(double y, double cb, double cr)
+            {
+                double R = y + 1.5748 * cr, B = y + 1.8556 * cb, G = (y - 0.2126 * R - 0.0722 * B) / 0.7152;
+                return (Clamp(R) << 16) | (Clamp(G) << 8) | Clamp(B);
+            }
+            // what subsampling does to px (rgb ints, w x h): colour averaged over sx x sy pixels
+            static void Sub(int[] px, int w, int h, int x0, int y0, int x1, int y1, int sx, int sy)
+            {
+                for (int y = y0; y < y1; y += sy)
+                    for (int x = x0; x < x1; x += sx)
+                    {
+                        double cbs = 0, crs = 0; int n = 0;
+                        for (int j = 0; j < sy && y + j < y1; j++)
+                            for (int i = 0; i < sx && x + i < x1; i++)
+                            {
+                                int c = px[(y + j) * w + x + i]; double yy, cb, cr;
+                                ToYcc((c >> 16) & 255, (c >> 8) & 255, c & 255, out yy, out cb, out cr);
+                                cbs += cb; crs += cr; n++;
+                            }
+                        for (int j = 0; j < sy && y + j < y1; j++)
+                            for (int i = 0; i < sx && x + i < x1; i++)
+                            {
+                                int c = px[(y + j) * w + x + i]; double yy, cb, cr;
+                                ToYcc((c >> 16) & 255, (c >> 8) & 255, c & 255, out yy, out cb, out cr);
+                                px[(y + j) * w + x + i] = FromYcc(yy, cbs / n, crs / n);
+                            }
+                    }
+            }
+            void Make()
+            {
+                int w = area.Width, h = area.Height;
+                if (bmp != null) bmp.Dispose();
+                bmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+                string[] names = { "1/3  Columns (4:2:2 test)", "2/3  Rows (4:2:0 test)", "3/3  Coloured text" };
+                string[] refs = { "right half: what 4:2:2 would show", "right half: what 4:2:0 would show", "right half: what 4:2:2 would show" };
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    g.Clear(Color.Black);
+                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.SingleBitPerPixelGridFit;
+                    using (Font f = new Font("Segoe UI", Math.Max(14, h / 60), FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (SolidBrush b = new SolidBrush(Color.FromArgb(150, 150, 150)))
+                        g.DrawString("Chroma test  " + names[page] + "   |   left half: the pattern, " + refs[page] + "   |   \u25C0 \u25B6 next   OK closes", f, b, w / 40, h / 60);
+                    if (page == 2)
+                    {
+                        Color[,] pairs = { { Color.FromArgb(255, 0, 0), Color.FromArgb(0, 0, 255) }, { Color.FromArgb(0, 0, 255), Color.FromArgb(255, 0, 0) },
+                            { Color.FromArgb(255, 0, 255), Color.FromArgb(0, 255, 0) }, { Color.FromArgb(0, 255, 0), Color.FromArgb(255, 0, 255) },
+                            { Color.FromArgb(255, 255, 0), Color.FromArgb(0, 0, 255) }, { Color.White, Color.Black } };
+                        int top = h / 10, rh = (h - top - h / 20) / 6, hw = w / 2;
+                        for (int i = 0; i < 6; i++)
+                        {
+                            for (int side = 0; side < 2; side++)   // the same text on both halves (the right one is then subsampled)
+                            {
+                                Rectangle rr = new Rectangle(w / 40 + side * hw, top + i * rh, hw - w / 20, rh - 6);
+                                using (SolidBrush bg = new SolidBrush(pairs[i, 1])) g.FillRectangle(bg, rr);
+                                using (SolidBrush fg = new SolidBrush(pairs[i, 0]))
+                                {
+                                    int y = rr.Y + 4;
+                                    foreach (int sz in new[] { 12, 16, 22 })
+                                        using (Font f = new Font("Arial", sz, FontStyle.Regular, GraphicsUnit.Pixel))
+                                        { g.DrawString("Chroma 4:4:4 test Ag 0123456789", f, fg, rr.X + 6, y); y += sz + 8; }
+                                }
+                            }
+                        }
+                    }
+                }
+                System.Drawing.Imaging.BitmapData bd = bmp.LockBits(new Rectangle(0, 0, w, h), System.Drawing.Imaging.ImageLockMode.ReadWrite, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+                try
+                {
+                    int[] px = new int[w * h];
+                    System.Runtime.InteropServices.Marshal.Copy(bd.Scan0, px, 0, px.Length);
+                    for (int i = 0; i < px.Length; i++) px[i] &= 0xFFFFFF;
+                    int top = h / 10, hw = w / 2;
+                    if (page < 2)
+                    {
+                        int[,] cols = { { 0xFF0000, 0x0000FF }, { 0xFF00FF, 0x00FF00 }, { 0xFFFF00, 0x0000FF }, { 0xFFFFFF, 0x000000 } };
+                        int bh = (h - top - h / 20) / 4;
+                        for (int k = 0; k < 4; k++)
+                            for (int y = top + k * bh; y < top + (k + 1) * bh - 8; y++)
+                                for (int x = w / 40; x < w - w / 40; x++)
+                                {
+                                    int ph = page == 0 ? (x & 1) : (y & 1);
+                                    px[y * w + x] = cols[k, ph];
+                                }
+                        // the reference: the right half as 4:2:2 (columns) or 4:2:0 (rows), colour bands only
+                        for (int k = 0; k < 3; k++)
+                        {
+                            int y0 = top + k * bh, y1 = top + (k + 1) * bh - 8;
+                            int x0 = (hw / 2) * 2;
+                            if (((y0 - top) & 1) != 0) y0++;
+                            Sub(px, w, h, x0, y0, w - w / 40, y1, 2, page == 0 ? 1 : 2);
+                        }
+                    }
+                    else
+                    {
+                        int rh = (h - top - h / 20) / 6;
+                        for (int i = 0; i < 5; i++)
+                        {
+                            int y0 = top + i * rh; if ((y0 & 1) != 0) y0++;
+                            Sub(px, w, h, (hw + w / 40) / 2 * 2, y0, w - w / 40, top + (i + 1) * rh - 6, 2, 1);
+                        }
+                    }
+                    System.Runtime.InteropServices.Marshal.Copy(px, 0, bd.Scan0, px.Length);
+                }
+                finally { bmp.UnlockBits(bd); }
+            }
+        }
+
         // 2.70.0: a black screen behind the player for as long as it runs, so a switch between
         // the library and the picture never shows the Windows desktop or taskbar. It never
         // takes the focus (and gives it back to the player if clicked).
@@ -6874,6 +7167,7 @@ namespace ClipGuard
                 m.Offset = done ? 0 : pos;
                 if (done) m.ViewCount = Math.Max(1, m.ViewCount);
             }, delegate { RefreshContinue(); Invalidate(); });
+            libNextCheck = DateTime.Now.AddSeconds(5);   // 1.3.0: anything added while the film played
         }
 
 #if !PLAYER
@@ -7918,6 +8212,360 @@ namespace ClipGuard
             TextBox(g, message, 26, false, Color.White, new RectangleF(r.X + 40, r.Y + 36, r.Width - 80, r.Height - 110));
             Txt(g, "Enter: OK", 22, true, Yellow, r.X + 40, r.Bottom - 60);
         }
+    }
+    // 1.3.0: the projector's measured primaries (from a calibration's .ti3), written into
+    // the LUT's .txt, and the gamut mapping the renderer does with them before a LUT built
+    // without its own edge fade. Shared by the player and ClipGuard Meter.
+    static class LutGamut
+    {
+        public sealed class Prims
+        {
+            public double[][] P = new double[3][];   // R, G, B: x, y, Y (Y relative to white)
+            public double[] White;                    // measured white x, y
+            public double[][] L;                      // 1.3.0: R, G, B x, y measured through the gamut mapping and the LUT (the check), or null
+            public bool Space2020 = true, EdgeByMap;
+            public double Gamma = 2.4;
+        }
+        public static readonly double[][] B2020 = { new double[] { 0.708, 0.292 }, new double[] { 0.170, 0.797 }, new double[] { 0.131, 0.046 } };
+        public static readonly double[][] B709 = { new double[] { 0.64, 0.33 }, new double[] { 0.30, 0.60 }, new double[] { 0.15, 0.06 } };
+        public static readonly double[][] DciP3 = { new double[] { 0.680, 0.320 }, new double[] { 0.265, 0.690 }, new double[] { 0.150, 0.060 } };
+        static string F(double v, string f) { return v.ToString(f, CultureInfo.InvariantCulture); }
+
+        // From a .ti3 (RGB 0-100, XYZ with white = 100): full red, green, blue less black.
+        public static Prims FromTi3(string ti3)
+        {
+            Dictionary<string, double[]> at = new Dictionary<string, double[]>();
+            bool data = false;
+            foreach (string raw in ti3.Split('\n'))
+            {
+                string l = raw.Trim();
+                if (l == "BEGIN_DATA") { data = true; continue; }
+                if (l == "END_DATA") break;
+                if (!data) continue;
+                string[] f = l.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                if (f.Length < 7) continue;
+                double[] v = new double[6];
+                bool ok = true;
+                for (int i = 0; i < 6; i++) ok &= double.TryParse(f[i + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out v[i]);
+                if (!ok) continue;
+                string key = Math.Round(v[0]) + "," + Math.Round(v[1]) + "," + Math.Round(v[2]);
+                if (!at.ContainsKey(key)) at[key] = new double[] { v[3], v[4], v[5] };
+            }
+            double[] k, r, g, b, w;
+            if (!at.TryGetValue("0,0,0", out k)) k = new double[3];
+            if (!at.TryGetValue("100,0,0", out r) || !at.TryGetValue("0,100,0", out g) || !at.TryGetValue("0,0,100", out b)) return null;
+            Prims p = new Prims();
+            double[][] c = { r, g, b };
+            for (int i = 0; i < 3; i++)
+            {
+                double X = c[i][0] - k[0], Y = c[i][1] - k[1], Z = c[i][2] - k[2], s = X + Y + Z;
+                if (!(s > 0) || !(Y > 0)) return null;
+                p.P[i] = new double[] { X / s, Y / s, Y / 100.0 };
+            }
+            if (at.TryGetValue("100,100,100", out w)) { double s = w[0] + w[1] + w[2]; if (s > 0) p.White = new double[] { w[0] / s, w[1] / s }; }
+            return p;
+        }
+
+        // The .txt lines (space: 0 BT.709, 1 BT.2020; gamma the LUT reads its input with).
+        public static string Lines(Prims p, bool space2020, double gamma, bool edgeByMap)
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.Append("space=" + (space2020 ? "2020" : "709") + "\n");
+            sb.Append("gamma=" + F(gamma, "0.0#") + "\n");
+            string[] n = { "prim_r", "prim_g", "prim_b" };
+            for (int i = 0; i < 3; i++) sb.Append(n[i] + "=" + F(p.P[i][0], "0.0000") + "," + F(p.P[i][1], "0.0000") + "," + F(p.P[i][2], "0.0000") + "\n");
+            if (p.White != null) sb.Append("white_xy=" + F(p.White[0], "0.0000") + "," + F(p.White[1], "0.0000") + "\n");
+            if (p.L != null) for (int i = 0; i < 3; i++) if (p.L[i] != null) sb.Append(new[] { "lut_r", "lut_g", "lut_b" }[i] + "=" + F(p.L[i][0], "0.0000") + "," + F(p.L[i][1], "0.0000") + "\n");
+            if (edgeByMap) sb.Append("edge=map\n");
+            return sb.ToString();
+        }
+
+        // From the LUT's .txt, or null when it has no primaries.
+        public static Prims Read(string cube)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(cube)) return null;
+                string t = Path.ChangeExtension(cube, ".txt");
+                if (!File.Exists(t)) return null;
+                Prims p = new Prims();
+                foreach (string raw in File.ReadAllLines(t))
+                {
+                    string line = raw.Trim();
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string k = line.Substring(0, eq).Trim().ToLowerInvariant(), v = line.Substring(eq + 1).Trim();
+                    double[] d = Nums(v);
+                    if (k == "space") p.Space2020 = v != "709";
+                    else if (k == "gamma" && d.Length == 1) p.Gamma = d[0];
+                    else if (k == "prim_r" && d.Length == 3) p.P[0] = d;
+                    else if (k == "prim_g" && d.Length == 3) p.P[1] = d;
+                    else if (k == "prim_b" && d.Length == 3) p.P[2] = d;
+                    else if (k == "white_xy" && d.Length == 2) p.White = d;
+                    else if ((k == "lut_r" || k == "lut_g" || k == "lut_b") && d.Length == 2) { if (p.L == null) p.L = new double[3][]; p.L[k == "lut_r" ? 0 : k == "lut_g" ? 1 : 2] = d; }
+                    else if (k == "edge") p.EdgeByMap = v == "map";
+                }
+                for (int i = 0; i < 3; i++) if (p.P[i] == null || !(p.P[i][1] > 0) || !(p.P[i][2] > 0)) return null;
+                if (p.L != null && (p.L[0] == null || p.L[1] == null || p.L[2] == null)) p.L = null;
+                return p;
+            }
+            catch (Exception) { return null; }
+        }
+        static double[] Nums(string v)
+        {
+            List<double> l = new List<double>();
+            foreach (string s in v.Split(','))
+            {
+                double d;
+                if (!double.TryParse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out d)) return new double[0];
+                l.Add(d);
+            }
+            return l.ToArray();
+        }
+
+        // Share of the target triangle (xy) the projector's triangle covers.
+        public static double Coverage(Prims p, double[][] target)
+        {
+            List<double[]> poly = new List<double[]>(target);
+            double[][] clip = { p.P[0], p.P[1], p.P[2] };
+            double orient = Cross(clip[0], clip[1], clip[2]) > 0 ? 1 : -1;
+            for (int e = 0; e < 3 && poly.Count > 0; e++)
+            {
+                double[] a = clip[e], b = clip[(e + 1) % 3];
+                List<double[]> next = new List<double[]>();
+                for (int i = 0; i < poly.Count; i++)
+                {
+                    double[] cur = poly[i], prev = poly[(i + poly.Count - 1) % poly.Count];
+                    bool cin = orient * Cross(a, b, cur) >= 0, pin = orient * Cross(a, b, prev) >= 0;
+                    if (cin != pin) next.Add(Hit(prev, cur, a, b));
+                    if (cin) next.Add(cur);
+                }
+                poly = next;
+            }
+            return Area(poly) / Area(new List<double[]>(target));
+        }
+        static double Cross(double[] a, double[] b, double[] c) { return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]); }
+        static double[] Hit(double[] p, double[] q, double[] a, double[] b)
+        {
+            double d1 = Cross(a, b, p), d2 = Cross(a, b, q), t = d1 / (d1 - d2);
+            return new double[] { p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]) };
+        }
+        static double Area(List<double[]> poly)
+        {
+            double s = 0;
+            for (int i = 0; i < poly.Count; i++) { double[] a = poly[i], b = poly[(i + 1) % poly.Count]; s += a[0] * b[1] - b[0] * a[1]; }
+            return Math.Abs(s) / 2;
+        }
+
+        // 3x3 helpers
+        static double[,] Mul(double[,] a, double[,] b)
+        {
+            double[,] r = new double[3, 3];
+            for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) for (int k = 0; k < 3; k++) r[i, j] += a[i, k] * b[k, j];
+            return r;
+        }
+        static double[] Mul(double[,] a, double[] v)
+        {
+            double[] r = new double[3];
+            for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++) r[i] += a[i, k] * v[k];
+            return r;
+        }
+        static double[,] Inv(double[,] m)
+        {
+            double a = m[0, 0], b = m[0, 1], c = m[0, 2], d = m[1, 0], e = m[1, 1], f = m[1, 2], g = m[2, 0], h = m[2, 1], i = m[2, 2];
+            double A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g, det = a * A + b * B + c * C;
+            double[,] r = { { A, -(b * i - c * h), b * f - c * e }, { B, a * i - c * g, -(a * f - c * d) }, { C, -(a * h - b * g), a * e - b * d } };
+            for (int x = 0; x < 3; x++) for (int y = 0; y < 3; y++) r[x, y] /= det;
+            return r;
+        }
+        static double[,] FromXy(double[][] xy, double[] Y)
+        {
+            double[,] m = new double[3, 3];
+            for (int c = 0; c < 3; c++)
+            {
+                m[0, c] = xy[c][0] / xy[c][1] * Y[c];
+                m[1, c] = Y[c];
+                m[2, c] = (1 - xy[c][0] - xy[c][1]) / xy[c][1] * Y[c];
+            }
+            return m;
+        }
+
+        // BT.2020 linear -> the projector's linear (relative colorimetric: D65 adapted with
+        // Bradford to the projector's white, the sum of its primaries), back, and the
+        // projector's luminance weights.
+        public static void Matrices(Prims p, out double[,] M, out double[,] Mi, out double[] gy)
+        {
+            double sy = p.P[0][2] + p.P[1][2] + p.P[2][2];
+            double[,] P = FromXy(p.P, new double[] { p.P[0][2] / sy, p.P[1][2] / sy, p.P[2][2] / sy });
+            double[] wP = Mul(P, new double[] { 1, 1, 1 });
+            // the LUT's target space (BT.2020, or 1.3.0 BT.709) to XYZ (D65), white Y = 1
+            double[][] S = p.Space2020 ? B2020 : B709;
+            double[,] Q0 = FromXy(S, new double[] { 1, 1, 1 });
+            double[] sc = Mul(Inv(Q0), new double[] { 0.3127 / 0.3290, 1, (1 - 0.3127 - 0.3290) / 0.3290 });
+            double[,] Q = FromXy(S, sc);
+            double[,] Bf = { { 0.8951, 0.2664, -0.1614 }, { -0.7502, 1.7135, 0.0367 }, { 0.0389, -0.0685, 1.0296 } };
+            double[] cs = Mul(Bf, new double[] { 0.3127 / 0.3290, 1, (1 - 0.3127 - 0.3290) / 0.3290 }), cd = Mul(Bf, wP);
+            double[,] D = { { cd[0] / cs[0], 0, 0 }, { 0, cd[1] / cs[1], 0 }, { 0, 0, cd[2] / cs[2] } };
+            double[,] A = Mul(Inv(Bf), Mul(D, Bf));
+            M = Mul(Inv(P), Mul(A, Q));
+            Mi = Inv(M);
+            gy = new double[] { P[1, 0], P[1, 1], P[1, 2] };
+        }
+
+        // 1.3.0: the renderer's gamut mapping (ps_final_pass.hlsl GamutMap) on the PC, for the
+        // calibration's check: rgb is the signal (0..1, encoded with gamma), as the LUT reads it.
+        static double Reach(double[] g, double[] d)
+        {
+            double s = 1e6;
+            for (int i = 0; i < 3; i++)
+            {
+                if (d[i] > 1e-6) s = Math.Min(s, (1 - g[i]) / d[i]);
+                else if (d[i] < -1e-6) s = Math.Min(s, g[i] / -d[i]);
+            }
+            return Math.Max(s, 0);
+        }
+        public static double[] Map(double[] v, double[,] M, double[,] Mi, double[] gy, double gamma, double knee)
+        {
+            double[] c2 = new double[3];
+            for (int i = 0; i < 3; i++) c2[i] = Math.Pow(Math.Max(0, Math.Min(1, v[i])), gamma);
+            double[] c = Mul(M, c2);
+            double Y = Math.Max(0, Math.Min(1, gy[0] * c[0] + gy[1] * c[1] + gy[2] * c[2]));
+            if (Y <= 1e-6) return v;
+            double[] g = { Y, Y, Y }, d = { c[0] - Y, c[1] - Y, c[2] - Y };
+            double sP = Reach(g, d);
+            if (sP >= 1) return v;
+            double s2 = Math.Max(Reach(g, new double[] { c2[0] - Y, c2[1] - Y, c2[2] - Y }), 1);
+            double r = 1 / Math.Max(sP, 1e-6), rmax = s2 * r, t = knee, D = rmax - t, E = 1 - t, r2;
+            if (r <= t) r2 = r;
+            else if (D <= E + 1e-5) r2 = Math.Min(r, 1);
+            else { double a = D * E / (D - E), x = r - t; r2 = t + x / (1 + x / a); }
+            r2 = Math.Min(r2, 1);
+            double[] o = new double[3];
+            for (int i = 0; i < 3; i++) o[i] = Math.Max(0, Math.Min(1, g[i] + d[i] * (r2 / r)));
+            double[] o2 = Mul(Mi, o);
+            for (int i = 0; i < 3; i++) o2[i] = Math.Pow(Math.Max(0, Math.Min(1, o2[i])), 1 / gamma);
+            return o2;
+        }
+
+        // The no-edge-fade LUT from a calibration's work folder (link.cube, display.ti3, and
+        // white.cube when the LUT set the white), without measuring again.
+        public static void BlendNoEdge(string src, string dst, double lo, double hi, double[] k, string head)
+        {
+            List<double> v = new List<double>();
+            int N = 0;
+            foreach (string raw in File.ReadAllLines(src))
+            {
+                string s = raw.Trim();
+                if (s.Length == 0 || s[0] == '#') continue;
+                if (s.StartsWith("LUT_3D_SIZE")) { N = int.Parse(s.Substring(11).Trim(), CultureInfo.InvariantCulture); continue; }
+                if (char.IsLetter(s[0])) continue;
+                string[] f = s.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                if (f.Length != 3) continue;
+                for (int i = 0; i < 3; i++) v.Add(double.Parse(f[i], CultureInfo.InvariantCulture));
+            }
+            if (N < 2 || v.Count != N * N * N * 3) throw new Exception("bad .cube file: " + src);
+            StringBuilder sb = new StringBuilder("# " + head + "\nLUT_3D_SIZE " + N + "\n");
+            int idx = 0;
+            for (int b = 0; b < N; b++)
+                for (int g = 0; g < N; g++)
+                    for (int r = 0; r < N; r++, idx += 3)
+                    {
+                        double[] inp = { r / (double)(N - 1), g / (double)(N - 1), b / (double)(N - 1) };
+                        double t = Math.Max(inp[0], Math.Max(inp[1], inp[2]));
+                        double u = Math.Max(0, Math.Min(1, (t - lo) / (hi - lo)));
+                        double w = u * u * (3 - 2 * u);
+                        for (int c = 0; c < 3; c++)
+                        {
+                            double o = inp[c] + w * (v[idx + c] - inp[c]);
+                            if (k != null) o = Math.Max(0, Math.Min(1, o * k[c]));
+                            sb.Append(F(o, "0.000000")).Append(c < 2 ? " " : "\n");
+                        }
+                    }
+            File.WriteAllText(dst, sb.ToString());
+        }
+
+        // the chart and the list (the player's Measured primaries and the calibration's check)
+        public static void Draw(Graphics gr, Prims g, string name, float W, float H, string foot, bool lutNote)
+        {
+            gr.SmoothingMode = SmoothingMode.AntiAlias;
+            gr.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            float u = H / 1080f;
+            Color txt = Color.FromArgb(235, 235, 240), soft = Color.FromArgb(150, 152, 165);
+            using (Font big = new Font("Segoe UI", 30 * u, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font mid = new Font("Segoe UI", 22 * u, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Font bold = new Font("Segoe UI", 22 * u, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font small = new Font("Segoe UI", 16 * u, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (SolidBrush bt = new SolidBrush(txt), bs = new SolidBrush(soft))
+            {
+                gr.DrawString("Measured primaries" + (name.Length > 0 ? "   " + name : ""), big, bt, 60 * u, 40 * u);
+                if (g == null)
+                {
+                    gr.DrawString("This LUT's file has no measured primaries. Run the calibration again (1.3.0 or later) to save them.", mid, bs, 60 * u, 110 * u);
+                    gr.DrawString(foot, small, bs, 60 * u, H - 60 * u);
+                    return;
+                }
+                // chart: x 0..0.8, y 0..0.9, square scale
+                float ch = H - 220 * u, s = ch / 0.9f, cx = 120 * u, cy = 110 * u;
+                Func<double, double, PointF> P = (x, y) => new PointF(cx + (float)x * s, cy + ch - (float)y * s);
+                using (Pen grid = new Pen(Color.FromArgb(55, 57, 64), 1))
+                {
+                    for (int i = 0; i <= 8; i++) { gr.DrawLine(grid, P(i / 10.0, 0), P(i / 10.0, 0.9)); gr.DrawString(F(i / 10.0, "0.0"), small, bs, P(i / 10.0, 0).X - 12 * u, P(0, 0).Y + 6 * u); }
+                    for (int i = 0; i <= 9; i++) { gr.DrawLine(grid, P(0, i / 10.0), P(0.8, i / 10.0)); gr.DrawString(F(i / 10.0, "0.0"), small, bs, cx - 42 * u, P(0, i / 10.0).Y - 10 * u); }
+                }
+                Action<double[][], Color, float> tri = (t, c, w) =>
+                {
+                    PointF[] pts = { P(t[0][0], t[0][1]), P(t[1][0], t[1][1]), P(t[2][0], t[2][1]) };
+                    using (Pen o = new Pen(Color.White, w + 3 * u)) { o.LineJoin = LineJoin.Round; gr.DrawPolygon(o, pts); }
+                    using (Pen c2 = new Pen(c, w)) { c2.LineJoin = LineJoin.Round; gr.DrawPolygon(c2, pts); }
+                };
+                tri(LutGamut.B2020, GmB, 3 * u);
+                tri(LutGamut.B709, GmY, 3 * u);
+                if (g.L != null)
+                {
+                    // 1.3.0: raw (what the projector reaches) thin and dashed; through the LUT solid
+                    PointF[] raw = { P(g.P[0][0], g.P[0][1]), P(g.P[1][0], g.P[1][1]), P(g.P[2][0], g.P[2][1]) };
+                    using (Pen o = new Pen(Color.White, 4 * u)) { o.DashStyle = DashStyle.Dash; gr.DrawPolygon(o, raw); }
+                    using (Pen c2 = new Pen(GmR, 2 * u)) { c2.DashStyle = DashStyle.Dash; gr.DrawPolygon(c2, raw); }
+                    tri(g.L, GmR, 4 * u);
+                }
+                else tri(new[] { g.P[0], g.P[1], g.P[2] }, GmR, 4 * u);
+                foreach (double[] q in g.L ?? g.P)
+                {
+                    PointF c = P(q[0], q[1]);
+                    using (SolidBrush b = new SolidBrush(GmR)) gr.FillEllipse(b, c.X - 8 * u, c.Y - 8 * u, 16 * u, 16 * u);
+                    using (Pen o = new Pen(Color.White, 2 * u)) gr.DrawEllipse(o, c.X - 8 * u, c.Y - 8 * u, 16 * u, 16 * u);
+                }
+                // list
+                float lx = cx + 0.8f * s + 90 * u, ly = 140 * u;
+                Action<Color, string, float> key = (c, t, y) =>
+                {
+                    using (Pen o = new Pen(Color.White, 8 * u)) gr.DrawLine(o, lx, y + 14 * u, lx + 40 * u, y + 14 * u);
+                    using (Pen c2 = new Pen(c, 4 * u)) gr.DrawLine(c2, lx, y + 14 * u, lx + 40 * u, y + 14 * u);
+                    gr.DrawString(t, mid, bt, lx + 56 * u, y);
+                };
+                key(GmR, g.L != null ? "Through the LUT (dashed: raw)" : "This projector (measured)", ly);
+                key(GmB, "BT.2020", ly + 40 * u);
+                key(GmY, "BT.709", ly + 80 * u);
+                float ty = ly + 160 * u;
+                string[] nm = { "Red", "Green", "Blue" };
+                for (int i = 0; i < 3; i++)
+                {
+                    gr.DrawString(nm[i], bold, bt, lx, ty);
+                    gr.DrawString("x " + F(g.P[i][0], "0.0000") + "   y " + F(g.P[i][1], "0.0000") + "   Y " + F(g.P[i][2] * 100, "0.0") + "%", mid, bt, lx + 100 * u, ty);
+                    gr.DrawString((g.L != null ? "through the LUT: x " + F(g.L[i][0], "0.0000") + "  y " + F(g.L[i][1], "0.0000") + "     " : "") + "BT.2020: x " + F(LutGamut.B2020[i][0], "0.000") + "  y " + F(LutGamut.B2020[i][1], "0.000"), small, bs, lx + 100 * u, ty + 30 * u);
+                    ty += 74 * u;
+                }
+                if (g.White != null) { gr.DrawString("White", bold, bt, lx, ty); gr.DrawString("x " + F(g.White[0], "0.0000") + "   y " + F(g.White[1], "0.0000") + "   (raw)", mid, bt, lx + 100 * u, ty); ty += 60 * u; }
+                gr.DrawString("Coverage (xy area)", bold, bt, lx, ty); ty += 38 * u;
+                gr.DrawString("BT.2020  " + F(LutGamut.Coverage(g, LutGamut.B2020) * 100, "0.0") + "%", mid, bt, lx, ty); ty += 34 * u;
+                gr.DrawString("DCI-P3   " + F(LutGamut.Coverage(g, LutGamut.DciP3) * 100, "0.0") + "%", mid, bt, lx, ty); ty += 34 * u;
+                gr.DrawString("BT.709   " + F(LutGamut.Coverage(g, LutGamut.B709) * 100, "0.0") + "%", mid, bt, lx, ty); ty += 56 * u;
+                if (lutNote) gr.DrawString(g.EdgeByMap ? "This LUT is gamut-mapped: colours outside the red triangle are pulled onto its edge before the LUT (BT.2020 output, Full 3D)."
+                    : "This LUT keeps the edge native (made before 1.3.0). A new calibration makes a gamut-mapped one.", small, bs, new RectangleF(lx, ty, W - lx - 60 * u, 120 * u));
+                gr.DrawString("Readings: full red, green and blue less black, before the LUT.   " + foot, small, bs, 60 * u, H - 50 * u);
+            }
+        }
+        static readonly Color GmR = Color.FromArgb(220, 40, 40), GmB = Color.FromArgb(40, 110, 230), GmY = Color.FromArgb(240, 200, 30);
     }
 }
 #endif

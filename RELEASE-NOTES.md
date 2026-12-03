@@ -1,4 +1,27 @@
-**ClipGuard Media Player 1.2.5.** Download **ClipGuard Media Player Setup 1.2.5.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.3.0.** Download **ClipGuard Media Player Setup 1.3.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.3.0: gamut mapping to your projector's measured primaries
+
+The calibration now measures where your projector's red, green and blue actually are, and the player maps colours to those measured primaries.
+
+- **Primaries check before the full run.** Right after the white and black readings, the calibration reads full red, green and blue and shows them on a CIE xy chart against BT.2020 and BT.709, with x, y and the coverage of BT.2020, DCI-P3 and BT.709. Enter starts the full run; R or Left reads again (after changing the projector's picture mode or settings); Esc stops. A wrong setting shows here before the long run.
+- **One gamut-mapped LUT per calibration.** Colours your projector can't show are pulled onto the edge of its measured gamut just before the LUT: towards grey of the same brightness, keeping the hue, with the BT.2020 (or BT.709) edge landing on the projector's own edge and colours well inside left alone. Saturated colours that are too bright for a primary are brought inside too. The LUT itself has no edge fade, so saturated colours the projector can reach are fully corrected.
+- **The check measures what you watch.** The calibration's check goes through the same gamut mapping and the LUT, and it also measures where red, green and blue land through the LUT.
+- **Measured primaries** (Picture > Calibration LUT): the chosen LUT's primaries on the chart (raw dashed, through the LUT solid), listed, with the coverage. The calibration report PDF has the same on a second page.
+- Works for BT.2020 and BT.709 targets. Needs the output gamut set to the LUT's target and LUT mode Full 3D. The info banner shows "Gamut mapped to the projector's primaries" when it is on.
+- LUTs made before 1.3.0 still work as before (edge kept native). Run the calibration again to get the gamut-mapped LUT and the primaries.
+
+**Good to know**
+- NVIDIA graphics cards: tick **Override to reference mode** in NVIDIA Control Panel > Display > Adjust desktop color settings, before calibrating and for watching. Without it the driver can change the colours the meter measures (in our test it cut BT.2020 coverage from 97% to about 86%). The primaries check shows it.
+- Keep the projector's picture mode and settings the same for calibrating and watching.
+
+## Also new in 1.3.0
+- RIFE 48p strength in 5% steps (Settings and the Up bar), so 15% or 25% can be tried.
+- RIFE upscale (Settings): how RIFE's made pictures are scaled up to the screen, Lanczos (light) or RAVU-Zoom-AR (sharper edges, more GPU).
+- Chroma test (4:4:4) (Settings): test patterns drawn pixel for pixel to check that colour reaches the screen at full resolution and isn't cut to 4:2:2 or 4:2:0 on the way. Each pattern has a 4:2:2 / 4:2:0 reference beside it.
+- Screen geometry: where the correction shrinks the picture the filter is widened to match (no shimmer there), and the result is dithered.
+- Info banner: OUTPUT shows the signal; the drawn rate, frame lock, RIFE, ClipBit and GPU load moved to a PLAYBACK block under HDR.
+- Plex: films added to Plex show up in the library without restarting the player.
 
 ## Fix in 1.2.5
 - Titan Noir Max Predictive: brightness flicker in white areas and on credits is fixed. A highlight setting (the keep-band) switched on and off with every small change in the predicted laser level; it is off again.
@@ -23,7 +46,7 @@ Real-time frame interpolation for 23.976 films: a new picture is made between ea
 4. Use 10-bit output and keep Frame lock on.
 
 **Strength**
-- Settings > RIFE 48p: Off, then 10% to 100%.
+- Settings > RIFE 48p: Off, then 5% to 100% (1.3.0: 5% steps).
 - 20-30% is a good setting: it helps motion without the "soap opera" look. 100% is the smoothest.
 - Also on the Up bar while a film plays.
 
