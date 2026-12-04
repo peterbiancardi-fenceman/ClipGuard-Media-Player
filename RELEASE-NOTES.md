@@ -1,4 +1,13 @@
-**ClipGuard Media Player 1.7.0.** Download **ClipGuard Media Player Setup 1.7.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.7.1.** Download **ClipGuard Media Player Setup 1.7.1.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.7.1: fewer RIFE warps at quick cuts
+
+RIFE showed a warp at some scene changes: quick cuts between shots of similar brightness and colour were missed by the cut check and blended.
+
+- A cut is now also found when the picture changes suddenly in one frame (6% or more, and at least twice the change of the frame before), not only when it changes 10% or more. Those frames show the real frame again instead of a blend.
+- Steady pans build up over several frames and stay smoothed.
+- The log's RIFE line adds quick= (cuts found by the new rule) and near= (changes that were blended), with a list of them and their times for the last 30 seconds, so a warp can be matched to the log.
+- Tested on fast-cut scenes on an RTX 4070 (Media Player).
 
 ## New in 1.7.0: RIFE when moving
 

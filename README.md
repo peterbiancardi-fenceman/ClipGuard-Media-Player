@@ -162,7 +162,8 @@ on an RTX 4070).
   a lighter upscaler (for example RAVU instead of Neural) or use a faster GPU. On an
   RTX 4070, Neural with RIFE was too much for 1080p sources; RAVU fit.
 - Scene cuts are detected: at a cut the earlier frame is shown instead of a blend of
-  two shots.
+  two shots. Quick cuts and whip pans that jump in one frame count as cuts too; steady
+  pans that build up over several frames are still smoothed.
 - Still areas such as titles and on-screen text keep the full-resolution picture.
 - Sound is delayed automatically to match when playing files.
 - Video Processor: with RIFE on, set lip sync on your processor or receiver; the PC
