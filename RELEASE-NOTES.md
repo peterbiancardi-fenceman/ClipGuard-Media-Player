@@ -1,4 +1,13 @@
-**ClipGuard Media Player 1.6.0.** Download **ClipGuard Media Player Setup 1.6.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.7.0.** Download **ClipGuard Media Player Setup 1.7.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.7.0: RIFE when moving
+
+RIFE now only makes frames where the picture moves. Still and slow shots show each real frame twice, so nothing warps there, and pans get the smooth motion.
+
+- **Settings > Picture > Display & Output > RIFE when moving:** Off (every frame, as before), **Low** (the fewest made frames: about 20 pixels of motion a frame at 3840 wide, a pan crossing the screen in about 8 seconds), **Medium** (about 10 pixels, 16 seconds) or **High** (the most made frames: about 4 pixels, 40 seconds). **Low is the default.**
+- The motion is measured on the GPU as each frame enters the look-ahead, so RIFE switches on a few frames before a pan starts and off a few frames after it ends.
+- Your RIFE strength is used as it is.
+- Media Player only, and it needs the Media Player look-ahead on (4 or 6 frames). Video Processor is unchanged.
 
 ## New in 1.6.0: better gamut mapping and a safer calibration
 

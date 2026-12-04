@@ -148,6 +148,15 @@ on an RTX 4070).
   the smoothest.
 - Also on the Up bar while a film plays.
 
+**RIFE when moving** (Media Player)
+- Settings > RIFE when moving: Off (every frame), Low (the fewest made frames, the
+  default), Medium or High (the most made frames).
+- RIFE only makes frames where the picture moves; still and slow shots show each real
+  frame twice, so nothing warps there. Low needs about 20 pixels of motion a frame (a
+  pan crossing the screen in about 8 seconds), Medium 10, High 4.
+- It uses the Media Player look-ahead to switch on just before a pan and off just after,
+  so keep the look-ahead on (4 or 6 frames).
+
 **Good to know**
 - RIFE adds GPU load on top of the upscaler. If playback stutters with RIFE on, choose
   a lighter upscaler (for example RAVU instead of Neural) or use a faster GPU. On an
