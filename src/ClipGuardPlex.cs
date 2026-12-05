@@ -865,11 +865,15 @@ namespace ClipGuard
         int LaserMode() { int v; return int.TryParse(Ini("LaserOff", "0"), out v) && v >= 0 && v <= 2 ? v : 0; }
         // How early on and off are sent: Auto (0) = the TITAN's own call times, learned as it plays and
         // kept between sessions, or a fixed 200-1000 ms in steps of 50
-        int LaserOnSet() { int v; return int.TryParse(Ini("LaserOnMs", "0"), out v) && (v == 0 || (v >= 200 && v <= 1000)) ? v : 0; }
-        int LaserOffSet() { int v; return int.TryParse(Ini("LaserOffMs", "0"), out v) && (v == 0 || (v >= 200 && v <= 1000)) ? v : 0; }
-        int LaserOnMs() { int v = LaserOnSet(); return v > 0 ? v : (int)Math.Round(TitanLaser.AvgOnMs); }
-        int LaserOffMs() { int v = LaserOffSet(); return v > 0 ? v : (int)Math.Round(TitanLaser.AvgOffMs); }
-        static int StepMs(int v, int dir) { int i = v == 0 ? 0 : (v - 150) / 50; i = (i + (dir < 0 ? 17 : 1)) % 18; return i == 0 ? 0 : 150 + i * 50; }   // Auto, 200 ... 1000
+        // 1.8.1: off goes out at the first black frame (0 ms early) and on 450 ms early by default, from
+        // DeusJon's 240 fps camera measurements on the TITAN (laser off reaches the screen almost at once,
+        // laser on about 0.45 s; the command's answer takes about 0.6 s, so timing from the answer was early).
+        // Off: 0-1000 ms. On: Auto (-1, the answer times as learned) or 0-1000 ms.
+        int LaserOnSet() { int v; return int.TryParse(Ini("LaserOnEarly", "450"), out v) && (v == -1 || (v >= 0 && v <= 1000)) ? v : 450; }
+        int LaserOffSet() { int v; return int.TryParse(Ini("LaserOffEarly", "0"), out v) && v >= 0 && v <= 1000 ? v : 0; }
+        int LaserOnMs() { int v = LaserOnSet(); return v >= 0 ? v : (int)Math.Round(TitanLaser.AvgOnMs); }
+        int LaserOffMs() { return LaserOffSet(); }
+        static int StepMs(int v, int dir, bool auto) { int lo = auto ? -50 : 0; int n = (1000 - lo) / 50 + 1; int i = (v - lo) / 50; i = ((i + (dir < 0 ? -1 : 1)) % n + n) % n; int r = lo + i * 50; return r < 0 ? -1 : r; }   // (Auto,) 0, 50 ... 1000
         // The TITAN's address: TitanAdbIp in clipguard.ini when set, else the one found on the network
         string TitanManualIp() { return Ini("TitanAdbIp", ""); }
         string TitanIp() { string m = TitanManualIp(); return m.Length > 0 ? m : Ini("TitanFoundIp", ""); }
@@ -1040,7 +1044,7 @@ namespace ClipGuard
                     {
                         if (TitanLaser.Set(wantOff, frame, peak)) laserIsOff = wantOff;
                         else if (!wantOff) laserIsOff = false;   // the shell died: the next connect starts with it on
-                        if ((LaserOnSet() == 0 || LaserOffSet() == 0) && IsHandleCreated) { try { BeginInvoke(new Action(PublishView)); } catch (Exception) { } }   // Auto follows the measured times
+                        if (LaserOnSet() < 0 && IsHandleCreated) { try { BeginInvoke(new Action(PublishView)); } catch (Exception) { } }   // Auto follows the measured times
                     }
                     else if (!TitanLaser.Ready && laserIsOff) laserIsOff = false;
                 }
@@ -4562,8 +4566,8 @@ namespace ClipGuard
                 else if (key == "!rife") { SetRifePct((RifePct() + (dir < 0 ? 100 : 5)) % 105); }   // 1.3.0: 5% steps
                 else if (key == "!chroma") { if (k == Keys.Enter) ChromaTest.Open(this); }   // 1.3.0
                 else if (key == "!laser") { SetIni("LaserOff", ((LaserMode() + (dir < 0 ? 2 : 1)) % 3).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.8.0
-                else if (key == "!laserlead") { SetIni("LaserOnMs", StepMs(LaserOnSet(), dir).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.8.0
-                else if (key == "!lasermin") { SetIni("LaserOffMs", StepMs(LaserOffSet(), dir).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.8.0
+                else if (key == "!laserlead") { SetIni("LaserOnEarly", StepMs(LaserOnSet() < 0 ? -50 : LaserOnSet(), dir, true).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.8.0
+                else if (key == "!lasermin") { SetIni("LaserOffEarly", StepMs(LaserOffSet(), dir, false).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.8.0
                 else if (key == "!laseradb") { if (k == Keys.Enter) LaserAdbKey(); }   // 1.8.0
                 else if (key == "!titanip") { if (k == Keys.Enter) TitanSearchKey(); }   // 1.8.0
                 else if (key == "!rifemove") { SetIni("RifeWhenMoving", ((RifeMoveSetting() + (dir < 0 ? 3 : 1)) % 4).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.7.0
@@ -4635,8 +4639,8 @@ namespace ClipGuard
             if (key == "!clipbit") return ClipBitNames[ClipBitMode()];   // 0.9.6
             if (key == "!chroma") return "Press Enter";   // 1.3.0
             if (key == "!laser") return LaserModeNames[LaserMode()];   // 1.8.0
-            if (key == "!laserlead") return LaserOnSet() == 0 ? "Auto (" + LaserOnMs() + " ms)" : LaserOnSet() + " ms";
-            if (key == "!lasermin") return LaserOffSet() == 0 ? "Auto (" + LaserOffMs() + " ms)" : LaserOffSet() + " ms";
+            if (key == "!laserlead") return LaserOnSet() < 0 ? "Auto (" + LaserOnMs() + " ms)" : LaserOnSet() + " ms";
+            if (key == "!lasermin") return LaserOffSet() + " ms";
             if (key == "!laseradb") return laserState.Length > 0 ? laserState : "Press Enter: light off for 2 s, then on";
             if (key == "!titanip")
             {
@@ -7239,8 +7243,8 @@ namespace ClipGuard
                 new PRow(S_OUT, "!titanip", "Titan address", null, 0, "", "Laser off on black: the XGIMI TITAN's network address. Auto finds it on this PC's network (port 5555, network ADB on) and remembers it; Enter searches again. To fix it to one address, put TitanAdbIp=<address> in the [MediaPlayer] part of clipguard.ini."),   // 1.8.0
                 new PRow(S_OUT, "!laseradb", "Titan laser off (ADB test)", null, 0, "", "Enter: turns the TITAN's light off for 2 seconds and back on, over the network (adb). The first time, the projector asks to allow this PC: tick always allow and accept it on the projector, then press Enter again."),   // 1.8.0
                 new PRow(S_OUT, "!laser", "Laser off on black", null, 0, "", "Media Player: the projector's light goes off on fully black frames and back on for the first frame with picture, each switch sent early by the projector's own switching time. Use it with Look-ahead (Media Player) at Ultra High Performance for on-time switching; less look-ahead switches later. Blacks shorter than about 1 second keep the light on. The light always comes back on for pause, menus, seeking, stop and when the player closes. TITAN (ADB): needs network ADB on the projector. Valerion: not available yet. Not used for Video Processor. Every switch goes to laser.log."),   // 1.8.0
-                new PRow(S_OUT, "!laserlead", "Laser on early by", null, 0, "", "How long before the first frame with picture the light is told to come back on. Auto: the projector's own on time, learned as you watch and kept between sessions (about 0.5-0.8 s). Raise it if the start of the picture after a black is dark; lower it if the light comes back before the picture."),   // 1.8.0
-                new PRow(S_OUT, "!lasermin", "Laser off early by", null, 0, "", "How long before the first black frame the light is told to go off. Auto: the projector's own off time, learned as you watch and kept between sessions (about 0.4-0.6 s). Lower it if the end of the picture goes dark just before a black; raise it if the black starts with the light still on."),   // 1.8.0
+                new PRow(S_OUT, "!laserlead", "Laser on early by", null, 0, "", "How long before the first frame with picture the light is told to come back on. Default 450 ms: the TITAN's light takes about 0.45 s to come back (measured with a 240 fps camera). Auto uses the projector's command answer times instead (about 0.6-0.8 s, a little early). Raise it if the start of the picture after a black is dark; lower it if the light comes back before the picture."),   // 1.8.0
+                new PRow(S_OUT, "!lasermin", "Laser off early by", null, 0, "", "How long before the first black frame the light is told to go off. Default 0 ms: the TITAN's light goes off almost at once (measured with a 240 fps camera). Raise it if the black starts with the light still on; lower it if the end of the picture goes dark just before a black."),   // 1.8.0
                 new PRow(S_OUT, "!rifeup", "RIFE upscale", null, 0, "", "How RIFE's made pictures (worked out at 1080p) are scaled up to the screen: Lanczos (light) or RAVU-Zoom-AR (sharper edges, more GPU). The real frame's fine detail is added either way. The log's frame lock line shows which ran (up=) and its GPU time (after=)."),   // 1.3.0
                 new PRow(S_OUT, "!chroma", "Chroma test (4:4:4)", null, 0, "", "Test patterns drawn pixel for pixel (not through the video renderer), to check that colour reaches the screen at full resolution (4:4:4) and isn't cut to 4:2:2 or 4:2:0 on the way (Windows' output format, the cable, a processor, the projector). Enter shows them; Left / Right change the pattern; Back or OK closes. Each pattern has a reference beside it showing what 4:2:2 / 4:2:0 would look like. Projectors that shift pixels for 4K can soften 1-pixel lines themselves: then the text pattern is the better guide."),   // 1.3.0
                 new PRow(S_OUT, "!frm", "Match frame rate", null, 0, "", "Switches the graphics card's refresh rate to the film's or the capture source's (23.976, 24, 50, 59.94, 60) and back in the library."),

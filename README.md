@@ -192,7 +192,7 @@ Turns the projector's light off on fully black screens and back on for the first
    - The first time, the projector shows an **Allow** prompt for this PC. Tick "always allow" and accept it on the projector, then press **Enter** again.
    - The light should go off for 2 seconds and come back.
 4. Set **Laser off on black** to **TITAN (ADB)**.
-5. Leave **Laser on early by** and **Laser off early by** on **Auto**. Auto learns your projector's timing as you watch and remembers it.
+5. Leave **Laser off early by** at **0 ms** and **Laser on early by** at **450 ms** (the defaults). On the TITAN the light goes off almost at once and takes about 0.45 s to come back, measured with a 240 fps camera. **Auto** (on early by) times from the projector's command answers instead, which errs a little early.
 
 ### 3. Set the look-ahead to Ultra High Performance
 1. Go to the **ClipGuard** tab.

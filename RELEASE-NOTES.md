@@ -1,4 +1,8 @@
-**ClipGuard Media Player 1.8.0.** Download **ClipGuard Media Player Setup 1.8.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.8.1.** Download **ClipGuard Media Player Setup 1.8.1.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.8.1: laser off on black timing
+
+- **Laser off early by** now defaults to **0 ms** and **Laser on early by** to **450 ms**. On the TITAN the light goes off almost at once and takes about 0.45 s to come back (measured with a 240 fps camera); 1.8.0 timed both from the projector's command answers (about 0.6 s), which sent off about half a second early and could darken the end of a shot before a black. Auto is still there for "on".
 
 ## New in 1.8.0: laser off on black (XGIMI TITAN) and Ultra High Performance look-ahead
 
