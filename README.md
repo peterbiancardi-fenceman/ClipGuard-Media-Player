@@ -172,47 +172,64 @@ on an RTX 4070).
 
 ## Laser off on black (FFTB) — XGIMI TITAN
 
-Turns the projector's light off on fully black screens and back on for the first frame with picture. Media Player only (films from Plex); not for Video Processor.
+Turns the projector's light off on black screens and back on when the picture returns. Works in the Media Player (films from Plex) and the Video Processor, each with its own on/off switch.
 
-**Tested:** TITAN Noir Max on Lumen OS, judged by eye, not with a meter.
-**Stock XGIMI firmware:** uses the same screen-off call, so it should work, but it hasn't been tested yet.
+**Tested:** TITAN Noir Max on Lumen OS, judged by eye, Media Player at Ultra High Performance and Video Processor, at 24p.
+**Not tested yet:** stock XGIMI firmware (it uses the same screen-off call, so it should work) and frame rates other than 24p.
 **Valerion:** not available yet.
 
 ### 1. On the projector (once)
 1. Turn on network ADB:
-   - **Lumen OS:** For developers › System › ADB over network.
+   - **Lumen OS:** For developers › System › ADB over network. It turns itself off each time the projector restarts, so turn it back on after a restart.
    - **Stock firmware:** turn on network ADB in the projector's developer options.
 2. Make sure the projector and the PC are on the same network.
 
-### 2. In ClipGuard Media Player
+### 2. Connect (once)
 1. Go to **Picture › Display & Output**.
 2. **Titan address** shows **Auto**. Press **Enter** to find the projector; it shows the address it found and remembers it. (To fix it to one address instead, put `TitanAdbIp=<address>` in the `[MediaPlayer]` part of clipguard.ini.)
    - The first time, the player downloads Google's adb tool (a few MB) into `%LOCALAPPDATA%\ClipGuard\adb`. It is not part of the installer.
 3. Select **Titan laser off (ADB test)** and press **Enter**.
    - The first time, the projector shows an **Allow** prompt for this PC. Tick "always allow" and accept it on the projector, then press **Enter** again.
    - The light should go off for 2 seconds and come back.
-4. Set **Laser off on black** to **TITAN (ADB)**.
-5. Leave **Laser off timing** at **250 ms late** and **Laser on early by** at **450 ms** (the defaults). The TITAN's light goes off about 0.15–0.2 s before the picture changes, so off waits a little into the black; it takes about 0.45 s to come back on. **Auto** (on early by) times from the projector's command answers instead, which errs a little early.
 
-### 3. Set the look-ahead to Ultra High Performance
-1. Go to the **ClipGuard** tab.
-2. Set **Look-ahead (Media Player)** to **Ultra High Performance**.
-3. The banner should now show **Ultra High Performance**.
+### 3. Media Player settings
+1. Set **Laser off on black (Media Player)** to **On**.
+2. On the **ClipGuard** tab, set **Look-ahead (Media Player)** to **Ultra High Performance**. The banner should show **Ultra High Performance**. This holds the picture about 1 second so ClipGuard can see each black, and each return of the picture, before you do. It uses about 0.6–1.2 GB more video memory at 4K.
+3. Leave the rest at their defaults to start:
+   - **Laser on early by (Media Player): 12 frames** (about 0.5 s at 24p). How many frames before the picture returns the light is told to come back on. If the first moment of a scene after a black is dark, press **Right** to raise it. If the light comes back while the screen is still black, press **Left** to lower it.
+   - **Laser off timing (Media Player): 0 frames**, so the light goes off on the first black frame. **Right** = earlier, **Left** = later. If the end of a scene goes dark just before a black, press **Left**.
+   - **Shortest black to switch (Media Player): 0.3 s.** Blacks shorter than this keep the light on.
 
-Ultra High Performance holds the picture 24 frames (about 1 second at 24 fps), so the light can be switched exactly on time. Lower look-ahead settings still work, but the light changes later. It uses about 0.6–1.2 GB more video memory at 4K.
+### 4. Video Processor settings
+1. Set **Laser off on black (Video Processor)** to **On**. It's separate from the Media Player switch.
+2. **Laser off timing (Video Processor): 1 frame late** (default). That's the earliest it can be; **Left** makes it later.
 
-### 4. Set lip sync (once)
+The Video Processor needs an unencrypted HDMI signal.
+
+### 5. Lip sync (once)
 1. Go to **Settings › Lip sync test** and press **Enter**. A test clip with a yellow marker and a beep plays.
 2. At each beep, watch where the marker is. Press **Left/Right** to move the sound 10 ms at a time until the beep lands on the marker.
 3. Press **Enter** to save (**Esc** leaves without saving).
 
 You only do this once. The player adds the picture hold on top automatically, so lip sync stays right when you change the look-ahead or turn laser off on black on or off, at any frame rate. Redo it only if something outside the player changes, such as projector game mode or receiver settings.
 
+### How Media Player and Video Processor differ
+Both turn the light off on black. The difference is how far ahead each can see.
+
+**Media Player sees ahead.** At Ultra High Performance it holds the picture about 1 second (the sound is held to match), so ClipGuard knows a black is coming, and when the picture will return, before you see it.
+- **Off:** right on the first black frame.
+- **On:** told early, so the light is back by the time the picture returns. No dark start.
+- **Short blacks:** it knows how long each black lasts, so it can skip ones shorter than **Shortest black to switch**.
+
+**Video Processor has no look-ahead.** It shows each frame as it arrives, with no added delay, so it can't see what's coming.
+- **Off:** 1 frame after the black starts (1/24 of a second at 24p).
+- **On:** told only once the picture has returned, and the TITAN takes about half a second to come back. So each scene after a black can start dark for about half a second.
+- **Short blacks:** it can't know how long a black will last, so it switches off on every black. **Laser on early by** and **Shortest black to switch** don't apply to it.
+
+**In short:** the Media Player gives the best result because it can bring the light back in time. The Video Processor still turns the light off for blacks, but each scene after one can start a little dark.
+
 ### Good to know
 - The light always comes back on when you pause, open a menu, seek, stop or close the player.
-- Blacks shorter than about 1 second keep the light on. The projector can't switch off and back on that fast.
-- **If the end of the picture goes dark just before a black,** make **Laser off timing** later.
-- **If the start of the picture after a black is dark,** raise **Laser on early by**.
 - Every switch is written to `laser.log` (in `%LOCALAPPDATA%\ClipGuard\MediaPlayer`); its last 300 lines are saved next to each log you save.
 
 ## Mouse

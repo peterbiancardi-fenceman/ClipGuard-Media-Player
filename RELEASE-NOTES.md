@@ -1,4 +1,14 @@
-**ClipGuard Media Player 1.8.2.** Download **ClipGuard Media Player Setup 1.8.2.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.9.0.** Download **ClipGuard Media Player Setup 1.9.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.9.0: laser off on black for the Video Processor, and settings in frames
+
+- **Video Processor:** laser off on black now works in the Video Processor too, with its own switch, **Laser off on black (Video Processor)**, separate from the Media Player's. Its **Laser off timing (Video Processor)** defaults to **1 frame late**, the earliest it can do. With no look-ahead it can't bring the light back early, so each scene after a black can start dark for about half a second. The Video Processor needs an unencrypted HDMI signal.
+- **Media Player:** **Laser on early by** is now set in frames: default **12 frames** (about 0.5 s at 24p). **Laser off timing** is in frames too: default **0**, on the first black frame. These are what the renderer works in, so there's no rounding.
+- **Shortest black to switch (Media Player):** new. Blacks shorter than this keep the light on. Default **0.3 s** (1.8.x used about 1 second).
+- A black that was relit for its picture isn't switched off again.
+- The settings are new, so the defaults above apply even if you changed the old ones.
+- How the Media Player and Video Processor differ, and how to set each: README, "Laser off on black (FFTB)".
+- Tested on a TITAN Noir Max running Lumen OS, by eye, at 24p. Stock firmware and other frame rates: not yet tested.
 
 ## New in 1.8.2: laser off lands on black
 
