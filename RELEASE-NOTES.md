@@ -1,4 +1,8 @@
-**ClipGuard Media Player 1.8.1.** Download **ClipGuard Media Player Setup 1.8.1.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.8.2.** Download **ClipGuard Media Player Setup 1.8.2.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.8.2: laser off lands on black
+
+- **Laser off timing** (was "Laser off early by") now defaults to **250 ms late**. Measured with an i1Display: the TITAN's light goes off about 0.15–0.2 s *before* a picture sent at the same moment reaches the screen, so 1.8.1's 0 ms could darken the last few frames of a shot. It can be set from 500 ms late to 1000 ms early.
 
 ## New in 1.8.1: laser off on black timing
 

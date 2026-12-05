@@ -192,7 +192,7 @@ Turns the projector's light off on fully black screens and back on for the first
    - The first time, the projector shows an **Allow** prompt for this PC. Tick "always allow" and accept it on the projector, then press **Enter** again.
    - The light should go off for 2 seconds and come back.
 4. Set **Laser off on black** to **TITAN (ADB)**.
-5. Leave **Laser off early by** at **0 ms** and **Laser on early by** at **450 ms** (the defaults). On the TITAN the light goes off almost at once and takes about 0.45 s to come back, measured with a 240 fps camera. **Auto** (on early by) times from the projector's command answers instead, which errs a little early.
+5. Leave **Laser off timing** at **250 ms late** and **Laser on early by** at **450 ms** (the defaults). The TITAN's light goes off about 0.15–0.2 s before the picture changes, so off waits a little into the black; it takes about 0.45 s to come back on. **Auto** (on early by) times from the projector's command answers instead, which errs a little early.
 
 ### 3. Set the look-ahead to Ultra High Performance
 1. Go to the **ClipGuard** tab.
@@ -211,7 +211,7 @@ You only do this once. The player adds the picture hold on top automatically, so
 ### Good to know
 - The light always comes back on when you pause, open a menu, seek, stop or close the player.
 - Blacks shorter than about 1 second keep the light on. The projector can't switch off and back on that fast.
-- **If the end of the picture goes dark just before a black,** lower **Laser off early by**.
+- **If the end of the picture goes dark just before a black,** make **Laser off timing** later.
 - **If the start of the picture after a black is dark,** raise **Laser on early by**.
 - Every switch is written to `laser.log` (in `%LOCALAPPDATA%\ClipGuard\MediaPlayer`); its last 300 lines are saved next to each log you save.
 
