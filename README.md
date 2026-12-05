@@ -176,7 +176,7 @@ Turns the projector's light off on black screens and back on when the picture re
 
 **Tested:** TITAN Noir Max on Lumen OS, judged by eye, Media Player at Ultra High Performance and Video Processor, at 24p.
 **Not tested yet:** stock XGIMI firmware (it uses the same screen-off call, so it should work) and frame rates other than 24p.
-**Valerion (VisionMaster Max):** new in 1.10.0. Tested by eye on Android 12 build 00.00.00.166: the light goes off and comes back every time. Its timing starts at the TITAN's defaults and is **not tuned yet**; please report what you see.
+**Valerion (VisionMaster Max):** new in 1.10.0. Tested by eye on Android 12 build 00.00.00.166: the light goes off and comes back every time. Since 1.10.1 it uses the Valerion's direct laser switch, which is about as fast as the TITAN's, so the same default timing works; please report what you see.
 
 ### 1. On the projector (once)
 **Valerion:** Settings › Device Preferences › About, press OK on **Build** 7 times to unlock Developer options, then Developer options › **USB debugging** on. That also opens network ADB.

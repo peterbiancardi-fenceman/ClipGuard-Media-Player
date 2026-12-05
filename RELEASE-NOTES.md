@@ -1,4 +1,15 @@
-**ClipGuard Media Player 1.10.0.** Download **ClipGuard Media Player Setup 1.10.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.10.1.** Download **ClipGuard Media Player Setup 1.10.1.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.10.1: a much better laser switch for the Valerion
+
+1.10.0 switched the Valerion's light with its Audio Only function. We have since found the Valerion's direct laser switch (the projector's own laser screen on/off, reached through its video service), and 1.10.1 uses it instead:
+
+- **5 to 15 times faster.** The projector answers in about 35-155 ms, against 270-360 ms (off) and 580-710 ms (on) with Audio Only. Audio Only also waited about 0.2 s on purpose before turning the light off.
+- **No side effects.** Audio Only turned VRR, motion clearness and game mode off and back on with every switch; the direct switch doesn't touch them.
+- **Short blacks look clean.** With Audio Only, short blacks between shots (under about 1 s) could blink; with the direct switch they switch like on the TITAN.
+- **The TITAN's defaults now work on the Valerion too:** Laser on early by 12 frames, Laser off timing 0, Shortest black 0.3 s. If you changed the Valerion's values for 1.10.0, set them back to these to start.
+- Each switch is sent a second time 0.3 s later, because the projector ignores a command while the laser is still switching. A repeat in the same state does nothing.
+- Tested on a VisionMaster Max (Android 12, build 00.00.00.166), by eye: off and on every time, fully dark, and short blacks clean. Other Valerion models and firmware: not yet tested.
 
 ## New in 1.10.0: laser off on black for the Valerion (test)
 

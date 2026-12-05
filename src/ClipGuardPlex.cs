@@ -9451,12 +9451,16 @@ namespace ClipGuard
         static Process sh;
         static readonly System.Collections.Concurrent.BlockingCollection<string> lines = new System.Collections.Concurrent.BlockingCollection<string>();
         static string dev = "";
-        // 1.10.0: the Valerion (VisionMaster Max): Audio Only through its video service, setItem {"audio_only":0/1}
-        // (0 = screen off, 1 = on), the same function as its menu; adb may call it
+        // 1.10.1: the Valerion (VisionMaster Max): its direct laser switch through its video service, setItem
+        // {"video_item_value":{"id":86,"value":0/1}} = HisLaserCtrl::SetLaserScreenEnabler (5-8 ms in the projector;
+        // 1.10.0's Audio Only took ~220 ms off with its own 200 ms wait and ~550 ms on, and switched VRR, motion
+        // clearness and game mode). It skips a command while the laser is still switching, so Set() sends it once
+        // more 300 ms later (a repeat in the same state is skipped harmlessly).
         public static bool Valerion;
         const string Vs = "vendor.vt.hs_av_service.IHisSystemApiAidl/default";
-        public static string OffCmd { get { return Valerion ? "service call " + Vs + " 2 s16 '{\"audio_only\":0}'" : "service call " + Dm + " 168 i32 0 i32 1"; } }
-        public static string OnCmd { get { return Valerion ? "service call " + Vs + " 2 s16 '{\"audio_only\":1}'" : "service call " + Dm + " 168 i32 1 i32 1"; } }
+        public static string OffCmd { get { return Valerion ? "service call " + Vs + " 2 s16 '{\"video_item_value\":{\"id\":86,\"value\":0}}'" : "service call " + Dm + " 168 i32 0 i32 1"; } }
+        public static string OnCmd { get { return Valerion ? "service call " + Vs + " 2 s16 '{\"video_item_value\":{\"id\":86,\"value\":1}}'" : "service call " + Dm + " 168 i32 1 i32 1"; } }
+        static int setSeq;
         public static string Name { get { return Valerion ? "Valerion" : "TITAN"; } }
 
         public static readonly string LogPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "MediaPlayer", "laser.log");
@@ -9570,6 +9574,20 @@ namespace ClipGuard
             string r = Exec(off ? OffCmd : OnCmd, 3000, out ms);   // 1.10.0: TITAN or Valerion
             if (r != null && ms > 50 && ms < 2000) { if (off) AvgOffMs = AvgOffMs * 0.7 + ms * 0.3; else AvgOnMs = AvgOnMs * 0.7 + ms * 0.3; }
             Log(string.Format(CultureInfo.InvariantCulture, "{0} for frame {1} (peak {2})  -> {3}  {4:0} ms", off ? "OFF" : "ON ", frame, peak, r ?? "(no answer)", ms));
+            if (Valerion && r != null)
+            {
+                // 1.10.1: once more 300 ms later, unless another switch came first
+                int seq = Interlocked.Increment(ref setSeq);
+                string cmd = off ? OffCmd : OnCmd;
+                Thread t = new Thread(() =>
+                {
+                    Thread.Sleep(300);
+                    if (seq != Volatile.Read(ref setSeq) || !Alive()) return;
+                    double ms2; string r2 = Exec(cmd, 3000, out ms2);
+                    Log(string.Format(CultureInfo.InvariantCulture, "{0} again (in case it was skipped while switching)  -> {1}  {2:0} ms", off ? "OFF" : "ON ", r2 ?? "(no answer)", ms2));
+                });
+                t.IsBackground = true; t.Start();
+            }
             return r != null;
         }
 
