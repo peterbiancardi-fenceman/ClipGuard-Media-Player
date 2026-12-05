@@ -878,17 +878,23 @@ namespace ClipGuard
         // 1.9.0: set in whole frames, what the renderer works in (no rounding). Media Player: on 12 frames early
         // (about 0.5 s at 24p), off on the first black frame (0). Video Processor: its own off timing, 1 frame
         // late at the earliest (with no look-ahead each frame's measure comes back a frame after it is shown).
-        int LaserOnFrames() { int v; return int.TryParse(Ini("LaserOnFrames", "12"), out v) && v >= 0 && v <= 23 ? v : 12; }
-        int LaserOffFramesMp() { int v; return int.TryParse(Ini("LaserOffFramesMp", "0"), out v) && v >= -12 && v <= 24 ? v : 0; }
-        int LaserOffVp() { int v; return int.TryParse(Ini("LaserOffFramesVp", "-1"), out v) && v >= -12 && v <= -1 ? v : -1; }
+        int LaserOnFrames() { int v; return int.TryParse(Ini(LK("LaserOnFrames"), "12"), out v) && v >= 0 && v <= 23 ? v : 12; }
+        int LaserOffFramesMp() { int v; return int.TryParse(Ini(LK("LaserOffFramesMp"), "0"), out v) && v >= -12 && v <= 24 ? v : 0; }
+        int LaserOffVp() { int v; return int.TryParse(Ini(LK("LaserOffFramesVp"), "-1"), out v) && v >= -12 && v <= -1 ? v : -1; }
         bool LaserVp() { return Ini("LaserVp", "0") == "1"; }
         int LaserShort() { int v; return int.TryParse(Ini("LaserShort", "300"), out v) && (v == 0 || (v >= 200 && v <= 600)) ? v : 300; }
         static string LaserFramesText(int fo) { string ms = Math.Round(Math.Abs(fo) * 1000 / 23.976).ToString(CultureInfo.InvariantCulture); return fo == 0 ? "0 frames (on the first black frame)" : Math.Abs(fo) + (Math.Abs(fo) == 1 ? " frame " : " frames ") + (fo < 0 ? "late" : "early") + "  (" + ms + " ms at 24p)"; }
         int LaserOffMs() { return LaserOffSet(); }
         static int StepMs(int v, int dir, bool auto) { int lo = auto ? -50 : -500; int n = (1000 - lo) / 50 + 1; int i = (v - lo) / 50; i = ((i + (dir < 0 ? -1 : 1)) % n + n) % n; int r = lo + i * 50; return auto && r < 0 ? -1 : r; }   // on: Auto, 0 ... 1000; off: -500 (late) ... 1000
         // The TITAN's address: TitanAdbIp in clipguard.ini when set, else the one found on the network
-        string TitanManualIp() { return Ini("TitanAdbIp", ""); }
-        string TitanIp() { string m = TitanManualIp(); return m.Length > 0 ? m : Ini("TitanFoundIp", ""); }
+        // 1.10.0: which projector (0 TITAN, 1 Valerion), each with its own address (fixed in clipguard.ini, or found)
+        int LaserDevice() { return Ini("LaserDevice", "0") == "1" ? 1 : 0; }
+        string PjName { get { return LaserDevice() == 1 ? "Valerion" : "TITAN"; } }
+        string FoundKey { get { return LaserDevice() == 1 ? "ValerionFoundIp" : "TitanFoundIp"; } }
+        string TitanManualIp() { return Ini(LaserDevice() == 1 ? "ValerionAdbIp" : "TitanAdbIp", ""); }
+        string TitanIp() { string m = TitanManualIp(); return m.Length > 0 ? m : Ini(FoundKey, ""); }
+        // 1.10.0: the timing rows are kept per projector (the Valerion's keys end in V)
+        string LK(string key) { return LaserDevice() == 1 ? key + "V" : key; }
         // adb.exe: next to the player if there, else Google's platform tools, downloaded once into
         // %LOCALAPPDATA%\ClipGuard\adb the first time the TITAN is used (not shipped with the player)
         static string AdbDir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "adb"); } }
@@ -934,17 +940,17 @@ namespace ClipGuard
             if (ip.Length > 0)
             {
                 state("Connecting to " + ip + "...");
-                string why = TitanLaser.Open(adb, ip);
+                string why = TitanLaser.Open(adb, ip, LaserDevice() == 1);
                 if (why == null) return null;
                 if (TitanManualIp().Length > 0) return why;
-                SetIni("TitanFoundIp", "");
+                SetIni(FoundKey, "");
             }
-            state("Looking for the TITAN on the network...");
+            state("Looking for the " + PjName + " on the network...");
             titanSearch = "searching";
-            string found = TitanLaser.Find(adb);
+            string found = TitanLaser.Find(adb, LaserDevice() == 1);
             titanSearch = "";
-            if (found == null) return TitanLaser.LastFindWhy.Length > 0 ? TitanLaser.LastFindWhy : "no TITAN found on the network (ADB over network on, same network as this PC?)";
-            SetIni("TitanFoundIp", found);
+            if (found == null) return TitanLaser.LastFindWhy.Length > 0 ? TitanLaser.LastFindWhy : "no " + PjName + " found on the network (" + (LaserDevice() == 1 ? "USB debugging" : "ADB over network") + " on, same network as this PC?)";
+            SetIni(FoundKey, found);
             return null;
         }
         void LaserAdbKey()
@@ -969,7 +975,7 @@ namespace ClipGuard
         {
             if (laserBusy) return;
             laserBusy = true;
-            SetIni("TitanFoundIp", "");
+            SetIni(FoundKey, "");
             Thread t = new Thread(() =>
             {
                 try { string why = TitanEnsure(s2 => { titanSearch = "searching"; PjRepaint(); }); if (why != null) TitanLaser.Log(why); }
@@ -4581,13 +4587,14 @@ namespace ClipGuard
                 else if (key == "!rife") { SetRifePct((RifePct() + (dir < 0 ? 100 : 5)) % 105); }   // 1.3.0: 5% steps
                 else if (key == "!chroma") { if (k == Keys.Enter) ChromaTest.Open(this); }   // 1.3.0
                 else if (key == "!laser") { SetIni("LaserOff", LaserMode() == 1 ? "0" : "1"); PublishView(); }   // 1.8.0 (1.9.0: Media Player on / off)
-                else if (key == "!laserlead") { SetIni("LaserOnFrames", Math.Max(0, Math.Min(23, LaserOnFrames() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0: frames
-                else if (key == "!lasermin") { SetIni("LaserOffFramesMp", Math.Max(-12, Math.Min(24, LaserOffFramesMp() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0: frames
+                else if (key == "!laserlead") { SetIni(LK("LaserOnFrames"), Math.Max(0, Math.Min(23, LaserOnFrames() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0: frames
+                else if (key == "!lasermin") { SetIni(LK("LaserOffFramesMp"), Math.Max(-12, Math.Min(24, LaserOffFramesMp() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0: frames
                 else if (key == "!lasershort") { int[] st = { 0, 200, 300, 400, 500, 600 }; int i = Array.IndexOf(st, LaserShort()); if (i < 0) i = 2; i = (i + (dir < 0 ? st.Length - 1 : 1)) % st.Length; SetIni("LaserShort", st[i].ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0
                 else if (key == "!laservp") { SetIni("LaserVp", LaserVp() ? "0" : "1"); PublishView(); }   // 1.9.0
-                else if (key == "!laseroffvp") { SetIni("LaserOffFramesVp", Math.Max(-12, Math.Min(-1, LaserOffVp() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0
+                else if (key == "!laseroffvp") { SetIni(LK("LaserOffFramesVp"), Math.Max(-12, Math.Min(-1, LaserOffVp() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0
                 else if (key == "!laseradb") { if (k == Keys.Enter) LaserAdbKey(); }   // 1.8.0
                 else if (key == "!titanip") { if (k == Keys.Enter) TitanSearchKey(); }   // 1.8.0
+                else if (key == "!laserdev") { SetIni("LaserDevice", LaserDevice() == 1 ? "0" : "1"); laserState = ""; PublishView(); TitanSearchKey(); }   // 1.10.0: and find it
                 else if (key == "!rifemove") { SetIni("RifeWhenMoving", ((RifeMoveSetting() + (dir < 0 ? 3 : 1)) % 4).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.7.0
                 else if (key == "!rifeup") { SetIni("RifeUp", RifeUp() == 1 ? "0" : "1"); PublishView(); }   // 1.3.0
                 else if (key == "!cbdetail") { SetIni("BitrateDetail", Math.Max(0, Math.Min(100, DetDetail() + dir * 5)).ToString(CultureInfo.InvariantCulture)); PublishView(); }
@@ -4656,16 +4663,17 @@ namespace ClipGuard
 #if PLAYER
             if (key == "!clipbit") return ClipBitNames[ClipBitMode()];   // 0.9.6
             if (key == "!chroma") return "Press Enter";   // 1.3.0
-            if (key == "!laser") return LaserMode() == 1 ? "On (TITAN)" : "Off";   // 1.9.0
+            if (key == "!laser") return LaserMode() == 1 ? "On (" + PjName + ")" : "Off";   // 1.9.0
             if (key == "!laserlead") return LaserOnFrames() + (LaserOnFrames() == 1 ? " frame" : " frames") + "  (" + Math.Round(LaserOnFrames() * 1000 / 23.976).ToString(CultureInfo.InvariantCulture) + " ms at 24p)";   // 1.9.0
             if (key == "!lasermin") return LaserFramesText(LaserOffFramesMp());   // 1.9.0
             if (key == "!lasershort") return LaserShort() == 0 ? "Auto (long enough for the light to be back)" : (LaserShort() / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + " s";   // 1.9.0
-            if (key == "!laservp") return LaserVp() ? "On (TITAN)" : "Off";   // 1.9.0
+            if (key == "!laservp") return LaserVp() ? "On (" + PjName + ")" : "Off";   // 1.9.0
             if (key == "!laseroffvp") return LaserFramesText(LaserOffVp());   // 1.9.0
             if (key == "!laseradb") return laserState.Length > 0 ? laserState : "Press Enter: light off for 2 s, then on";
+            if (key == "!laserdev") return PjName;   // 1.10.0
             if (key == "!titanip")
             {
-                if (titanSearch.Length > 0) return "Looking for the TITAN...";
+                if (titanSearch.Length > 0) return "Looking for the " + PjName + "...";
                 if (TitanManualIp().Length > 0) return TitanManualIp() + " (clipguard.ini)";
                 string f2 = Ini("TitanFoundIp", "");
                 return f2.Length > 0 ? "Auto: " + f2 + "   (Enter: search again)" : "Auto   (Enter: search now)";
@@ -7261,8 +7269,9 @@ namespace ClipGuard
                 new PRow(S_OUT, "!gamma", "Output gamma", null, 0, "", "Set it to your projector's gamma. 2.2 is Unplugged's own; 2.4 and BT.1886 re-encode the picture at the very end. With a calibration LUT on, the LUT sets the gamma and this is not used."),
                 new PRow(S_OUT, "!rife", "RIFE 48p (test)", null, 0, "", "23.976 films at 47.952 Hz get a new picture in between each pair of frames (RIFE v4.6 on the NVIDIA GPU with TensorRT), so 48 different pictures a second instead of each frame shown twice. Needs \"Set up RIFE.bat\" run once on this PC, Windows at a custom 3840 x 2160 47.952 Hz mode with Match frame rate off, Frame lock on and 10-bit output. 20-30% helps motion without the soap opera look; 100% is the smoothest. Also on the Up bar while a film plays. The sound is held back 63 ms to match (files); at a scene cut the earlier frame is shown again."),
                 new PRow(S_OUT, "!rifemove", "RIFE when moving", null, 0, "", "Media Player: RIFE only where the picture moves; still and slow shots show each real frame twice (no made pictures, so nothing warps). The look-ahead's frames are measured as they come in, so it switches on a few frames before a pan and off a few after. Off: every frame. Low (the fewest made frames): at least 20% of the picture moving about 20 pixels a frame (at 3840 wide; a pan taking about 8 seconds across the screen), Medium about 10 (16 seconds), High (the most made frames) about 4 (40 seconds). Your RIFE strength is used as it is. Needs the Media Player look-ahead on (4 or 6 frames). Not used for Video Processor."),   // 1.7.0
-                new PRow(S_OUT, "!titanip", "Titan address", null, 0, "", "Laser off on black: the XGIMI TITAN's network address. Auto finds it on this PC's network (port 5555, network ADB on) and remembers it; Enter searches again. To fix it to one address, put TitanAdbIp=<address> in the [MediaPlayer] part of clipguard.ini."),   // 1.8.0
-                new PRow(S_OUT, "!laseradb", "Titan laser off (ADB test)", null, 0, "", "Enter: turns the TITAN's light off for 2 seconds and back on, over the network (adb). The first time, the projector asks to allow this PC: tick always allow and accept it on the projector, then press Enter again."),   // 1.8.0
+                new PRow(S_OUT, "!laserdev", "Laser projector", null, 0, "", "Which projector laser off on black switches: TITAN (XGIMI; network ADB on) or Valerion (VisionMaster Max; on the projector: Settings > Device Preferences > About, press OK on Build 7 times, then Developer options > USB debugging on). Changing it searches the network for that projector. Laser on early by and both Laser off timing rows are kept for each projector; the on/off switches and Shortest black are shared."),   // 1.10.0
+                new PRow(S_OUT, "!titanip", "Projector address", null, 0, "", "Laser off on black: the chosen projector's network address. Auto finds it on this PC's network (port 5555, network ADB on) and remembers it; Enter searches again. To fix it to one address, put TitanAdbIp=<address> in the [MediaPlayer] part of clipguard.ini."),   // 1.8.0
+                new PRow(S_OUT, "!laseradb", "Laser off (ADB test)", null, 0, "", "Enter: turns the TITAN's light off for 2 seconds and back on, over the network (adb). The first time, the projector asks to allow this PC: tick always allow and accept it on the projector, then press Enter again."),   // 1.8.0
                 new PRow(S_OUT, "!laser", "Laser off on black (Media Player)", null, 0, "", "Media Player: the TITAN's light goes off on black and comes back on just before the picture returns. Set Look-ahead (Media Player) to Ultra High Performance: the picture is held about 1 second (the sound follows automatically) so ClipGuard sees each black and each return of the picture coming and can tell the light early. The light always comes back on for pause, menus, seeking, stop and when the player closes. Needs network ADB on the projector. Every switch goes to laser.log."),   // 1.8.0 (1.9.0)
                 new PRow(S_OUT, "!laserlead", "Laser on early by (Media Player)", null, 0, "", "How many frames before the picture returns the light is told to come back on. Default 12 frames (about 0.5 s at 24p): the TITAN's light takes about half a second to come back. Raise it (Right) if the first moment of picture after a black is dark; lower it (Left) if the light comes back while the screen is still black."),   // 1.9.0
                 new PRow(S_OUT, "!lasermin", "Laser off timing (Media Player)", null, 0, "", "When the light is told to go off, in frames against the first black frame. Default 0: on the first black frame. Right = earlier, Left = later. Make it later if the end of a scene goes dark just before a black."),   // 1.9.0
@@ -9442,6 +9451,13 @@ namespace ClipGuard
         static Process sh;
         static readonly System.Collections.Concurrent.BlockingCollection<string> lines = new System.Collections.Concurrent.BlockingCollection<string>();
         static string dev = "";
+        // 1.10.0: the Valerion (VisionMaster Max): Audio Only through its video service, setItem {"audio_only":0/1}
+        // (0 = screen off, 1 = on), the same function as its menu; adb may call it
+        public static bool Valerion;
+        const string Vs = "vendor.vt.hs_av_service.IHisSystemApiAidl/default";
+        public static string OffCmd { get { return Valerion ? "service call " + Vs + " 2 s16 '{\"audio_only\":0}'" : "service call " + Dm + " 168 i32 0 i32 1"; } }
+        public static string OnCmd { get { return Valerion ? "service call " + Vs + " 2 s16 '{\"audio_only\":1}'" : "service call " + Dm + " 168 i32 1 i32 1"; } }
+        public static string Name { get { return Valerion ? "Valerion" : "TITAN"; } }
 
         public static readonly string LogPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "MediaPlayer", "laser.log");
         static readonly object logGate = new object(), execGate = new object();
@@ -9483,15 +9499,16 @@ namespace ClipGuard
         static bool Alive() { try { return sh != null && !sh.HasExited; } catch (Exception) { return false; } }
 
         // Connects (once) and opens the shell. Null when ready, else why not.
-        public static string Open(string adb, string ip)
+        public static string Open(string adb, string ip, bool valerion)
         {
             if (!File.Exists(adb)) return "adb.exe is missing";
             string d = ip + ":5555";
-            if (Alive() && dev == d) return null;
+            if (Alive() && dev == d && Valerion == valerion) return null;
+            Valerion = valerion;
             try { if (sh != null) { sh.Kill(); sh.Dispose(); } } catch (Exception) { }
             sh = null;
             string c = Run(adb, "connect " + d, 6000);
-            if (c.IndexOf("connected", StringComparison.OrdinalIgnoreCase) < 0) return "no adb at " + d + " (ADB over network on?)";
+            if (c.IndexOf("connected", StringComparison.OrdinalIgnoreCase) < 0) return "no adb at " + d + (valerion ? " (USB debugging on?)" : " (ADB over network on?)");
             string st = Run(adb, "-s " + d + " get-state", 4000);
             if (st.IndexOf("unauthorized", StringComparison.OrdinalIgnoreCase) >= 0) return "allow this PC on the projector (Allow debugging), then Enter again";
             ProcessStartInfo psi = new ProcessStartInfo(adb, "-s " + d + " shell");
@@ -9506,13 +9523,15 @@ namespace ClipGuard
             string ok = Exec("echo ready", 5000, out ms);
             if (ok == null || !ok.Contains("ready")) return "the adb shell did not answer";
             // only an XGIMI projector: anything else is closed again
-            string model = Exec("getprop ro.product.model", 3000, out ms) ?? "";
+            string model = Exec("getprop ro.product.model; getprop ro.product.brand", 3000, out ms) ?? "";
             Log("model: " + model);
-            if (model.IndexOf("XGIMI", StringComparison.OrdinalIgnoreCase) < 0)
+            bool okDev = valerion ? (model.IndexOf("VALERION", StringComparison.OrdinalIgnoreCase) >= 0 || model.IndexOf("VisionMaster", StringComparison.OrdinalIgnoreCase) >= 0)
+                                  : model.IndexOf("XGIMI", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (!okDev)
             {
                 try { sh.Kill(); } catch (Exception) { }
                 sh = null; dev = "";
-                return "the device at " + d + " is not an XGIMI projector (" + model + ")";
+                return "the device at " + d + " is not " + (valerion ? "a Valerion" : "an XGIMI projector") + " (" + model + ")";
             }
             return null;
         }
@@ -9548,7 +9567,7 @@ namespace ClipGuard
         public static bool Set(bool off, int frame, int peak)
         {
             double ms;
-            string r = Exec("service call " + Dm + (off ? " 168 i32 0 i32 1" : " 168 i32 1 i32 1"), 3000, out ms);
+            string r = Exec(off ? OffCmd : OnCmd, 3000, out ms);   // 1.10.0: TITAN or Valerion
             if (r != null && ms > 50 && ms < 2000) { if (off) AvgOffMs = AvgOffMs * 0.7 + ms * 0.3; else AvgOnMs = AvgOnMs * 0.7 + ms * 0.3; }
             Log(string.Format(CultureInfo.InvariantCulture, "{0} for frame {1} (peak {2})  -> {3}  {4:0} ms", off ? "OFF" : "ON ", frame, peak, r ?? "(no answer)", ms));
             return r != null;
@@ -9560,11 +9579,11 @@ namespace ClipGuard
             Log("test on " + dev);
             double m1, m2;
             state("Light off...");
-            string a = Exec("service call " + Dm + " 168 i32 0 i32 1", 4000, out m1);
+            string a = Exec(OffCmd, 4000, out m1);
             Log(string.Format(CultureInfo.InvariantCulture, "test off  -> {0}  {1:0} ms", a ?? "(none)", m1));
             state("Light off (" + m1.ToString("0", CultureInfo.InvariantCulture) + " ms). Back on in 2 s...");
             Thread.Sleep(2000);
-            string b = Exec("service call " + Dm + " 168 i32 1 i32 1", 4000, out m2);
+            string b = Exec(OnCmd, 4000, out m2);
             Log(string.Format(CultureInfo.InvariantCulture, "test on  -> {0}  {1:0} ms", b ?? "(none)", m2));
             if (a == null || b == null) return "A step got no answer (see laser.log)";
             return string.Format(CultureInfo.InvariantCulture, "Done: off {0:0} ms, on {1:0} ms   (Enter: again)", m1, m2);
@@ -9573,7 +9592,7 @@ namespace ClipGuard
         // Finds the projector: every /24 network of this PC is tried on port 5555 (300 ms each, all at
         // once), and each answer is opened and checked for an XGIMI model. The address, or null.
         public static string LastFindWhy = "";
-        public static string Find(string adb)
+        public static string Find(string adb, bool valerion)
         {
             LastFindWhy = "";
             List<string> open = new List<string>();
@@ -9613,8 +9632,8 @@ namespace ClipGuard
             Log("search: port 5555 open at " + (open.Count == 0 ? "none" : string.Join(", ", open.ToArray())));
             foreach (string ip in open)
             {
-                string why = Open(adb, ip);
-                if (why == null) { Log("search: found at " + ip); return ip; }
+                string why = Open(adb, ip, valerion);
+                if (why == null) { Log("search: found " + Name + " at " + ip); return ip; }
                 Log("search: " + ip + ": " + why);
                 if (why.IndexOf("allow", StringComparison.OrdinalIgnoreCase) >= 0) LastFindWhy = why;
             }

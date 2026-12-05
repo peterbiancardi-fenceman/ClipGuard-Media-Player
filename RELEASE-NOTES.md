@@ -1,4 +1,13 @@
-**ClipGuard Media Player 1.9.0.** Download **ClipGuard Media Player Setup 1.9.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.10.0.** Download **ClipGuard Media Player Setup 1.10.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.10.0: laser off on black for the Valerion (test)
+
+- **Valerion VisionMaster Max** support. New row **Laser projector: TITAN / Valerion** in Picture › Display & Output. The Valerion's light is switched through its own Audio Only function over the network (ADB).
+- **Finds the projector by itself.** Choosing the projector searches the network for that model; at each start the remembered address is checked and searched again if it changed. A fixed address can still be set in clipguard.ini (`TitanAdbIp` / `ValerionAdbIp`).
+- **Timing kept per projector:** Laser on early by and both Laser off timing rows. The on/off switches and Shortest black are shared.
+- **Valerion setup:** Settings › Device Preferences › About, press OK on Build 7 times, then Developer options › USB debugging on.
+- **Tested** on a VisionMaster Max (Android 12, build 00.00.00.166), by eye: the light goes off and back on every time. **Not tuned yet:** the Valerion starts at the TITAN's defaults (on 12 frames early, off 0, Video Processor off 1 frame late). Please report how it looks.
+- Good to know: the Valerion's Audio Only waits about 0.2 s on its own before the light goes off, and turns VRR and motion clearness off while the light is off (back on with the light).
 
 ## New in 1.9.0: laser off on black for the Video Processor, and settings in frames
 

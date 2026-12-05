@@ -170,15 +170,18 @@ on an RTX 4070).
   can't delay that sound.
 - The log's `# frame lock:` line shows what RIFE made.
 
-## Laser off on black (FFTB) — XGIMI TITAN
+## Laser off on black (FFTB) — XGIMI TITAN and Valerion
 
 Turns the projector's light off on black screens and back on when the picture returns. Works in the Media Player (films from Plex) and the Video Processor, each with its own on/off switch.
 
 **Tested:** TITAN Noir Max on Lumen OS, judged by eye, Media Player at Ultra High Performance and Video Processor, at 24p.
 **Not tested yet:** stock XGIMI firmware (it uses the same screen-off call, so it should work) and frame rates other than 24p.
-**Valerion:** not available yet.
+**Valerion (VisionMaster Max):** new in 1.10.0. Tested by eye on Android 12 build 00.00.00.166: the light goes off and comes back every time. Its timing starts at the TITAN's defaults and is **not tuned yet**; please report what you see.
 
 ### 1. On the projector (once)
+**Valerion:** Settings › Device Preferences › About, press OK on **Build** 7 times to unlock Developer options, then Developer options › **USB debugging** on. That also opens network ADB.
+
+**TITAN:**
 1. Turn on network ADB:
    - **Lumen OS:** For developers › System › ADB over network. It turns itself off each time the projector restarts, so turn it back on after a restart.
    - **Stock firmware:** turn on network ADB in the projector's developer options.
@@ -186,9 +189,10 @@ Turns the projector's light off on black screens and back on when the picture re
 
 ### 2. Connect (once)
 1. Go to **Picture › Display & Output**.
-2. **Titan address** shows **Auto**. Press **Enter** to find the projector; it shows the address it found and remembers it. (To fix it to one address instead, put `TitanAdbIp=<address>` in the `[MediaPlayer]` part of clipguard.ini.)
+2. Set **Laser projector** to **TITAN** or **Valerion**. Changing it searches the network for that projector.
+3. **Projector address** shows **Auto**. Press **Enter** to find the projector; it shows the address it found and remembers it. (To fix it to one address instead, put `TitanAdbIp=<address>` in the `[MediaPlayer]` part of clipguard.ini.)
    - The first time, the player downloads Google's adb tool (a few MB) into `%LOCALAPPDATA%\ClipGuard\adb`. It is not part of the installer.
-3. Select **Titan laser off (ADB test)** and press **Enter**.
+4. Select **Laser off (ADB test)** and press **Enter**.
    - The first time, the projector shows an **Allow** prompt for this PC. Tick "always allow" and accept it on the projector, then press **Enter** again.
    - The light should go off for 2 seconds and come back.
 
