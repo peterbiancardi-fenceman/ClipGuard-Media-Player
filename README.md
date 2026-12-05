@@ -155,7 +155,7 @@ on an RTX 4070).
   frame twice, so nothing warps there. Low needs about 20 pixels of motion a frame (a
   pan crossing the screen in about 8 seconds), Medium 10, High 4.
 - It uses the Media Player look-ahead to switch on just before a pan and off just after,
-  so keep the look-ahead on (4 or 6 frames).
+  so keep the look-ahead on (4 frames or more).
 
 **Good to know**
 - RIFE adds GPU load on top of the upscaler. If playback stutters with RIFE on, choose
@@ -169,6 +169,51 @@ on an RTX 4070).
 - Video Processor: with RIFE on, set lip sync on your processor or receiver; the PC
   can't delay that sound.
 - The log's `# frame lock:` line shows what RIFE made.
+
+## Laser off on black (FFTB) — XGIMI TITAN
+
+Turns the projector's light off on fully black screens and back on for the first frame with picture. Media Player only (films from Plex); not for Video Processor.
+
+**Tested:** TITAN Noir Max on Lumen OS, judged by eye, not with a meter.
+**Stock XGIMI firmware:** uses the same screen-off call, so it should work, but it hasn't been tested yet.
+**Valerion:** not available yet.
+
+### 1. On the projector (once)
+1. Turn on network ADB:
+   - **Lumen OS:** For developers › System › ADB over network.
+   - **Stock firmware:** turn on network ADB in the projector's developer options.
+2. Make sure the projector and the PC are on the same network.
+
+### 2. In ClipGuard Media Player
+1. Go to **Picture › Display & Output**.
+2. **Titan address** shows **Auto**. Press **Enter** to find the projector; it shows the address it found and remembers it. (To fix it to one address instead, put `TitanAdbIp=<address>` in the `[MediaPlayer]` part of clipguard.ini.)
+   - The first time, the player downloads Google's adb tool (a few MB) into `%LOCALAPPDATA%\ClipGuard\adb`. It is not part of the installer.
+3. Select **Titan laser off (ADB test)** and press **Enter**.
+   - The first time, the projector shows an **Allow** prompt for this PC. Tick "always allow" and accept it on the projector, then press **Enter** again.
+   - The light should go off for 2 seconds and come back.
+4. Set **Laser off on black** to **TITAN (ADB)**.
+5. Leave **Laser on early by** and **Laser off early by** on **Auto**. Auto learns your projector's timing as you watch and remembers it.
+
+### 3. Set the look-ahead to Ultra High Performance
+1. Go to the **ClipGuard** tab.
+2. Set **Look-ahead (Media Player)** to **Ultra High Performance**.
+3. The banner should now show **Ultra High Performance**.
+
+Ultra High Performance holds the picture 24 frames (about 1 second at 24 fps), so the light can be switched exactly on time. Lower look-ahead settings still work, but the light changes later. It uses about 0.6–1.2 GB more video memory at 4K.
+
+### 4. Set lip sync (once)
+1. Go to **Settings › Lip sync test** and press **Enter**. A test clip with a yellow marker and a beep plays.
+2. At each beep, watch where the marker is. Press **Left/Right** to move the sound 10 ms at a time until the beep lands on the marker.
+3. Press **Enter** to save (**Esc** leaves without saving).
+
+You only do this once. The player adds the picture hold on top automatically, so lip sync stays right when you change the look-ahead or turn laser off on black on or off, at any frame rate. Redo it only if something outside the player changes, such as projector game mode or receiver settings.
+
+### Good to know
+- The light always comes back on when you pause, open a menu, seek, stop or close the player.
+- Blacks shorter than about 1 second keep the light on. The projector can't switch off and back on that fast.
+- **If the end of the picture goes dark just before a black,** lower **Laser off early by**.
+- **If the start of the picture after a black is dark,** raise **Laser on early by**.
+- Every switch is written to `laser.log` (in `%LOCALAPPDATA%\ClipGuard\MediaPlayer`); its last 300 lines are saved next to each log you save.
 
 ## Mouse
 

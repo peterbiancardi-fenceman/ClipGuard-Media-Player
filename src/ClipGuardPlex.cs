@@ -858,6 +858,215 @@ namespace ClipGuard
         string Ini(string key, string def) { return Native.ReadIni(seedIni, "MediaPlayer", key, def).Trim(); }
         void SetIni(string key, string val) { try { Native.WritePrivateProfileString("MediaPlayer", key, val, seedIni); } catch (Exception) { } }
 
+        // 1.8.0: Laser off on black (XGIMI TITAN over ADB). The renderer measures every frame as it enters
+        // the look-ahead and says when the light should be off (Local\ClipGuard_laser_v1); this loop
+        // sends the TITAN's screen off / on (DisplayManager 168) over adb. Its log is laser.log.
+        static readonly string[] LaserModeNames = { "Off", "TITAN (ADB)", "Valerion (not available yet)" };
+        int LaserMode() { int v; return int.TryParse(Ini("LaserOff", "0"), out v) && v >= 0 && v <= 2 ? v : 0; }
+        // How early on and off are sent: Auto (0) = the TITAN's own call times, learned as it plays and
+        // kept between sessions, or a fixed 200-1000 ms in steps of 50
+        int LaserOnSet() { int v; return int.TryParse(Ini("LaserOnMs", "0"), out v) && (v == 0 || (v >= 200 && v <= 1000)) ? v : 0; }
+        int LaserOffSet() { int v; return int.TryParse(Ini("LaserOffMs", "0"), out v) && (v == 0 || (v >= 200 && v <= 1000)) ? v : 0; }
+        int LaserOnMs() { int v = LaserOnSet(); return v > 0 ? v : (int)Math.Round(TitanLaser.AvgOnMs); }
+        int LaserOffMs() { int v = LaserOffSet(); return v > 0 ? v : (int)Math.Round(TitanLaser.AvgOffMs); }
+        static int StepMs(int v, int dir) { int i = v == 0 ? 0 : (v - 150) / 50; i = (i + (dir < 0 ? 17 : 1)) % 18; return i == 0 ? 0 : 150 + i * 50; }   // Auto, 200 ... 1000
+        // The TITAN's address: TitanAdbIp in clipguard.ini when set, else the one found on the network
+        string TitanManualIp() { return Ini("TitanAdbIp", ""); }
+        string TitanIp() { string m = TitanManualIp(); return m.Length > 0 ? m : Ini("TitanFoundIp", ""); }
+        // adb.exe: next to the player if there, else Google's platform tools, downloaded once into
+        // %LOCALAPPDATA%\ClipGuard\adb the first time the TITAN is used (not shipped with the player)
+        static string AdbDir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "adb"); } }
+        string AdbPath()
+        {
+            string local = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "adb", "adb.exe");
+            return File.Exists(local) ? local : Path.Combine(AdbDir, "adb.exe");
+        }
+        static string AdbDownload(Action<string> state)
+        {
+            string zip = Path.Combine(Path.GetTempPath(), "cg-platform-tools-" + Guid.NewGuid().ToString("N") + ".zip");
+            try
+            {
+                state("Downloading adb from Google (once)...");
+                TitanLaser.Log("adb: downloading Google's platform tools");
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                using (WebClient wc = new WebClient()) wc.DownloadFile("https://dl.google.com/android/repository/platform-tools-latest-windows.zip", zip);
+                Directory.CreateDirectory(AdbDir);
+                using (System.IO.Compression.ZipArchive za = System.IO.Compression.ZipFile.OpenRead(zip))
+                {
+                    foreach (string n in new[] { "adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll", "NOTICE.txt" })
+                    {
+                        System.IO.Compression.ZipArchiveEntry e = za.GetEntry("platform-tools/" + n);
+                        if (e != null) System.IO.Compression.ZipFileExtensions.ExtractToFile(e, Path.Combine(AdbDir, n), true);
+                        else if (n != "NOTICE.txt") return n + " was not in Google's download";
+                    }
+                }
+                TitanLaser.Log("adb: ready in " + AdbDir);
+                return null;
+            }
+            catch (Exception ex) { TitanLaser.Log("adb: download failed: " + ex.Message); return "could not download adb from Google (" + ex.Message + ")"; }
+            finally { try { File.Delete(zip); } catch (Exception) { } }
+        }
+        volatile string laserState = "", titanSearch = "";
+        volatile bool laserBusy;
+        void PjRepaint() { try { if (IsHandleCreated) BeginInvoke(new Action(Invalidate)); } catch (Exception) { } }
+        // Finds the TITAN (needs the address for the test and the loop). Null when found.
+        string TitanEnsure(Action<string> state)
+        {
+            string adb = AdbPath();
+            if (!File.Exists(adb)) { string dw = AdbDownload(state); if (dw != null) return dw; adb = AdbPath(); }
+            string ip = TitanIp();
+            if (ip.Length > 0)
+            {
+                state("Connecting to " + ip + "...");
+                string why = TitanLaser.Open(adb, ip);
+                if (why == null) return null;
+                if (TitanManualIp().Length > 0) return why;
+                SetIni("TitanFoundIp", "");
+            }
+            state("Looking for the TITAN on the network...");
+            titanSearch = "searching";
+            string found = TitanLaser.Find(adb);
+            titanSearch = "";
+            if (found == null) return TitanLaser.LastFindWhy.Length > 0 ? TitanLaser.LastFindWhy : "no TITAN found on the network (ADB over network on, same network as this PC?)";
+            SetIni("TitanFoundIp", found);
+            return null;
+        }
+        void LaserAdbKey()
+        {
+            if (laserBusy) return;
+            laserBusy = true;
+            laserState = "Starting...";
+            Thread t = new Thread(() =>
+            {
+                try
+                {
+                    string why = TitanEnsure(s2 => { laserState = s2; PjRepaint(); });
+                    laserState = why ?? TitanLaser.Test(s2 => { laserState = s2; PjRepaint(); });
+                }
+                catch (Exception ex) { laserState = "Failed: " + ex.Message; TitanLaser.Log("test failed: " + ex); }
+                finally { laserBusy = false; PjRepaint(); }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+        void TitanSearchKey()
+        {
+            if (laserBusy) return;
+            laserBusy = true;
+            SetIni("TitanFoundIp", "");
+            Thread t = new Thread(() =>
+            {
+                try { string why = TitanEnsure(s2 => { titanSearch = "searching"; PjRepaint(); }); if (why != null) TitanLaser.Log(why); }
+                catch (Exception ex) { TitanLaser.Log("search failed: " + ex.Message); }
+                finally { titanSearch = ""; laserBusy = false; PjRepaint(); }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+#if PLAYER
+        Thread laserThread;
+        volatile bool laserIsOff, laserGateOpen;
+        void LaserStart()
+        {
+            if (laserThread != null) return;
+            double v;
+            if (double.TryParse(Ini("LaserAutoOnMs", ""), NumberStyles.Float, CultureInfo.InvariantCulture, out v) && v >= 100 && v <= 2000) TitanLaser.AvgOnMs = v;
+            if (double.TryParse(Ini("LaserAutoOffMs", ""), NumberStyles.Float, CultureInfo.InvariantCulture, out v) && v >= 100 && v <= 2000) TitanLaser.AvgOffMs = v;
+            laserThread = new Thread(LaserLoop);
+            laserThread.IsBackground = true;
+            laserThread.Name = "laser off on black";
+            laserThread.Start();
+        }
+        void LaserLoop()
+        {
+            System.IO.MemoryMappedFiles.MemoryMappedFile map = null;
+            System.IO.MemoryMappedFiles.MemoryMappedViewAccessor acc = null;
+            DateTime nextOpen = DateTime.MinValue, nextMap = DateTime.MinValue, nextIni = DateTime.MinValue, nextState = DateTime.MinValue;
+            bool titan = false;
+            int blackSinceTick = -1;
+            while (!closing)
+            {
+                try
+                {
+                    if (DateTime.Now >= nextIni) { nextIni = DateTime.Now.AddMilliseconds(500); titan = LaserMode() == 1; }
+                    // the gate: a film playing, not paused, nothing over it
+                    laserGateOpen = titan && playing != null && !paused && !OverlayWanted();
+                    if (titan && !TitanLaser.Ready && !laserBusy && DateTime.Now >= nextOpen)
+                    {
+                        nextOpen = DateTime.Now.AddSeconds(30);
+                        laserBusy = true;
+                        try { string why = TitanEnsure(s2 => { }); TitanLaser.Log(why == null ? "connected" : "not connected: " + why); }
+                        finally { laserBusy = false; }
+                    }
+                    if (acc == null && DateTime.Now >= nextMap)
+                    {
+                        nextMap = DateTime.Now.AddSeconds(2);
+                        try { map = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting("Local\\ClipGuard_laser_v1", System.IO.MemoryMappedFiles.MemoryMappedFileRights.Read); acc = map.CreateViewAccessor(0, 64, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read); }
+                        catch (Exception) { acc = null; }
+                    }
+                    int frame = 0, peak = -1, rWant = -9, rAge = -1, rMagic = 0;
+                    if (acc != null)
+                    {
+                        rMagic = acc.ReadInt32(0);
+                        if (rMagic == 0x4C415352)
+                        {
+                            int tick = acc.ReadInt32(12);
+                            rWant = acc.ReadInt32(4); rAge = unchecked(Environment.TickCount - tick);
+                            frame = acc.ReadInt32(8); peak = acc.ReadInt32(16);
+                            // the renderer's real hold, ms; the sound follows it
+                            int hold = acc.ReadInt32(24);
+                            if (playing != null && rAge >= 0 && rAge < 2000 && hold >= 0 && hold <= 2000 && Math.Abs(hold - rendererHoldMs) >= 5)
+                            {
+                                rendererHoldMs = hold;
+                                TitanLaser.Log("renderer hold now " + hold + " ms: the sound follows");
+                                if (IsHandleCreated) { try { BeginInvoke(new Action(ApplyDelay)); } catch (Exception) { } }
+                            }
+                        }
+                    }
+                    bool wantOff = laserGateOpen && rMagic == 0x4C415352 && rAge >= 0 && rAge < 500 && rWant == 1;
+                    if (!wantOff) blackSinceTick = -1;
+                    else if (blackSinceTick == -1) blackSinceTick = Environment.TickCount;
+                    if (titan && playing != null && DateTime.Now >= nextState)
+                    {
+                        nextState = DateTime.Now.AddSeconds(1);
+                        TitanLaser.Log(string.Format(CultureInfo.InvariantCulture,
+                            "loop: gate {0} (paused {1}, overlay {2}), adb {3}, renderer {4}, want {5}, age {6} ms, frame {7}, peak {8}, off wanted for {9} ms, on / off early {10}, light {11}",
+                            laserGateOpen ? "open" : "closed", paused, OverlayWanted(), TitanLaser.Ready ? "ready" : "not ready",
+                            acc == null ? "not found" : (rMagic == 0x4C415352 ? "ok" : "no data"), rWant, rAge, frame, peak,
+                            blackSinceTick == -1 ? 0 : unchecked(Environment.TickCount - blackSinceTick), LaserOnMs() + " / " + LaserOffMs() + " ms", laserIsOff ? "OFF" : "on"));
+                    }
+                    if (wantOff != laserIsOff && TitanLaser.Ready)
+                    {
+                        if (TitanLaser.Set(wantOff, frame, peak)) laserIsOff = wantOff;
+                        else if (!wantOff) laserIsOff = false;   // the shell died: the next connect starts with it on
+                        if ((LaserOnSet() == 0 || LaserOffSet() == 0) && IsHandleCreated) { try { BeginInvoke(new Action(PublishView)); } catch (Exception) { } }   // Auto follows the measured times
+                    }
+                    else if (!TitanLaser.Ready && laserIsOff) laserIsOff = false;
+                }
+                catch (Exception ex) { TitanLaser.Log("loop: " + ex.Message); Thread.Sleep(500); }
+                Thread.Sleep(2);
+            }
+        }
+        // On close: always back on (waits up to 3 s), and keep what Auto learned for next time
+        void LaserOnAtExit()
+        {
+            try { if (laserIsOff && TitanLaser.Ready) { TitanLaser.Set(false, -1, -1); laserIsOff = false; } } catch (Exception) { }
+            try
+            {
+                if (laserThread != null)
+                {
+                    SetIni("LaserAutoOnMs", Math.Round(TitanLaser.AvgOnMs).ToString(CultureInfo.InvariantCulture));
+                    SetIni("LaserAutoOffMs", Math.Round(TitanLaser.AvgOffMs).ToString(CultureInfo.InvariantCulture));
+                }
+            }
+            catch (Exception) { }
+        }
+#else
+        void LaserStart() { }
+        void LaserOnAtExit() { }
+#endif
+
         static System.Windows.Forms.Screen UnpluggedScreen()
         {
             try
@@ -1152,6 +1361,10 @@ namespace ClipGuard
                 viewAcc.Write(164, 1);
                 viewAcc.Write(188, RifePct());   // 1.2.3: RIFE 48p, 0 off, 10-100 strength
                 viewAcc.Write(536, RifeMove());   // 1.7.0: ViewShared.rifeMove
+                viewAcc.Write(540, LaserMode() == 1 ? 1 : 0);   // 1.8.0: ViewShared.laserMode, laserLead (on early by, ms), laserMin (off early by, ms)
+                viewAcc.Write(544, LaserOnMs());
+                viewAcc.Write(548, LaserOffMs());
+                LaserStart();   // 1.8.0: always (it also reads the renderer's hold for the sound); the TITAN only when laser off on black is on
                 viewAcc.Write(192, RifeUp());   // 1.3.0: the made frame's upscale: 0 Lanczos, 1 RAVU-Zoom-AR
                 WriteGamut(viewAcc);   // 1.3.0
                 viewAcc.Write(4, ++viewSeq);
@@ -2842,7 +3055,10 @@ namespace ClipGuard
         }
 
         // ---- settings ------------------------------------------------------------------
-        int LookAheadMs() { return (int)Math.Round(host.LookAheadFrames() * 1000.0 / 23.976); }
+        // 1.8.0: the picture's real hold in ms, as the renderer reports it (frames x the film's own frame
+        // length; 0 in HDR passthrough). Until it has reported, the old estimate at 23.976 fps.
+        static volatile int rendererHoldMs = -1;
+        int LookAheadMs() { int r = rendererHoldMs; return r >= 0 ? r : (int)Math.Round(host.LookAheadFrames() * 1000.0 / 23.976); }
         int TotalDelay() { return LookAheadMs() + unpluggedDelay; }
 
 #if PLAYER
@@ -4345,6 +4561,11 @@ namespace ClipGuard
                 else if (key == "!clipbit") { SetIni("ClipBit", ((ClipBitMode() + 6 + dir) % 6).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 0.9.6
                 else if (key == "!rife") { SetRifePct((RifePct() + (dir < 0 ? 100 : 5)) % 105); }   // 1.3.0: 5% steps
                 else if (key == "!chroma") { if (k == Keys.Enter) ChromaTest.Open(this); }   // 1.3.0
+                else if (key == "!laser") { SetIni("LaserOff", ((LaserMode() + (dir < 0 ? 2 : 1)) % 3).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.8.0
+                else if (key == "!laserlead") { SetIni("LaserOnMs", StepMs(LaserOnSet(), dir).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.8.0
+                else if (key == "!lasermin") { SetIni("LaserOffMs", StepMs(LaserOffSet(), dir).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.8.0
+                else if (key == "!laseradb") { if (k == Keys.Enter) LaserAdbKey(); }   // 1.8.0
+                else if (key == "!titanip") { if (k == Keys.Enter) TitanSearchKey(); }   // 1.8.0
                 else if (key == "!rifemove") { SetIni("RifeWhenMoving", ((RifeMoveSetting() + (dir < 0 ? 3 : 1)) % 4).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.7.0
                 else if (key == "!rifeup") { SetIni("RifeUp", RifeUp() == 1 ? "0" : "1"); PublishView(); }   // 1.3.0
                 else if (key == "!cbdetail") { SetIni("BitrateDetail", Math.Max(0, Math.Min(100, DetDetail() + dir * 5)).ToString(CultureInfo.InvariantCulture)); PublishView(); }
@@ -4413,6 +4634,17 @@ namespace ClipGuard
 #if PLAYER
             if (key == "!clipbit") return ClipBitNames[ClipBitMode()];   // 0.9.6
             if (key == "!chroma") return "Press Enter";   // 1.3.0
+            if (key == "!laser") return LaserModeNames[LaserMode()];   // 1.8.0
+            if (key == "!laserlead") return LaserOnSet() == 0 ? "Auto (" + LaserOnMs() + " ms)" : LaserOnSet() + " ms";
+            if (key == "!lasermin") return LaserOffSet() == 0 ? "Auto (" + LaserOffMs() + " ms)" : LaserOffSet() + " ms";
+            if (key == "!laseradb") return laserState.Length > 0 ? laserState : "Press Enter: light off for 2 s, then on";
+            if (key == "!titanip")
+            {
+                if (titanSearch.Length > 0) return "Looking for the TITAN...";
+                if (TitanManualIp().Length > 0) return TitanManualIp() + " (clipguard.ini)";
+                string f2 = Ini("TitanFoundIp", "");
+                return f2.Length > 0 ? "Auto: " + f2 + "   (Enter: search again)" : "Auto   (Enter: search now)";
+            }
             if (key == "!rifemove") return RifeMoveNames[RifeMoveSetting()];   // 1.7.0
             if (key == "!rifeup") return RifeUp() == 1 ? "RAVU-Zoom-AR" : "Lanczos";   // 1.3.0
             if (key == "!rife") return RifePct() == 0 ? "Off" : RifePct().ToString(CultureInfo.InvariantCulture) + "%" + (RifePct() == 100 ? " (full)" : "");   // 1.2.3
@@ -7004,6 +7236,11 @@ namespace ClipGuard
                 new PRow(S_OUT, "!gamma", "Output gamma", null, 0, "", "Set it to your projector's gamma. 2.2 is Unplugged's own; 2.4 and BT.1886 re-encode the picture at the very end. With a calibration LUT on, the LUT sets the gamma and this is not used."),
                 new PRow(S_OUT, "!rife", "RIFE 48p (test)", null, 0, "", "23.976 films at 47.952 Hz get a new picture in between each pair of frames (RIFE v4.6 on the NVIDIA GPU with TensorRT), so 48 different pictures a second instead of each frame shown twice. Needs \"Set up RIFE.bat\" run once on this PC, Windows at a custom 3840 x 2160 47.952 Hz mode with Match frame rate off, Frame lock on and 10-bit output. 20-30% helps motion without the soap opera look; 100% is the smoothest. Also on the Up bar while a film plays. The sound is held back 63 ms to match (files); at a scene cut the earlier frame is shown again."),
                 new PRow(S_OUT, "!rifemove", "RIFE when moving", null, 0, "", "Media Player: RIFE only where the picture moves; still and slow shots show each real frame twice (no made pictures, so nothing warps). The look-ahead's frames are measured as they come in, so it switches on a few frames before a pan and off a few after. Off: every frame. Low (the fewest made frames): at least 20% of the picture moving about 20 pixels a frame (at 3840 wide; a pan taking about 8 seconds across the screen), Medium about 10 (16 seconds), High (the most made frames) about 4 (40 seconds). Your RIFE strength is used as it is. Needs the Media Player look-ahead on (4 or 6 frames). Not used for Video Processor."),   // 1.7.0
+                new PRow(S_OUT, "!titanip", "Titan address", null, 0, "", "Laser off on black: the XGIMI TITAN's network address. Auto finds it on this PC's network (port 5555, network ADB on) and remembers it; Enter searches again. To fix it to one address, put TitanAdbIp=<address> in the [MediaPlayer] part of clipguard.ini."),   // 1.8.0
+                new PRow(S_OUT, "!laseradb", "Titan laser off (ADB test)", null, 0, "", "Enter: turns the TITAN's light off for 2 seconds and back on, over the network (adb). The first time, the projector asks to allow this PC: tick always allow and accept it on the projector, then press Enter again."),   // 1.8.0
+                new PRow(S_OUT, "!laser", "Laser off on black", null, 0, "", "Media Player: the projector's light goes off on fully black frames and back on for the first frame with picture, each switch sent early by the projector's own switching time. Use it with Look-ahead (Media Player) at Ultra High Performance for on-time switching; less look-ahead switches later. Blacks shorter than about 1 second keep the light on. The light always comes back on for pause, menus, seeking, stop and when the player closes. TITAN (ADB): needs network ADB on the projector. Valerion: not available yet. Not used for Video Processor. Every switch goes to laser.log."),   // 1.8.0
+                new PRow(S_OUT, "!laserlead", "Laser on early by", null, 0, "", "How long before the first frame with picture the light is told to come back on. Auto: the projector's own on time, learned as you watch and kept between sessions (about 0.5-0.8 s). Raise it if the start of the picture after a black is dark; lower it if the light comes back before the picture."),   // 1.8.0
+                new PRow(S_OUT, "!lasermin", "Laser off early by", null, 0, "", "How long before the first black frame the light is told to go off. Auto: the projector's own off time, learned as you watch and kept between sessions (about 0.4-0.6 s). Lower it if the end of the picture goes dark just before a black; raise it if the black starts with the light still on."),   // 1.8.0
                 new PRow(S_OUT, "!rifeup", "RIFE upscale", null, 0, "", "How RIFE's made pictures (worked out at 1080p) are scaled up to the screen: Lanczos (light) or RAVU-Zoom-AR (sharper edges, more GPU). The real frame's fine detail is added either way. The log's frame lock line shows which ran (up=) and its GPU time (after=)."),   // 1.3.0
                 new PRow(S_OUT, "!chroma", "Chroma test (4:4:4)", null, 0, "", "Test patterns drawn pixel for pixel (not through the video renderer), to check that colour reaches the screen at full resolution (4:4:4) and isn't cut to 4:2:2 or 4:2:0 on the way (Windows' output format, the cable, a processor, the projector). Enter shows them; Left / Right change the pattern; Back or OK closes. Each pattern has a reference beside it showing what 4:2:2 / 4:2:0 would look like. Projectors that shift pixels for 4K can soften 1-pixel lines themselves: then the text pattern is the better guide."),   // 1.3.0
                 new PRow(S_OUT, "!frm", "Match frame rate", null, 0, "", "Switches the graphics card's refresh rate to the film's or the capture source's (23.976, 24, 50, 59.94, 60) and back in the library."),
@@ -7784,6 +8021,7 @@ namespace ClipGuard
         // Leave the host's way (F7 Source row, ClipGuard closing).
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            LaserOnAtExit();   // 1.8.0: the light back on, Auto's timing kept
             closing = true;
 #if PLAYER
             try { if (backdrop != null) { backdrop.Close(); backdrop = null; } } catch (Exception) { }
@@ -9169,6 +9407,191 @@ namespace ClipGuard
             }
         }
         static readonly Color GmR = Color.FromArgb(220, 40, 40), GmB = Color.FromArgb(40, 110, 230), GmY = Color.FromArgb(240, 200, 30);
+    }
+    static class TitanLaser
+    {
+        const string Dm = "xgimi.hardware.gmpf.IDisplayManager/default";   // DisplayManager 168 setScreenOnOffWithAction(bool, 1): the screen off
+        static Process sh;
+        static readonly System.Collections.Concurrent.BlockingCollection<string> lines = new System.Collections.Concurrent.BlockingCollection<string>();
+        static string dev = "";
+
+        public static readonly string LogPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "MediaPlayer", "laser.log");
+        static readonly object logGate = new object(), execGate = new object();
+        public static void Log(string line)
+        {
+            try
+            {
+                lock (logGate)
+                {
+                    FileInfo fi = new FileInfo(LogPath);
+                    if (fi.Exists && fi.Length > 1000000) File.Delete(LogPath);
+                    File.AppendAllText(LogPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture) + "  " + line.Replace("\r", " ").Replace("\n", " | ") + "\r\n");
+                }
+            }
+            catch (Exception) { }
+        }
+        public static bool Ready { get { return Alive(); } }
+
+        static string Run(string adb, string args, int ms)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(adb, args);
+                psi.UseShellExecute = false; psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
+                using (Process p = Process.Start(psi))
+                {
+                    System.Threading.Tasks.Task<string> o = p.StandardOutput.ReadToEndAsync();
+                    System.Threading.Tasks.Task<string> e = p.StandardError.ReadToEndAsync();
+                    if (!p.WaitForExit(ms)) { try { p.Kill(); } catch (Exception) { } Log("adb " + args + "  -> no answer in " + ms + " ms"); return ""; }
+                    string r = (o.Result + e.Result).Trim();
+                    Log("adb " + args + "  -> " + r);
+                    return r;
+                }
+            }
+            catch (Exception ex) { Log("adb " + args + "  -> could not run: " + ex.Message); return ""; }
+        }
+
+        static bool Alive() { try { return sh != null && !sh.HasExited; } catch (Exception) { return false; } }
+
+        // Connects (once) and opens the shell. Null when ready, else why not.
+        public static string Open(string adb, string ip)
+        {
+            if (!File.Exists(adb)) return "adb.exe is missing";
+            string d = ip + ":5555";
+            if (Alive() && dev == d) return null;
+            try { if (sh != null) { sh.Kill(); sh.Dispose(); } } catch (Exception) { }
+            sh = null;
+            string c = Run(adb, "connect " + d, 6000);
+            if (c.IndexOf("connected", StringComparison.OrdinalIgnoreCase) < 0) return "no adb at " + d + " (ADB over network on?)";
+            string st = Run(adb, "-s " + d + " get-state", 4000);
+            if (st.IndexOf("unauthorized", StringComparison.OrdinalIgnoreCase) >= 0) return "allow this PC on the projector (Allow debugging), then Enter again";
+            ProcessStartInfo psi = new ProcessStartInfo(adb, "-s " + d + " shell");
+            psi.UseShellExecute = false; psi.CreateNoWindow = true;
+            psi.RedirectStandardInput = true; psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
+            sh = Process.Start(psi);
+            sh.OutputDataReceived += (o, e) => { if (e.Data != null) lines.Add(e.Data); };
+            sh.ErrorDataReceived += (o, e) => { if (e.Data != null) lines.Add(e.Data); };
+            sh.BeginOutputReadLine(); sh.BeginErrorReadLine();
+            dev = d;
+            double ms;
+            string ok = Exec("echo ready", 5000, out ms);
+            if (ok == null || !ok.Contains("ready")) return "the adb shell did not answer";
+            // only an XGIMI projector: anything else is closed again
+            string model = Exec("getprop ro.product.model", 3000, out ms) ?? "";
+            Log("model: " + model);
+            if (model.IndexOf("XGIMI", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                try { sh.Kill(); } catch (Exception) { }
+                sh = null; dev = "";
+                return "the device at " + d + " is not an XGIMI projector (" + model + ")";
+            }
+            return null;
+        }
+
+        // One shell command; its output, or null after ms. ms out = the round trip.
+        public static string Exec(string cmd, int timeout, out double ms)
+        {
+            lock (execGate) return ExecLocked(cmd, timeout, out ms);
+        }
+        static string ExecLocked(string cmd, int timeout, out double ms)
+        {
+            ms = 0;
+            if (!Alive()) return null;
+            string item; while (lines.TryTake(out item)) { }
+            Stopwatch sw = Stopwatch.StartNew();
+            sh.StandardInput.WriteLine(cmd + "; echo __CG_END__");
+            sh.StandardInput.Flush();
+            StringBuilder b = new StringBuilder();
+            while (sw.ElapsedMilliseconds < timeout)
+            {
+                if (!lines.TryTake(out item, 100)) continue;
+                if (item.Contains("__CG_END__")) { ms = sw.Elapsed.TotalMilliseconds; return b.ToString().Trim(); }
+                b.Append(item).Append(' ');
+            }
+            Log(cmd + "  -> no answer in " + timeout + " ms");
+            return null;
+        }
+
+
+        // The switch the loop sends (DisplayManager 168), logged with the frame it was for. Auto keeps a
+        // running average of the call times (start: on 650 ms, off 450 ms).
+        public static double AvgOnMs = 650, AvgOffMs = 450;
+        public static bool Set(bool off, int frame, int peak)
+        {
+            double ms;
+            string r = Exec("service call " + Dm + (off ? " 168 i32 0 i32 1" : " 168 i32 1 i32 1"), 3000, out ms);
+            if (r != null && ms > 50 && ms < 2000) { if (off) AvgOffMs = AvgOffMs * 0.7 + ms * 0.3; else AvgOnMs = AvgOnMs * 0.7 + ms * 0.3; }
+            Log(string.Format(CultureInfo.InvariantCulture, "{0} for frame {1} (peak {2})  -> {3}  {4:0} ms", off ? "OFF" : "ON ", frame, peak, r ?? "(no answer)", ms));
+            return r != null;
+        }
+
+        // The test row: off for 2 seconds, then on (the shell must be open)
+        public static string Test(Action<string> state)
+        {
+            Log("test on " + dev);
+            double m1, m2;
+            state("Light off...");
+            string a = Exec("service call " + Dm + " 168 i32 0 i32 1", 4000, out m1);
+            Log(string.Format(CultureInfo.InvariantCulture, "test off  -> {0}  {1:0} ms", a ?? "(none)", m1));
+            state("Light off (" + m1.ToString("0", CultureInfo.InvariantCulture) + " ms). Back on in 2 s...");
+            Thread.Sleep(2000);
+            string b = Exec("service call " + Dm + " 168 i32 1 i32 1", 4000, out m2);
+            Log(string.Format(CultureInfo.InvariantCulture, "test on  -> {0}  {1:0} ms", b ?? "(none)", m2));
+            if (a == null || b == null) return "A step got no answer (see laser.log)";
+            return string.Format(CultureInfo.InvariantCulture, "Done: off {0:0} ms, on {1:0} ms   (Enter: again)", m1, m2);
+        }
+
+        // Finds the projector: every /24 network of this PC is tried on port 5555 (300 ms each, all at
+        // once), and each answer is opened and checked for an XGIMI model. The address, or null.
+        public static string LastFindWhy = "";
+        public static string Find(string adb)
+        {
+            LastFindWhy = "";
+            List<string> open = new List<string>();
+            object gate = new object();
+            List<Thread> threads = new List<Thread>();
+            foreach (System.Net.NetworkInformation.NetworkInterface ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+                if (ni.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+                foreach (System.Net.NetworkInformation.UnicastIPAddressInformation ua in ni.GetIPProperties().UnicastAddresses)
+                {
+                    if (ua.Address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) continue;
+                    byte[] b = ua.Address.GetAddressBytes();
+                    if (b[0] == 169 && b[1] == 254) continue;
+                    Log("search: " + b[0] + "." + b[1] + "." + b[2] + ".1-254 port 5555");
+                    for (int h = 1; h < 255; h++)
+                    {
+                        string ip = b[0] + "." + b[1] + "." + b[2] + "." + h;
+                        if (h == b[3]) continue;
+                        Thread t = new Thread(() =>
+                        {
+                            try
+                            {
+                                using (System.Net.Sockets.TcpClient c = new System.Net.Sockets.TcpClient())
+                                {
+                                    IAsyncResult ar = c.BeginConnect(ip, 5555, null, null);
+                                    if (ar.AsyncWaitHandle.WaitOne(300) && c.Connected) { lock (gate) open.Add(ip); }
+                                }
+                            }
+                            catch (Exception) { }
+                        });
+                        t.IsBackground = true; t.Start(); threads.Add(t);
+                    }
+                }
+            }
+            foreach (Thread t in threads) t.Join(2000);
+            Log("search: port 5555 open at " + (open.Count == 0 ? "none" : string.Join(", ", open.ToArray())));
+            foreach (string ip in open)
+            {
+                string why = Open(adb, ip);
+                if (why == null) { Log("search: found at " + ip); return ip; }
+                Log("search: " + ip + ": " + why);
+                if (why.IndexOf("allow", StringComparison.OrdinalIgnoreCase) >= 0) LastFindWhy = why;
+            }
+            return null;
+        }
     }
 }
 #endif

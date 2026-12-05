@@ -895,8 +895,8 @@ namespace ClipGuard
         // What the renderer is told: Video Processor's look-ahead while it captures.
         public int EffectiveLookAhead()
         {
-            int v = PlayerSource == 2 ? NormLookAhead(VpLookAhead) : LookAhead;
-            return Edition.Plus ? v : Math.Min(v, 6);
+            // 1.8.0: High Performance (12) and Ultra High Performance (24) for everyone; capture at most 12
+            return PlayerSource == 2 ? Math.Min(12, NormLookAhead(VpLookAhead)) : LookAhead;
         }
 
         public static Settings Load(string ini)
@@ -922,7 +922,7 @@ namespace ClipGuard
             s.HotSpotLast = Clamp(Read(ini, "HotSpotLast", s.HotSpot > 0.0 ? s.HotSpot : 0.6), 0.05, 1.0);
             s.Grid = (int)Clamp(Read(ini, "Grid", 1), 0, 1);
             s.LookAhead = NormLookAhead((int)Math.Round(Read(ini, "LookAhead", 4)));
-            if (!Edition.Plus && s.LookAhead > 6) s.LookAhead = 6;   // High Performance is ClipGuard+ only
+            // 1.8.0: High Performance and Ultra High Performance are open to everyone
             s.Dither = (int)Clamp(Math.Round(Read(ini, "Dither", 0)), 0, 1);
             int pj = (int)Clamp(Math.Round(Read(ini, "Projector", 0)), 0, 3);
             // 2.51.2: 0 = Universal (Reactive), 1 = Titan Noir Max DBLE High (Predictive); Valerion (2) becomes Universal with the Valerion LUT.
@@ -983,7 +983,15 @@ namespace ClipGuard
         }
 
         // 0, 2, 4 or 6 frames (1 = "on" from 2.12.0 = 2).
-        public static int NormLookAhead(int v) { return v <= 0 ? 0 : (v <= 2 ? 2 : (v <= 4 ? 4 : (v <= 6 ? 6 : 12))); }   // 12 = High Performance
+        public static int NormLookAhead(int v) { return v <= 0 ? 0 : (v <= 2 ? 2 : (v <= 4 ? 4 : (v <= 6 ? 6 : (v <= 12 ? 12 : 24)))); }   // 12 = High Performance, 24 = Ultra High Performance (1.8.0)
+        // 1.8.0: Off, 2, 4, 6, 12 (High Performance), 24 (Ultra High Performance), stopping at the ends
+        public static int LaStep(int v, int dir, int max)
+        {
+            int[] steps = { 0, 2, 4, 6, 12, 24 };
+            int i = Array.IndexOf(steps, NormLookAhead(Math.Min(v, max))); if (i < 0) i = 0;
+            int n = Math.Max(0, Math.Min(steps.Length - 1, i + (dir > 0 ? 1 : -1)));
+            return Math.Min(steps[n], max);
+        }
 
         public static double Clamp(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
     }
@@ -1420,6 +1428,20 @@ namespace ClipGuard
                     if (!keep) File.Delete(stem + ".bmp");
                 }
                 if (!keep && File.Exists(stem + ".csv")) File.Delete(stem + ".csv");
+                // 1.8.0: laser off on black's last 300 lines (laser.log) next to it
+                try
+                {
+                    string lz = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "MediaPlayer", "laser.log");
+                    if (File.Exists(lz))
+                    {
+                        string[] ll = File.ReadAllLines(lz);
+                        int from = Math.Max(0, ll.Length - 300);
+                        string[] tail = new string[ll.Length - from];
+                        Array.Copy(ll, from, tail, 0, tail.Length);
+                        File.WriteAllLines(Path.Combine(dir, stamp + "-laser.txt"), tail);
+                    }
+                }
+                catch (Exception) { }
                 return true;
             }
             catch (Exception) { return false; }
@@ -1475,9 +1497,8 @@ namespace ClipGuard
                 case 12: s.DimFire = !s.DimFire; break;
                 case 13: s.Grid = 1 - s.Grid; break;
                 case 14:
-                    if (s.PlayerSource == 2) { s.VpLookAhead = (s.VpLookAhead >= 12) ? (dir > 0 ? 12 : 6) : Settings.NormLookAhead(s.VpLookAhead + 2 * dir); break; }
-                    if (Edition.Plus) s.LookAhead = (s.LookAhead >= 12) ? (dir > 0 ? 12 : 6) : Settings.NormLookAhead(s.LookAhead + 2 * dir);   // Off, 2, 4, 6, High Performance
-                    else s.LookAhead = Math.Min(6, Settings.NormLookAhead(Math.Min(s.LookAhead, 6) + 2 * dir));   // Off, 2, 4, 6
+                    if (s.PlayerSource == 2) { s.VpLookAhead = Settings.LaStep(s.VpLookAhead, dir, 12); break; }
+                    s.LookAhead = Settings.LaStep(s.LookAhead, dir, 24);   // 1.8.0: Off, 2, 4, 6, High Performance, Ultra High Performance
                     break;
                 case 15: if (Edition.Plus) s.Upscaler = (s.Upscaler + (dir < 0 ? 2 : 1)) % 3; break;   // 2.85.0: Normal, FSRCNNX, ArtCNN
                 case 16: s.Dither = 1 - s.Dither; break;
@@ -1584,7 +1605,7 @@ namespace ClipGuard
         public int TabRowCount() { return TabRows.Length; }
         public string TabRowName(int i) { return TabRowNames[i]; }
 
-        static string LaText(int v) { return v >= 12 ? "High Performance" : (v > 0 ? v.ToString(CultureInfo.InvariantCulture) + " frames" : "Off"); }
+        static string LaText(int v) { return v >= 24 ? "Ultra High Performance" : (v >= 12 ? "High Performance" : (v > 0 ? v.ToString(CultureInfo.InvariantCulture) + " frames" : "Off")); }
 
         public string TabRowValue(int i)
         {
@@ -1616,8 +1637,8 @@ namespace ClipGuard
         public void TabRowStep(int i, int dir)
         {
             int r = TabRows[i];
-            if (r == -1) s.LookAhead = (s.LookAhead >= 12) ? (dir > 0 ? 12 : 6) : Settings.NormLookAhead(s.LookAhead + 2 * dir);
-            else if (r == -2) s.VpLookAhead = (s.VpLookAhead >= 12) ? (dir > 0 ? 12 : 6) : Settings.NormLookAhead(s.VpLookAhead + 2 * dir);
+            if (r == -1) s.LookAhead = Settings.LaStep(s.LookAhead, dir, 24);   // 1.8.0
+            else if (r == -2) s.VpLookAhead = Settings.LaStep(s.VpLookAhead, dir, 12);
             else
             {
                 int keep = s.Selected;

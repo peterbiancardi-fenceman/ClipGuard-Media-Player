@@ -1,4 +1,14 @@
-**ClipGuard Media Player 1.7.1.** Download **ClipGuard Media Player Setup 1.7.1.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.8.0.** Download **ClipGuard Media Player Setup 1.8.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.8.0: laser off on black (XGIMI TITAN) and Ultra High Performance look-ahead
+
+**Laser off on black (FFTB).** The TITAN's light goes off on fully black screens and back on for the first frame with picture, over the network (ADB). Every frame is measured as it enters the look-ahead, and each switch is sent early by the projector's own switching time (Auto learns it as you watch). Blacks shorter than about 1 second keep the light on. Setup: README, "Laser off on black (FFTB)".
+- Tested on a TITAN Noir Max running Lumen OS, by eye (not metered). Stock firmware uses the same screen-off call and should work, not yet tested. Valerion: not yet.
+- Google's adb tool is downloaded once on first use; it is not part of the installer.
+
+**Look-ahead: High Performance (12) and Ultra High Performance (24) for everyone** (Media Player; Video Processor stays at 12 or less). Ultra High Performance holds the picture 24 frames (about 1 s at 24 fps) for on-time laser switching; ClipGuard itself works as at High Performance inside it. It uses about 0.6–1.2 GB more video memory at 4K.
+
+**Lip sync follows the real picture delay.** The sound is held by the renderer's actual hold (frames × the film's own frame length), not an estimate at 23.976 fps, so lip sync stays right at any frame rate and when the look-ahead or laser off on black changes. This also fixes the look-ahead's lip sync on 30 and 60 fps films. Set it once with Settings › Lip sync test.
 
 ## New in 1.7.1: fewer RIFE warps at quick cuts
 
