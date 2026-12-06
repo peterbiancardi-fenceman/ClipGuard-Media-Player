@@ -885,6 +885,15 @@ namespace ClipGuard
         int LaserShort() { int v; return int.TryParse(Ini("LaserShort", "300"), out v) && (v == 0 || (v >= 200 && v <= 600)) ? v : 300; }
         static string LaserFramesText(int fo) { string ms = Math.Round(Math.Abs(fo) * 1000 / 23.976).ToString(CultureInfo.InvariantCulture); return fo == 0 ? "0 frames (on the first black frame)" : Math.Abs(fo) + (Math.Abs(fo) == 1 ? " frame " : " frames ") + (fo < 0 ? "late" : "early") + "  (" + ms + " ms at 24p)"; }
         int LaserOffMs() { return LaserOffSet(); }
+        // 1.11.0: DBLE off at cuts (TITAN, Projector Titan Noir Max DBLE High (Predictive), films with look-ahead):
+        // the renderer says when (Local\\ClipGuard_laser_v1, word 7), the loop switches DBLE over adb. Off early by:
+        // frames before the frame that needs the laser (0-22 with the 24-frame hold, where the renderer measures
+        // each frame as it enters the hold; ClipGuard's own model sees 10 frames ahead with a shorter hold).
+        // Back on after: frames after it (0-72; 32 = DBLE's own 1.3 s rise at 24p).
+        bool DbleCut() { return Ini("DbleCut", "0") == "1"; }
+        int DbleCutLead() { int v; return int.TryParse(Ini("DbleCutLead", "22"), out v) && v >= 0 && v <= 22 ? v : 22; }
+        int DbleCutBack() { int v; return int.TryParse(Ini("DbleCutBack", "32"), out v) && v >= 0 && v <= 72 ? v : 32; }
+        static string FramesMs(int f) { return f + (f == 1 ? " frame" : " frames") + "  (" + Math.Round(f * 1000 / 23.976).ToString(CultureInfo.InvariantCulture) + " ms at 24p)"; }
         static int StepMs(int v, int dir, bool auto) { int lo = auto ? -50 : -500; int n = (1000 - lo) / 50 + 1; int i = (v - lo) / 50; i = ((i + (dir < 0 ? -1 : 1)) % n + n) % n; int r = lo + i * 50; return auto && r < 0 ? -1 : r; }   // on: Auto, 0 ... 1000; off: -500 (late) ... 1000
         // The TITAN's address: TitanAdbIp in clipguard.ini when set, else the one found on the network
         // 1.10.0: which projector (0 TITAN, 1 Valerion), each with its own address (fixed in clipguard.ini, or found)
@@ -989,6 +998,7 @@ namespace ClipGuard
 #if PLAYER
         Thread laserThread;
         volatile bool laserIsOff, laserGateOpen;
+        volatile bool dbleIsOff;   // 1.11.0: DBLE off at cuts: DBLE is switched off right now
         void LaserStart()
         {
             if (laserThread != null) return;
@@ -1006,15 +1016,17 @@ namespace ClipGuard
             System.IO.MemoryMappedFiles.MemoryMappedViewAccessor acc = null;
             DateTime nextOpen = DateTime.MinValue, nextMap = DateTime.MinValue, nextIni = DateTime.MinValue, nextState = DateTime.MinValue;
             bool titan = false;
+            bool dble = false, dbleSynced = false;   // 1.11.0: DBLE off at cuts is on (TITAN chosen); DBLE was switched on once after connecting
+            DateTime nextDble = DateTime.MinValue;   // after a call with no answer: not before this
             int blackSinceTick = -1;
             while (!closing)
             {
                 try
                 {
-                    if (DateTime.Now >= nextIni) { nextIni = DateTime.Now.AddMilliseconds(500); titan = LaserMode() == 1 || LaserVp(); }   // 1.9.0: either switch
+                    if (DateTime.Now >= nextIni) { nextIni = DateTime.Now.AddMilliseconds(500); titan = LaserMode() == 1 || LaserVp(); dble = DbleCut() && LaserDevice() == 0; }   // 1.9.0: either switch
                     // the gate: a film playing, not paused, nothing over it
                     laserGateOpen = titan && ((playing != null && LaserMode() == 1) || (capturing && LaserVp())) && !paused && !OverlayWanted();   // 1.9.0: + Video Processor, separate switches
-                    if (titan && !TitanLaser.Ready && !laserBusy && DateTime.Now >= nextOpen)
+                    if ((titan || dble) && !TitanLaser.Ready && !laserBusy && DateTime.Now >= nextOpen)   // 1.11.0: + DBLE off at cuts
                     {
                         nextOpen = DateTime.Now.AddSeconds(30);
                         laserBusy = true;
@@ -1028,6 +1040,7 @@ namespace ClipGuard
                         catch (Exception) { acc = null; }
                     }
                     int frame = 0, peak = -1, rWant = -9, rAge = -1, rMagic = 0;
+                    int rDble = 0;   // 1.11.0: the renderer's DBLE state for the shown frame (1 = off)
                     if (acc != null)
                     {
                         rMagic = acc.ReadInt32(0);
@@ -1036,6 +1049,7 @@ namespace ClipGuard
                             int tick = acc.ReadInt32(12);
                             rWant = acc.ReadInt32(4); rAge = unchecked(Environment.TickCount - tick);
                             frame = acc.ReadInt32(8); peak = acc.ReadInt32(16);
+                            rDble = acc.ReadInt32(28);
                             // the renderer's real hold, ms; the sound follows it
                             int hold = acc.ReadInt32(24);
                             if (playing != null && rAge >= 0 && rAge < 2000 && hold >= 0 && hold <= 2000 && Math.Abs(hold - rendererHoldMs) >= 5)
@@ -1049,14 +1063,17 @@ namespace ClipGuard
                     bool wantOff = laserGateOpen && rMagic == 0x4C415352 && rAge >= 0 && rAge < 500 && rWant == 1;
                     if (!wantOff) blackSinceTick = -1;
                     else if (blackSinceTick == -1) blackSinceTick = Environment.TickCount;
-                    if (titan && (playing != null || capturing) && DateTime.Now >= nextState)
+                    // 1.11.0: DBLE off at cuts: followed while a film plays with nothing over it; on again for pause, menus and stop
+                    bool wantDbleOff = dble && playing != null && !paused && !OverlayWanted() && rMagic == 0x4C415352 && rAge >= 0 && rAge < 500 && rDble == 1;
+                    if ((titan || dble) && (playing != null || capturing) && DateTime.Now >= nextState)
                     {
                         nextState = DateTime.Now.AddSeconds(1);
                         TitanLaser.Log(string.Format(CultureInfo.InvariantCulture,
                             "loop: gate {0} (paused {1}, overlay {2}), adb {3}, renderer {4}, want {5}, age {6} ms, frame {7}, peak {8}, off wanted for {9} ms, on / off early {10}, light {11}",
                             laserGateOpen ? "open" : "closed", paused, OverlayWanted(), TitanLaser.Ready ? "ready" : "not ready",
                             acc == null ? "not found" : (rMagic == 0x4C415352 ? "ok" : "no data"), rWant, rAge, frame, peak,
-                            blackSinceTick == -1 ? 0 : unchecked(Environment.TickCount - blackSinceTick), LaserOnFrames() + " / " + (capturing ? LaserOffVp() : LaserOffFramesMp()) + " frames", laserIsOff ? "OFF" : "on") + (capturing ? " (Video Processor)" : ""));
+                            blackSinceTick == -1 ? 0 : unchecked(Environment.TickCount - blackSinceTick), LaserOnFrames() + " / " + (capturing ? LaserOffVp() : LaserOffFramesMp()) + " frames", laserIsOff ? "OFF" : "on") + (capturing ? " (Video Processor)" : "")
+                            + (dble ? ", DBLE " + (dbleIsOff ? "OFF" : "on") + " (renderer wants " + (rDble == 1 ? "off" : "on") + ")" : ""));
                     }
                     if (wantOff != laserIsOff && TitanLaser.Ready)
                     {
@@ -1065,6 +1082,23 @@ namespace ClipGuard
                         if (LaserOnSet() < 0 && IsHandleCreated) { try { BeginInvoke(new Action(PublishView)); } catch (Exception) { } }   // Auto follows the measured times
                     }
                     else if (!TitanLaser.Ready && laserIsOff) laserIsOff = false;
+                    // 1.11.0: DBLE off at cuts, after the laser's own switch. A new connection starts by switching
+                    // DBLE on once (it stays as it was left if the player closed with it off); a call with no answer
+                    // is tried again a second later, so DBLE is never left off.
+                    if (!TitanLaser.Ready) dbleSynced = false;
+                    else if (!TitanLaser.Valerion && DateTime.Now >= nextDble)
+                    {
+                        if (dble && !dbleSynced)
+                        {
+                            if (TitanLaser.Dble(false, -1)) { dbleSynced = true; dbleIsOff = false; }
+                            else nextDble = DateTime.Now.AddSeconds(1);
+                        }
+                        else if (wantDbleOff != dbleIsOff)   // with the setting off wantDbleOff is false: back on
+                        {
+                            if (TitanLaser.Dble(wantDbleOff, frame)) dbleIsOff = wantDbleOff;
+                            else nextDble = DateTime.Now.AddSeconds(1);
+                        }
+                    }
                 }
                 catch (Exception ex) { TitanLaser.Log("loop: " + ex.Message); Thread.Sleep(500); }
                 Thread.Sleep(2);
@@ -1074,6 +1108,7 @@ namespace ClipGuard
         void LaserOnAtExit()
         {
             try { if (laserIsOff && TitanLaser.Ready) { TitanLaser.Set(false, -1, -1); laserIsOff = false; } } catch (Exception) { }
+            try { if (dbleIsOff && TitanLaser.Ready && !TitanLaser.Valerion) { TitanLaser.Dble(false, -1); dbleIsOff = false; } } catch (Exception) { }   // 1.11.0: DBLE back on too
             try
             {
                 if (laserThread != null)
@@ -1389,6 +1424,9 @@ namespace ClipGuard
                 viewAcc.Write(552, LaserVp() ? 1 : 0);   // 1.9.0: ViewShared.laserVp, laserShort (ms), laserOffVp (frames)
                 viewAcc.Write(556, LaserShort());
                 viewAcc.Write(560, LaserOffVp());
+                viewAcc.Write(564, DbleCut() && LaserDevice() == 0 ? 1 : 0);   // 1.11.0: ViewShared.dbleCut, dbleLead, dbleBack
+                viewAcc.Write(568, DbleCutLead());
+                viewAcc.Write(572, DbleCutBack());
                 LaserStart();   // 1.8.0: always (it also reads the renderer's hold for the sound); the TITAN only when laser off on black is on
                 viewAcc.Write(192, RifeUp());   // 1.3.0: the made frame's upscale: 0 Lanczos, 1 RAVU-Zoom-AR
                 WriteGamut(viewAcc);   // 1.3.0
@@ -4590,6 +4628,9 @@ namespace ClipGuard
                 else if (key == "!laserlead") { SetIni(LK("LaserOnFrames"), Math.Max(0, Math.Min(23, LaserOnFrames() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0: frames
                 else if (key == "!lasermin") { SetIni(LK("LaserOffFramesMp"), Math.Max(-12, Math.Min(24, LaserOffFramesMp() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0: frames
                 else if (key == "!lasershort") { int[] st = { 0, 200, 300, 400, 500, 600 }; int i = Array.IndexOf(st, LaserShort()); if (i < 0) i = 2; i = (i + (dir < 0 ? st.Length - 1 : 1)) % st.Length; SetIni("LaserShort", st[i].ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0
+                else if (key == "!dblecut") { SetIni("DbleCut", DbleCut() ? "0" : "1"); PublishView(); }   // 1.11.0
+                else if (key == "!dblecutlead") { SetIni("DbleCutLead", Math.Max(0, Math.Min(22, DbleCutLead() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }
+                else if (key == "!dblecutback") { SetIni("DbleCutBack", Math.Max(0, Math.Min(72, DbleCutBack() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }
                 else if (key == "!laservp") { SetIni("LaserVp", LaserVp() ? "0" : "1"); PublishView(); }   // 1.9.0
                 else if (key == "!laseroffvp") { SetIni(LK("LaserOffFramesVp"), Math.Max(-12, Math.Min(-1, LaserOffVp() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0
                 else if (key == "!laseradb") { if (k == Keys.Enter) LaserAdbKey(); }   // 1.8.0
@@ -4667,6 +4708,9 @@ namespace ClipGuard
             if (key == "!laserlead") return LaserOnFrames() + (LaserOnFrames() == 1 ? " frame" : " frames") + "  (" + Math.Round(LaserOnFrames() * 1000 / 23.976).ToString(CultureInfo.InvariantCulture) + " ms at 24p)";   // 1.9.0
             if (key == "!lasermin") return LaserFramesText(LaserOffFramesMp());   // 1.9.0
             if (key == "!lasershort") return LaserShort() == 0 ? "Auto (long enough for the light to be back)" : (LaserShort() / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + " s";   // 1.9.0
+            if (key == "!dblecut") return !DbleCut() ? "Off" : (LaserDevice() == 0 ? "On" : "On (needs Laser projector TITAN)");   // 1.11.0
+            if (key == "!dblecutlead") return FramesMs(DbleCutLead());
+            if (key == "!dblecutback") return FramesMs(DbleCutBack());
             if (key == "!laservp") return LaserVp() ? "On (" + PjName + ")" : "Off";   // 1.9.0
             if (key == "!laseroffvp") return LaserFramesText(LaserOffVp());   // 1.9.0
             if (key == "!laseradb") return laserState.Length > 0 ? laserState : "Press Enter: light off for 2 s, then on";
@@ -7276,6 +7320,9 @@ namespace ClipGuard
                 new PRow(S_OUT, "!laserlead", "Laser on early by (Media Player)", null, 0, "", "How many frames before the picture returns the light is told to come back on. Default 12 frames (about 0.5 s at 24p): the TITAN's light takes about half a second to come back. Raise it (Right) if the first moment of picture after a black is dark; lower it (Left) if the light comes back while the screen is still black."),   // 1.9.0
                 new PRow(S_OUT, "!lasermin", "Laser off timing (Media Player)", null, 0, "", "When the light is told to go off, in frames against the first black frame. Default 0: on the first black frame. Right = earlier, Left = later. Make it later if the end of a scene goes dark just before a black."),   // 1.9.0
                 new PRow(S_OUT, "!lasershort", "Shortest black to switch (Media Player)", null, 0, "", "Blacks shorter than this keep the light on. Default 0.3 s. Auto switches only blacks long enough for the light to be fully back for the picture."),   // 1.9.0
+                new PRow(S_OUT, "!dblecut", "DBLE off at cuts (TITAN)", null, 0, "", "Test. For the XGIMI TITAN with DBLE on High. When a film cuts from a dark shot to a bright one, DBLE needs about a second to bring the laser up, and the bright shot's highlights clip until it has. With this on, the projector's DBLE is switched off just before such a cut and back on once the bright shot is running. Everywhere else DBLE stays on (dark scenes with small lights too). Needs: Projector Titan Noir Max DBLE High (Predictive), Laser projector TITAN with ADB over network on (the same connection as laser off on black), and Look-ahead (Media Player) at Ultra High Performance (24) for the full 22 frames. Media Player only, not the Video Processor. The DBLE level set in the projector (High) is not changed. DBLE is switched back on for pause, menus, seeking and stop, when the player closes, and once each time the player connects to the TITAN. The banner shows DBLE off (cut) while it is off."),   // 1.11.0
+                new PRow(S_OUT, "!dblecutlead", "DBLE off early by", null, 0, "", "DBLE off at cuts: how many frames before the bright shot DBLE is told to switch off (0 to 22). Default 22, the most the 24-frame look-ahead allows; the TITAN takes about 0.6 s to answer the switch, so start here. Lower it only if the dark shot lifts before the cut. With a look-ahead shorter than Ultra High Performance (24) at most 10 are used."),
+                new PRow(S_OUT, "!dblecutback", "DBLE back on after", null, 0, "", "DBLE off at cuts: how many frames into the bright shot DBLE is told to switch back on (0 to 72). Default 32 frames (1.3 s at 24p, the time DBLE itself takes to bring the laser up). Raise it if the picture dips when DBLE comes back."),
                 new PRow(S_OUT, "!laservp", "Laser off on black (Video Processor)", null, 0, "", "Video Processor: the TITAN's light goes off on black and comes back on when the picture returns. Separate from the Media Player setting. The Video Processor shows each frame as it arrives (no look-ahead), so it can't tell the light early: the first half second or so after a black can be dark, and it switches on every black. The Video Processor needs an unencrypted HDMI signal."),   // 1.9.0
                 new PRow(S_OUT, "!laseroffvp", "Laser off timing (Video Processor)", null, 0, "", "When the light is told to go off for the Video Processor, in frames after the first black frame. Default and earliest: 1 frame late (each frame's black check is ready a frame after it is shown). Left = later."),   // 1.9.0
                 new PRow(S_OUT, "!rifeup", "RIFE upscale", null, 0, "", "How RIFE's made pictures (worked out at 1080p) are scaled up to the screen: Lanczos (light) or RAVU-Zoom-AR (sharper edges, more GPU). The real frame's fine detail is added either way. The log's frame lock line shows which ran (up=) and its GPU time (after=)."),   // 1.3.0
@@ -9541,6 +9588,17 @@ namespace ClipGuard
         }
 
         // One shell command; its output, or null after ms. ms out = the round trip.
+        // 1.11.0: DBLE off at cuts: the TITAN's DBLE on / off, IDisplayManager 172 (i32 0 = off, i32 1 = on); the
+        // level is left alone.
+        public static bool Dble(bool off, int frame)
+        {
+            if (Valerion) return false;
+            double ms;
+            string r = Exec("service call " + Dm + " 172 i32 " + (off ? "0" : "1"), 2000, out ms);
+            Log(string.Format(CultureInfo.InvariantCulture, "DBLE {0} for frame {1}  -> {2}  {3:0} ms", off ? "OFF" : "on ", frame, r ?? "(no answer)", ms));
+            return r != null;
+        }
+
         public static string Exec(string cmd, int timeout, out double ms)
         {
             lock (execGate) return ExecLocked(cmd, timeout, out ms);

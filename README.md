@@ -236,6 +236,34 @@ Both turn the light off on black. The difference is how far ahead each can see.
 - The light always comes back on when you pause, open a menu, seek, stop or close the player.
 - Every switch is written to `laser.log` (in `%LOCALAPPDATA%\ClipGuard\MediaPlayer`); its last 300 lines are saved next to each log you save.
 
+## DBLE off at cuts (test) — XGIMI TITAN
+
+**What it fixes.** With DBLE on High, the TITAN dims its laser in dark scenes. When a film cuts from a dark shot to a bright one, DBLE needs about a second to bring the laser back up, and until it has, the bright shot's highlights clip (a bright window or curtain shows as a flat white patch for the first moments).
+
+**What it does.** The player sees the cut coming in its look-ahead, switches the projector's DBLE **off** just before the cut, and switches it back **on** once the bright shot is running. Everywhere else DBLE stays on, including dark scenes with small bright lights.
+
+**Tested:** TITAN Noir Max on Lumen OS with DBLE High, judged by eye at 24p, Media Player. **Not tested yet:** stock XGIMI firmware, DBLE Low, other frame rates. Not for the Valerion, and not for the Video Processor (it has no look-ahead).
+
+### Set it up
+1. Connect the player to the TITAN: steps 1 and 2 of **Laser off on black (FFTB)** above (ADB over network on, **Laser projector: TITAN**, and the **Laser off (ADB test)** works). Laser off on black itself can be on or off.
+2. On the projector, set **DBLE** to **High**.
+3. On the **ClipGuard** tab, set **Projector** to **Titan Noir Max DBLE High (Predictive)**.
+4. On the **ClipGuard** tab, set **Look-ahead (Media Player)** to **Ultra High Performance**.
+5. In **Picture › Display & Output**, set **DBLE off at cuts (TITAN)** to **On**.
+6. Play a film. Keep the projector's menus closed and don't press keys on its remote while you check: any on-screen display on the TITAN turns DBLE off by itself.
+
+### The two timing settings
+- **DBLE off early by: 22 frames** (default, and the most the look-ahead allows). How many frames before the bright shot DBLE is told to switch off. The TITAN takes about 0.6 s to answer, so the full 22 is the place to start. Lower it only if you see the dark shot lift before the cut.
+- **DBLE back on after: 32 frames** (default; 1.3 s at 24p, the time DBLE itself takes to bring the laser up). How many frames into the bright shot DBLE is told to switch back on. Raise it if the picture dips when DBLE comes back.
+
+### Good to know
+- The info banner shows **DBLE off (cut)** while DBLE is off.
+- A cut is picked up when the coming shot needs at least 10% more laser than DBLE has ready.
+- The DBLE level set in the projector (High) is not changed, only on and off.
+- DBLE is switched back on when you pause, open a menu, seek, stop or close the player, and once each time the player connects to the TITAN.
+- With a look-ahead shorter than Ultra High Performance, DBLE can be switched off at most 10 frames early, which is usually too late.
+- Every switch is written to `laser.log`.
+
 ## Mouse
 
 - Pointing at a tab, cover, row or button selects it; a click opens it (a setting with

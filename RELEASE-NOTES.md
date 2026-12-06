@@ -1,4 +1,25 @@
-**ClipGuard Media Player 1.10.1.** Download **ClipGuard Media Player Setup 1.10.1.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.11.0.** Download **ClipGuard Media Player Setup 1.11.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.11.0: DBLE off at cuts (XGIMI TITAN, test)
+
+With DBLE on High, a cut from a dark shot to a bright one clips the bright shot's highlights for about a second, until DBLE has brought the laser back up. The player now sees such a cut coming, switches the TITAN's DBLE off just before it and back on once the bright shot is running. Everywhere else DBLE stays on.
+
+**How to use it**
+1. Connect the player to the TITAN as for laser off on black (README, steps 1 and 2: ADB over network on, Laser projector: TITAN).
+2. Projector: DBLE on **High**.
+3. ClipGuard tab: **Projector = Titan Noir Max DBLE High (Predictive)** and **Look-ahead (Media Player) = Ultra High Performance**.
+4. Picture › Display & Output: **DBLE off at cuts (TITAN) = On**.
+
+**Settings**
+- **DBLE off early by:** default **22 frames**, the most the look-ahead allows. Lower it only if the dark shot lifts before the cut.
+- **DBLE back on after:** default **32 frames** (1.3 s at 24p). Raise it if the picture dips when DBLE comes back.
+
+**Good to know**
+- Off by default. Media Player only (not the Video Processor), TITAN only.
+- The banner shows **DBLE off (cut)** while DBLE is off. DBLE goes back on for pause, menus, seeking, stop and when the player closes.
+- Keep the projector's own menus closed while checking: any on-screen display on the TITAN turns DBLE off by itself.
+- Tested on a TITAN Noir Max running Lumen OS, DBLE High, by eye, at 24p. Stock firmware, DBLE Low and other frame rates: not yet tested.
+- Full instructions: README, "DBLE off at cuts".
 
 ## New in 1.10.1: a much better laser switch for the Valerion
 
