@@ -188,7 +188,7 @@ Turns the projector's light off on black screens and back on when the picture re
 2. Make sure the projector and the PC are on the same network.
 
 ### 2. Connect (once)
-1. Go to **Picture › Display & Output**.
+1. Go to **Picture › Laser off on black**.
 2. Set **Laser projector** to **TITAN** or **Valerion**. Changing it searches the network for that projector.
 3. **Projector address** shows **Auto**. Press **Enter** to find the projector; it shows the address it found and remembers it. (To fix it to one address instead, put `TitanAdbIp=<address>` in the `[MediaPlayer]` part of clipguard.ini.)
    - The first time, the player downloads Google's adb tool (a few MB) into `%LOCALAPPDATA%\ClipGuard\adb`. It is not part of the installer.
@@ -198,7 +198,7 @@ Turns the projector's light off on black screens and back on when the picture re
 
 ### 3. Media Player settings
 1. Set **Laser off on black (Media Player)** to **On**.
-2. On the **ClipGuard** tab, set **Look-ahead (Media Player)** to **Ultra High Performance**. The banner should show **Ultra High Performance**. This holds the picture about 1 second so ClipGuard can see each black, and each return of the picture, before you do. It uses about 0.6–1.2 GB more video memory at 4K.
+2. In **Picture › ClipGuard**, set **Look-ahead (Media Player)** to **Ultra High Performance**. The banner should show **Ultra High Performance**. This holds the picture about 1 second so ClipGuard can see each black, and each return of the picture, before you do. It uses about 0.6–1.2 GB more video memory at 4K.
 3. Leave the rest at their defaults to start:
    - **Laser on early by (Media Player): 12 frames** (about 0.5 s at 24p). How many frames before the picture returns the light is told to come back on. If the first moment of a scene after a black is dark, press **Right** to raise it. If the light comes back while the screen is still black, press **Left** to lower it.
    - **Laser off timing (Media Player): 0 frames**, so the light goes off on the first black frame. **Right** = earlier, **Left** = later. If the end of a scene goes dark just before a black, press **Left**.
@@ -247,9 +247,9 @@ Both turn the light off on black. The difference is how far ahead each can see.
 ### Set it up
 1. Connect the player to the TITAN: steps 1 and 2 of **Laser off on black (FFTB)** above (ADB over network on, **Laser projector: TITAN**, and the **Laser off (ADB test)** works). Laser off on black itself can be on or off.
 2. On the projector, set **DBLE** to **High**.
-3. On the **ClipGuard** tab, set **Projector** to **Titan Noir Max DBLE High (Predictive)**.
-4. On the **ClipGuard** tab, set **Look-ahead (Media Player)** to **Ultra High Performance**.
-5. In **Picture › Display & Output**, set **DBLE off at cuts (TITAN)** to **On**.
+3. In **Picture › ClipGuard**, set **Projector** to **Titan Noir Max DBLE High (Predictive)**.
+4. In **Picture › ClipGuard**, set **Look-ahead (Media Player)** to **Ultra High Performance**.
+5. In **Picture › DBLE (TITAN)**, set **DBLE off at cuts (TITAN)** to **On**.
 6. Play a film. Keep the projector's menus closed and don't press keys on its remote while you check: any on-screen display on the TITAN turns DBLE off by itself.
 
 ### The two timing settings
@@ -263,6 +263,38 @@ Both turn the light off on black. The difference is how far ahead each can see.
 - DBLE is switched back on when you pause, open a menu, seek, stop or close the player, and once each time the player connects to the TITAN.
 - With a look-ahead shorter than Ultra High Performance, DBLE can be switched off at most 10 frames early, which is usually too late.
 - Every switch is written to `laser.log`.
+
+## DBLE only in dark scenes (test) — XGIMI TITAN
+
+**What it fixes.** DBLE is there to deepen black in dark scenes. In brighter scenes it still dims the laser, where it only gets in the way of the picture.
+
+**What it does.** The player keeps the projector's DBLE **on only in dark scenes** and switches it **off everywhere else**. While DBLE is off there is no clipping to fight, so ClipGuard is idle.
+
+### Set it up
+1. Do the set-up for **DBLE off at cuts** above (steps 1 to 4: the TITAN connection, DBLE on High, Projector Titan Noir Max DBLE High (Predictive), Look-ahead on).
+2. In **Picture › DBLE (TITAN)**, set **DBLE only in dark scenes (TITAN)** to **On**. It can be on together with DBLE off at cuts.
+
+### The one setting: Dark scene below
+- The info banner shows a number called **DBLE level** (0 to 255) while a film plays. It is the level of the brightest 0.05% of the picture, the same thing DBLE itself goes by; lights smaller than that are ignored.
+- Under the **Dark scene below** value the scene counts as dark and DBLE is on. At or over it DBLE is off.
+- **Default 120**, on the safe side: DBLE stays on in more scenes. Steps of 5, from 5 to 250.
+- **To set it for your taste:** play scenes you would call really dark and scenes you would not, read DBLE level on the banner for each, and put the value between them. Lower means DBLE is on in fewer scenes.
+
+### Good to know
+- DBLE goes off only after the picture has stayed at or over the line for **3 seconds**, so a dark scene that passes a window keeps DBLE on. It comes back on after about **1 second** under the line.
+- The banner shows **DBLE on (dark: under 120)** or **DBLE off (not dark: 120 or more)**, and **ClipGuard idle (DBLE off)** while DBLE is off.
+- DBLE is switched back on when you pause, open a menu, seek, stop or close the player.
+- Keep the projector's own menus closed while checking: any on-screen display on the TITAN turns DBLE off by itself.
+- Tested on a TITAN Noir Max on Lumen OS with DBLE High, by eye, at 24p, Media Player. Not for the Video Processor or the Valerion.
+
+## Finding your way around (1.12.0)
+
+- **Home, Movies and TV Shows:** a panel at the top stays in place and shows the chosen title (its backdrop, title, year, running time, time left and summary). Only the covers under it move. On Home, Down and Up change the row.
+- **A to Z:** on Movies and TV Shows a strip of letters (# then A to Z) sits between the panel and the covers. Press Up from the covers to move onto it, Left / Right to pick a letter (the covers jump to its first title as you go), Down or OK to return to the covers. Letters with no titles are greyed and skipped. Using the strip sorts the list by title.
+- **Picture:** the sections are listed down the left in groups (Picture, ClipGuard, Screen, Projector, Playback) and the chosen section's settings are on the right. OK or Right opens a section, Back returns to the list.
+- **ClipGuard's settings** are in Picture now, as the sections **ClipGuard** and **Guard & Hot spot**. There is no separate ClipGuard tab.
+- **What used to be "Display & Output"** is split into **Laser off on black**, **DBLE (TITAN)**, **Motion & Frame Rate**, **Output** and **Tests & Info**.
+- **Look:** a new theme, Slate, is switched on once when 1.12.0 first starts; Settings › Theme changes it back.
 
 ## Mouse
 

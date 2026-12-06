@@ -1,14 +1,37 @@
-**ClipGuard Media Player 1.11.0.** Download **ClipGuard Media Player Setup 1.11.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.12.0.** Download **ClipGuard Media Player Setup 1.12.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
 
-## New in 1.11.0: DBLE off at cuts (XGIMI TITAN, test)
+## New in 1.12.0
+
+**A new look**
+- Home, Movies and TV Shows: a panel at the top stays in place and shows the chosen title (backdrop, title, year, running time, time left, summary). Only the covers under it move.
+- An **A to Z strip** on Movies and TV Shows: Up from the covers, Left / Right to pick a letter, Down or OK to go back to the covers.
+- Menus: a new theme (Slate), the Inter font, rounded rows, smoother text. Settings › Theme changes the theme back.
+- Info banner: a rounded bar with pill badges and plain headings.
+
+**Menus reorganised** (nothing renamed or removed)
+- ClipGuard's settings moved into **Picture**, as the sections **ClipGuard** and **Guard & Hot spot**. The ClipGuard tab is gone.
+- "Display & Output" is split into **Laser off on black**, **DBLE (TITAN)**, **Motion & Frame Rate**, **Output** and **Tests & Info**.
+- Picture lists its sections down the left, with the chosen section's settings on the right.
+
+**DBLE only in dark scenes (XGIMI TITAN, test)**
+The player keeps the TITAN's DBLE on only in dark scenes and switches it off everywhere else, where DBLE only gets in the way.
+1. Set up as for DBLE off at cuts (below): the TITAN connection, DBLE on High, Projector = Titan Noir Max DBLE High (Predictive), Look-ahead on.
+2. Picture › DBLE (TITAN): **DBLE only in dark scenes (TITAN) = On**.
+3. **Dark scene below** (default **120**): the banner shows a live **DBLE level** (0 to 255). Under this value DBLE is on; at or over it DBLE is off. To tune it, read DBLE level in scenes you call really dark and in scenes you do not, and set the value between them.
+- DBLE goes off after 3 seconds of a brighter scene and comes back about 1 second into a dark one.
+- The banner shows DBLE on / off, and "ClipGuard idle (DBLE off)" while DBLE is off.
+- Off by default. Media Player only, TITAN only. Tested on a TITAN Noir Max on Lumen OS, DBLE High, by eye, at 24p.
+- Full instructions: README, "DBLE only in dark scenes".
+
+## Also new since 1.10.1 (1.11.0, not announced separately): DBLE off at cuts (XGIMI TITAN, test)
 
 With DBLE on High, a cut from a dark shot to a bright one clips the bright shot's highlights for about a second, until DBLE has brought the laser back up. The player now sees such a cut coming, switches the TITAN's DBLE off just before it and back on once the bright shot is running. Everywhere else DBLE stays on.
 
 **How to use it**
 1. Connect the player to the TITAN as for laser off on black (README, steps 1 and 2: ADB over network on, Laser projector: TITAN).
 2. Projector: DBLE on **High**.
-3. ClipGuard tab: **Projector = Titan Noir Max DBLE High (Predictive)** and **Look-ahead (Media Player) = Ultra High Performance**.
-4. Picture › Display & Output: **DBLE off at cuts (TITAN) = On**.
+3. Picture › ClipGuard: **Projector = Titan Noir Max DBLE High (Predictive)** and **Look-ahead (Media Player) = Ultra High Performance**.
+4. Picture › DBLE (TITAN): **DBLE off at cuts (TITAN) = On**.
 
 **Settings**
 - **DBLE off early by:** default **22 frames**, the most the look-ahead allows. Lower it only if the dark shot lifts before the cut.

@@ -1598,10 +1598,11 @@ namespace ClipGuard
 
         // The tab's rows: the F7 rows (Upscaler is on the Picture tab, View and Menu stay in F7),
         // with the two look-aheads.
-        static readonly int[] TabRows = { 0, 17, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, -1, -2, 16 };
-        static readonly string[] TabRowNames = { "ClipGuard", "Projector", "Strength", "Fix shape", "Fix starts below", "Full effect below",
+        static readonly int[] TabRows = { 0, 17, -1, -2, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16 };   // 2.172.0: the look-aheads right after Projector
+        static readonly string[] TabRowNames = { "ClipGuard", "Projector", "Look-ahead (Media Player)", "Look-ahead (Video Processor)",
+            "Strength", "Fix shape", "Fix starts below", "Full effect below",
             "Highlight start", "Colour protect", "Text skip", "Hot spot", "Hot spot below", "Hot spot mask", "Graded spot", "Dim fire", "Grid",
-            "Look-ahead (Media Player)", "Look-ahead (Video Processor)", "Dither pattern" };
+            "Dither pattern" };
         public int TabRowCount() { return TabRows.Length; }
         public string TabRowName(int i) { return TabRowNames[i]; }
 

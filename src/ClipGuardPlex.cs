@@ -618,14 +618,15 @@ namespace ClipGuard
         // highlight; focus always has a white outline as well.
         static Color Bg = Color.FromArgb(14, 15, 18), Grey = Color.FromArgb(167, 171, 179), Card = Color.FromArgb(34, 37, 43),
             Yellow = Color.FromArgb(255, 212, 0), Dim = Color.FromArgb(42, 45, 51);
-        static readonly string[] ThemeNames = { "Midnight", "Cinema", "Ocean", "Graphite", "High Contrast" };
+        static readonly string[] ThemeNames = { "Midnight", "Cinema", "Ocean", "Graphite", "High Contrast", "Slate" };   // 2.173.0: + Slate (the new look)
         static readonly Color[][] Themes = {
             // background, card, dim, grey text, highlight
             new[] { Color.FromArgb(14, 15, 18), Color.FromArgb(34, 37, 43), Color.FromArgb(42, 45, 51), Color.FromArgb(167, 171, 179), Color.FromArgb(255, 212, 0) },
             new[] { Color.FromArgb(10, 6, 6), Color.FromArgb(72, 18, 22), Color.FromArgb(52, 22, 24), Color.FromArgb(196, 172, 172), Color.FromArgb(255, 212, 0) },
             new[] { Color.FromArgb(6, 12, 24), Color.FromArgb(22, 44, 82), Color.FromArgb(28, 40, 64), Color.FromArgb(168, 184, 208), Color.FromArgb(240, 244, 255) },
             new[] { Color.FromArgb(12, 12, 12), Color.FromArgb(40, 40, 40), Color.FromArgb(50, 50, 50), Color.FromArgb(160, 160, 160), Color.FromArgb(236, 236, 236) },
-            new[] { Color.FromArgb(0, 0, 0), Color.FromArgb(22, 22, 22), Color.FromArgb(70, 70, 70), Color.FromArgb(220, 220, 220), Color.FromArgb(255, 220, 0) } };
+            new[] { Color.FromArgb(0, 0, 0), Color.FromArgb(22, 22, 22), Color.FromArgb(70, 70, 70), Color.FromArgb(220, 220, 220), Color.FromArgb(255, 220, 0) },
+            new[] { Color.FromArgb(13, 16, 22), Color.FromArgb(21, 26, 34), Color.FromArgb(30, 38, 51), Color.FromArgb(169, 178, 192), Color.FromArgb(90, 169, 255) } };
         static int themeIdx;
         static void ApplyTheme(int i)
         {
@@ -660,8 +661,8 @@ namespace ClipGuard
         // 2.64.0: the Player has Video Processor (capture) and Picture (its own settings) tabs.
 #if PLAYER
         // 2.73.0: Power, the only way to close the player (or shut the PC down).
-        const int TabTV = 2, TabVP = 3, TabPicture = 4, TabClipGuard = 5, TabSettings = 6, TabPower = 7, TabCount = 8;
-        static readonly string[] TabNames = { "Home", "Movies", "TV Shows", "Video Processor", "Picture", "ClipGuard", "Settings", "Power" };
+        const int TabTV = 2, TabVP = 3, TabPicture = 4, TabClipGuard = -1, TabSettings = 5, TabPower = 6, TabCount = 7;   // 2.174.0: ClipGuard is two sections of Picture now, not a tab
+        static readonly string[] TabNames = { "Home", "Movies", "TV Shows", "Video Processor", "Picture", "Settings", "Power" };
 #else
         const int TabTV = -1, TabVP = -1, TabPicture = -1, TabClipGuard = -1, TabSettings = 2, TabPower = -1, TabCount = 3;
         static readonly string[] TabNames = { "Home", "Movies", "Settings" };
@@ -743,6 +744,7 @@ namespace ClipGuard
             try { Directory.CreateDirectory(cacheDir); } catch (Exception) { }
 
             int th;
+            if (Ini("ThemeLook", "") != "2") { SetIni("Theme", "5"); SetIni("ThemeLook", "2"); }   // 2.173.0: the new look once (Slate); Settings > Theme still changes it
             ApplyTheme(int.TryParse(Ini("Theme", "0"), NumberStyles.Integer, CultureInfo.InvariantCulture, out th) ? th : 0);   // 2.75.0
             ApplyLowLatency();   // 1.1.0
             BackColor = Bg;
@@ -891,6 +893,10 @@ namespace ClipGuard
         // each frame as it enters the hold; ClipGuard's own model sees 10 frames ahead with a shorter hold).
         // Back on after: frames after it (0-72; 32 = DBLE's own 1.3 s rise at 24p).
         bool DbleCut() { return Ini("DbleCut", "0") == "1"; }
+        // 2.171.0: DBLE only in dark scenes (TITAN, test): DBLE is on only while the banner's DBLE level stays under the
+        // threshold (ViewShared.dbleDark); the renderer decides, the loop switches DBLE the same way as for cuts.
+        bool DbleDark() { return Ini("DbleDark", "0") == "1"; }
+        int DbleDarkBelow() { int v; return int.TryParse(Ini("DbleDarkBelow", "120"), out v) && v >= 5 && v <= 250 ? v : 120; }   // 2.171.1: default 120 (was 65)
         int DbleCutLead() { int v; return int.TryParse(Ini("DbleCutLead", "22"), out v) && v >= 0 && v <= 22 ? v : 22; }
         int DbleCutBack() { int v; return int.TryParse(Ini("DbleCutBack", "32"), out v) && v >= 0 && v <= 72 ? v : 32; }
         static string FramesMs(int f) { return f + (f == 1 ? " frame" : " frames") + "  (" + Math.Round(f * 1000 / 23.976).ToString(CultureInfo.InvariantCulture) + " ms at 24p)"; }
@@ -1023,7 +1029,7 @@ namespace ClipGuard
             {
                 try
                 {
-                    if (DateTime.Now >= nextIni) { nextIni = DateTime.Now.AddMilliseconds(500); titan = LaserMode() == 1 || LaserVp(); dble = DbleCut() && LaserDevice() == 0; }   // 1.9.0: either switch
+                    if (DateTime.Now >= nextIni) { nextIni = DateTime.Now.AddMilliseconds(500); titan = LaserMode() == 1 || LaserVp(); dble = (DbleCut() || DbleDark()) && LaserDevice() == 0; }   // 1.9.0: either switch
                     // the gate: a film playing, not paused, nothing over it
                     laserGateOpen = titan && ((playing != null && LaserMode() == 1) || (capturing && LaserVp())) && !paused && !OverlayWanted();   // 1.9.0: + Video Processor, separate switches
                     if ((titan || dble) && !TitanLaser.Ready && !laserBusy && DateTime.Now >= nextOpen)   // 1.11.0: + DBLE off at cuts
@@ -1427,6 +1433,7 @@ namespace ClipGuard
                 viewAcc.Write(564, DbleCut() && LaserDevice() == 0 ? 1 : 0);   // 1.11.0: ViewShared.dbleCut, dbleLead, dbleBack
                 viewAcc.Write(568, DbleCutLead());
                 viewAcc.Write(572, DbleCutBack());
+                viewAcc.Write(576, DbleDark() && LaserDevice() == 0 ? DbleDarkBelow() : 0);   // 1.12.0: ViewShared.dbleDark
                 LaserStart();   // 1.8.0: always (it also reads the renderer's hold for the sound); the TITAN only when laser off on black is on
                 viewAcc.Write(192, RifeUp());   // 1.3.0: the made frame's upscale: 0 Lanczos, 1 RAVU-Zoom-AR
                 WriteGamut(viewAcc);   // 1.3.0
@@ -2845,7 +2852,7 @@ namespace ClipGuard
             {
                 float y = 150 + i * 88;
                 RectangleF r = new RectangleF(96, y, 1728, 70);
-                using (SolidBrush b = new SolidBrush(Card)) g.FillRectangle(b, r);
+                FillCard(g, r);
                 Txt(g, rows[i][0], 26, true, Color.White, 126, y + 18);
                 Txt(g, rows[i][1], 24, false, Grey, 720, y + 20);
                 { int ii = i; Hit(r, delegate { navFocus = false; pwrIdx = ii; }); }   // 0.9.2: mouse
@@ -2903,6 +2910,29 @@ namespace ClipGuard
         }
 
         const int Cols = 7;
+        // 2.176.0: the A to Z strip over the Movies / TV Shows covers: # then A-Z; Up from the first row of covers moves
+        // onto it, Left / Right picks a letter that has titles (the covers jump there), Down or OK returns to the covers.
+        bool azFocus;
+        int azIdx;
+        static int AzOf(Movie m)
+        {
+            string t = SortTitle(m.Title ?? "");
+            if (t.Length == 0) return 0;
+            char ch = char.ToUpperInvariant(t[0]);
+            return ch >= 'A' && ch <= 'Z' ? 1 + (ch - 'A') : 0;
+        }
+        static int AzFirst(List<Movie> v, int letter)
+        {
+            for (int i = 0; i < v.Count; i++) if (AzOf(v[i]) == letter) return i;
+            return -1;
+        }
+        void AzJump(int letter)   // the mouse: the list by title, then the first title of the letter
+        {
+            bool tv = scr == Screen2.Shows;
+            if (SortModeOf(tv) != 0) SetIni(SortKeyName(tv), "0");
+            int at = AzFirst(GL(), letter);
+            if (at >= 0) { GIdx = at; azIdx = letter; }
+        }
 
         // 2.68.0: the grid shows the films or the TV shows.
         List<Movie> GL() { return SortedView(scr == Screen2.Shows); }
@@ -3008,7 +3038,30 @@ namespace ClipGuard
         bool GridKey2(Keys k, List<Movie> movies, ref int gridIdx)
         {
             int n = movies.Count;
-            if (k == Keys.Up) { if (gridIdx < Cols) navFocus = true; else gridIdx -= Cols; }
+            if (azFocus)   // 2.176.0: on the A to Z strip
+            {
+                if (k == Keys.Up) { azFocus = false; navFocus = true; }
+                else if (k == Keys.Down || k == Keys.Enter) azFocus = false;
+                else if (k == Keys.Left || k == Keys.Right)
+                {
+                    List<Movie> v = movies;
+                    if (SortMode() != 0) { SetIni(SortKeyName(scr == Screen2.Shows), "0"); v = GL(); }   // letters need the list by title
+                    int dir = k == Keys.Left ? -1 : 1;
+                    for (int j = azIdx + dir; j >= 0 && j < 27; j += dir)
+                    {
+                        int at = AzFirst(v, j);
+                        if (at >= 0) { azIdx = j; gridIdx = at; break; }
+                    }
+                }
+                else return false;
+                return true;
+            }
+            if (k == Keys.Up)
+            {
+                if (gridIdx >= Cols) gridIdx -= Cols;
+                else if (n > 0) { azFocus = true; azIdx = AzOf(movies[Math.Min(gridIdx, n - 1)]); }   // 2.176.0: first the A to Z strip, then the tabs
+                else navFocus = true;
+            }
             else if (k == Keys.Down) { if (gridIdx + Cols < n) gridIdx += Cols; else if (gridIdx / Cols < (n - 1) / Cols) gridIdx = n - 1; }
             else if (k == Keys.Left) gridIdx = Math.Max(0, gridIdx - 1);
             else if (k == Keys.Right) gridIdx = Math.Min(Math.Max(0, n - 1), gridIdx + 1);
@@ -4489,7 +4542,7 @@ namespace ClipGuard
             VpPoll(false);
             Txt(g, "Signal:  " + vpSigText, 24, false, vpSigOk ? Color.White : Grey, 96, 368);
             RectangleF r = new RectangleF(96, 450, 520, 80);
-            using (SolidBrush b = new SolidBrush(Card)) g.FillRectangle(b, r);
+            FillCard(g, r);
             Txt(g, "Start   (Enter or F4)", 28, true, Color.White, 126, 472);
             if (!navFocus) Focus(g, r);
             Txt(g, "While it runs:  F7 ClipGuard menu,   I  info,   Media Player button (Ctrl+M) or F4  library.", 22, false, Grey, 96, 580);
@@ -4590,9 +4643,31 @@ namespace ClipGuard
         {
             List<int> l = new List<int>();
             for (int i = 0; i < UnpluggedSettings.Sections.Length; i++)
+            {
                 if (i != 1 || UnpluggedSettings.SectionRows(i).Count > 0) l.Add(i);
+                if (i == 4) { l.Add(SecCg); l.Add(SecCg2); }   // 2.174.0: ClipGuard's rows, after the picture sections
+            }
             return l;
         }
+        // 2.174.0: the ClipGuard tab's rows as two sections of Picture (the rows are the host's tab rows, by their place there)
+        const int SecCg = 100, SecCg2 = 101;
+        static readonly int[] CgRowsA = { 0, 1, 2, 3, 16, 17 };                              // ClipGuard, Projector, the two look-aheads, Grid, Dither pattern
+        static readonly int[] CgRowsB = { 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };      // Strength ... Dim fire
+        int[] CgRows(int sec)
+        {
+            IPlayerHost h = PHost;
+            int n = h != null ? h.TabRowCount() : 0;
+            List<int> l = new List<int>();
+            foreach (int i in (sec == SecCg ? CgRowsA : CgRowsB)) if (i < n) l.Add(i);
+            return l.ToArray();
+        }
+        static string PicSecName(int sec) { return sec == SecCg ? "ClipGuard" : (sec == SecCg2 ? "Guard & Hot spot" : UnpluggedSettings.Sections[sec]); }
+        static string PicSecHelp(int sec)
+        {
+            return sec == SecCg ? "ClipGuard on or off, the projector model, the look-aheads, grid and dither."
+                : (sec == SecCg2 ? "The guard's strength and shape, and the hot spot rules." : UnpluggedSettings.SectionHelpOf(sec));
+        }
+        static string PicGroup(int sec) { return sec >= SecCg ? "CLIPGUARD" : (sec <= 4 ? "PICTURE" : (sec <= 7 ? "SCREEN" : (sec <= 9 ? "PROJECTOR" : "PLAYBACK"))); }
 
         bool PictureKey(Keys k)
         {
@@ -4603,6 +4678,17 @@ namespace ClipGuard
                 if (k == Keys.Up) { if (picIdx == 0) navFocus = true; else picIdx--; }
                 else if (k == Keys.Down) picIdx = Math.Min(n - 1, picIdx + 1);
                 else if (k == Keys.Enter || k == Keys.Right) { picSec = secs[Math.Max(0, Math.Min(n - 1, picIdx))]; picIdx = 0; }
+                else return false;
+                Invalidate();
+                return true;
+            }
+            if (picSec >= SecCg)   // 2.174.0: ClipGuard's rows
+            {
+                IPlayerHost h = PHost;
+                int[] cr = CgRows(picSec);
+                if (k == Keys.Up) { if (picIdx == 0) { picIdx = Math.Max(0, PicSections().IndexOf(picSec)); picSec = -1; } else picIdx--; }
+                else if (k == Keys.Down) picIdx = Math.Min(Math.Max(0, cr.Length - 1), picIdx + 1);
+                else if ((k == Keys.Left || k == Keys.Right || k == Keys.Enter) && h != null && picIdx < cr.Length) h.TabRowStep(cr[picIdx], k == Keys.Left ? -1 : 1);
                 else return false;
                 Invalidate();
                 return true;
@@ -4625,6 +4711,8 @@ namespace ClipGuard
                 else if (key == "!rife") { SetRifePct((RifePct() + (dir < 0 ? 100 : 5)) % 105); }   // 1.3.0: 5% steps
                 else if (key == "!chroma") { if (k == Keys.Enter) ChromaTest.Open(this); }   // 1.3.0
                 else if (key == "!laser") { SetIni("LaserOff", LaserMode() == 1 ? "0" : "1"); PublishView(); }   // 1.8.0 (1.9.0: Media Player on / off)
+                else if (key == "!dbledark") { SetIni("DbleDark", DbleDark() ? "0" : "1"); PublishView(); }   // 2.171.0
+                else if (key == "!dbledarkbelow") { SetIni("DbleDarkBelow", Math.Max(5, Math.Min(250, DbleDarkBelow() + (dir < 0 ? -5 : 5))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.171.0
                 else if (key == "!laserlead") { SetIni(LK("LaserOnFrames"), Math.Max(0, Math.Min(23, LaserOnFrames() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0: frames
                 else if (key == "!lasermin") { SetIni(LK("LaserOffFramesMp"), Math.Max(-12, Math.Min(24, LaserOffFramesMp() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0: frames
                 else if (key == "!lasershort") { int[] st = { 0, 200, 300, 400, 500, 600 }; int i = Array.IndexOf(st, LaserShort()); if (i < 0) i = 2; i = (i + (dir < 0 ? st.Length - 1 : 1)) % st.Length; SetIni("LaserShort", st[i].ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0
@@ -4711,6 +4799,8 @@ namespace ClipGuard
             if (key == "!dblecut") return !DbleCut() ? "Off" : (LaserDevice() == 0 ? "On" : "On (needs Laser projector TITAN)");   // 1.11.0
             if (key == "!dblecutlead") return FramesMs(DbleCutLead());
             if (key == "!dblecutback") return FramesMs(DbleCutBack());
+            if (key == "!dbledark") return !DbleDark() ? "Off" : (LaserDevice() == 0 ? "On" : "On (needs Laser projector TITAN)");   // 2.171.0
+            if (key == "!dbledarkbelow") return "DBLE level " + DbleDarkBelow() + "  (" + Math.Round(DbleDarkBelow() * 100 / 255.0).ToString(CultureInfo.InvariantCulture) + "%)";   // 2.171.0
             if (key == "!laservp") return LaserVp() ? "On (" + PjName + ")" : "Off";   // 1.9.0
             if (key == "!laseroffvp") return LaserFramesText(LaserOffVp());   // 1.9.0
             if (key == "!laseradb") return laserState.Length > 0 ? laserState : "Press Enter: light off for 2 s, then on";
@@ -4745,50 +4835,87 @@ namespace ClipGuard
             return "";
         }
 
+        // 2.173.0: the sections stay down the left side; the rows of the section (the highlighted one while
+        // the focus is in the list) are on the right. Keys as before: Enter / Right opens the section, Back
+        // or Up from its first row returns to the list. 2.174.0: group headings in the list, ClipGuard's two
+        // sections, labels in regular weight (semibold on the focused row), values right-aligned, the help in a panel.
         void DrawPicture(Graphics g)
         {
-            const float rowH = 50;
-            int vis = 12;   // 1.2.0: was 13 (kHelpY)
-            if (picSec < 0)
+            const float rowH = 50, headH = 28;
+            const float listX = 96, listW = 360, paneX = 486, paneW = 1338;
+            int vis = 12;
+            List<int> secs = PicSections();
+            bool inList = picSec < 0;
+            int sec = inList ? secs[Math.Max(0, Math.Min(secs.Count - 1, picIdx))] : picSec;
+            int heads = 0;
+            for (int i = 0; i < secs.Count; i++) if (i == 0 || PicGroup(secs[i]) != PicGroup(secs[i - 1])) heads++;
+            float pitch = Math.Min(rowH, (kHelpY - 20 - 124 - heads * headH) / Math.Max(1, secs.Count));
+            float rh = pitch - 4;
+            float ly = 124;
+            for (int i = 0; i < secs.Count; i++)
             {
-                List<int> secs = PicSections();
-                Txt(g, "Picture", 26, true, Color.White, 126, 128);
-                for (int i = 0; i < secs.Count; i++)
+                if (i == 0 || PicGroup(secs[i]) != PicGroup(secs[i - 1]))
                 {
-                    float y = 180 + i * (rowH + 6);
-                    RectangleF rr = new RectangleF(96, y, 1728, rowH);
-                    using (SolidBrush b = new SolidBrush(Card)) g.FillRectangle(b, rr);
-                    Txt(g, UnpluggedSettings.Sections[secs[i]], 22, true, Color.White, 126, y + 11);
-                    Txt(g, UnpluggedSettings.SectionHelpOf(secs[i]), 20, false, i == picIdx ? Color.White : Grey, 640, y + 13);
-                    { int ii = i; Hit(rr, delegate { navFocus = false; picIdx = ii; }); }
-                    if (!navFocus && i == picIdx) Focus(g, rr);
+                    Txt(g, PicGroup(secs[i]), 14, true, Grey, listX + 20, ly + 7);
+                    ly += headH;
                 }
-                TextBox(g, "Enter opens a section; Back returns here. Changes are used when a film or Video Processor next starts.", 20, false, Grey, new RectangleF(96, kHelpY, 1728, 90));
-                return;
+                float y = ly;
+                ly += pitch;
+                RectangleF rr = new RectangleF(listX, y, listW, rh);
+                bool cur = secs[i] == sec;
+                if (cur)
+                {
+                    using (SolidBrush b = new SolidBrush(Dim)) using (GraphicsPath pth = RoundRect(rr, 9)) g.FillPath(b, pth);
+                    using (SolidBrush b = new SolidBrush(Yellow)) g.FillRectangle(b, listX, y + 7, 4, rh - 14);
+                }
+                Txt(g, PicSecName(secs[i]), 19, cur, cur ? Color.White : Grey, listX + 20, y + (rh - 25) / 2);
+                { int ii = i; Hit(rr, delegate { navFocus = false; picSec = -1; picIdx = ii; }); }
+                if (!navFocus && inList && i == picIdx) Focus(g, rr);
             }
-            List<int> rows = UnpluggedSettings.SectionRows(picSec);
-            Txt(g, "Picture  ›  " + UnpluggedSettings.Sections[picSec], 26, true, Color.White, 126, 128);
-            if (rows.Count == 0)
+            bool cg = sec >= SecCg;
+            IPlayerHost host2 = PHost;
+            int[] cgRows = cg ? CgRows(sec) : new int[0];
+            List<int> rows = cg ? new List<int>() : UnpluggedSettings.SectionRows(sec);
+            int count = cg ? cgRows.Length : rows.Count;
+            Txt(g, PicSecName(sec), 28, true, Color.White, paneX + 4, 124);
+            using (GraphicsPath hp = RoundRect(new RectangleF(96, kHelpY - 10, 1728, 106), 12)) using (SolidBrush hb = new SolidBrush(Card)) g.FillPath(hb, hp);
+            RectangleF helpR = new RectangleF(122, kHelpY + 2, 1676, 90);
+            if (count == 0)
             {
-                Txt(g, "The Unplugged tone curve has no settings of its own (GT7 Adapt has).", 22, false, Grey, 126, 190);
+                TextBox(g, cg ? "ClipGuard's settings are not available." : "The Unplugged tone curve has no settings of its own (GT7 Adapt has).", 20, false, Grey, helpR);
                 return;
             }
-            int first = Math.Max(0, Math.Min(picIdx - vis / 2, rows.Count - vis));
-            for (int r = 0; r < vis && first + r < rows.Count; r++)
+            int at = inList ? 0 : Math.Min(picIdx, count - 1);
+            int first = Math.Max(0, Math.Min(at - vis / 2, count - vis));
+            Font vf = FontC(22, false);
+            for (int r = 0; r < vis && first + r < count; r++)
             {
                 int i = first + r;
-                UnpluggedSettings.PRow p = UnpluggedSettings.PRows[rows[i]];
-                string val = p.Key.StartsWith("!") ? PlayerRowValue(p.Key) : UnpluggedSettings.ValueOf(rows[i]);
+                string label, val;
+                if (cg) { label = host2.TabRowName(cgRows[i]); val = host2.TabRowValue(cgRows[i]); }
+                else
+                {
+                    UnpluggedSettings.PRow p = UnpluggedSettings.PRows[rows[i]];
+                    label = p.Label;
+                    val = p.Key.StartsWith("!") ? PlayerRowValue(p.Key) : UnpluggedSettings.ValueOf(rows[i]);
+                }
                 float y = 180 + r * (rowH + 6);
-                RectangleF rr = new RectangleF(96, y, 1728, rowH);
-                using (SolidBrush b = new SolidBrush(Card)) g.FillRectangle(b, rr);
-                Txt(g, p.Label, 22, true, Color.White, 126, y + 11);
-                Txt(g, val, 22, false, i == picIdx ? Color.White : Grey, 820, y + 11);
-                { int ii = i; Hit(rr, delegate { navFocus = false; picIdx = ii; }); }
-                if (!navFocus && i == picIdx) Focus(g, rr);
+                RectangleF rr = new RectangleF(paneX, y, paneW, rowH);
+                FillCard(g, rr);
+                bool focus = !inList && i == picIdx;
+                Txt(g, label, 22, focus, Color.White, paneX + 26, y + 10);
+                float vw = g.MeasureString(val, vf).Width;
+                float vx = vw <= paneW - 640 ? paneX + paneW - 24 - vw : paneX + 580;   // right-aligned; a long value starts after the labels
+                Txt(g, val, 22, false, focus ? Color.White : Grey, vx, y + 10);
+                { int ii = i; int ss = sec; Hit(rr, delegate { navFocus = false; picSec = ss; picIdx = ii; }); }
+                if (!navFocus && focus) Focus(g, rr);
             }
-            string help = picIdx < rows.Count ? UnpluggedSettings.PRows[rows[picIdx]].Help : "";
-            TextBox(g, help + "   Left / Right changes it; Back: sections.", 20, false, Grey, new RectangleF(96, kHelpY, 1728, 90));
+            if (count > vis) Txt(g, (first + 1) + " - " + Math.Min(count, first + vis) + " of " + count, 18, false, Grey, paneX + paneW - 150, 134);
+            string help;
+            if (inList) help = PicSecHelp(sec) + "   Enter opens the section; Back returns here. Changes are used when a film or Video Processor next starts.";
+            else if (cg) help = (cgRows[at] < CgHelp.Length ? CgHelp[cgRows[at]] : "") + "   Left / Right changes it now; F7 shows the same settings while watching.";
+            else help = UnpluggedSettings.PRows[rows[at]].Help + "   Left / Right changes it; Back: sections.";
+            TextBox(g, help, 20, false, Grey, helpR);
         }
 
         // ---- 2.65.0: frame rate matching -----------------------------------------------------
@@ -5244,12 +5371,12 @@ namespace ClipGuard
         static readonly string[] CgHelp = {
             "ClipGuard on or off (F8 while watching).",
             "Universal (Reactive) works with any laser projector. Titan Noir Max DBLE High / Low (Predictive) predict the Titan's DBLE; set the projector's DBLE to the same mode.",
+            "Frames the picture is held back for films. The player delays the sound to match.",
+            "Frames the picture is held back for Video Processor. Off for games. Sound through the receiver: set that input's delay there to match; game sound through the capture card follows it by itself.",
             "How strongly highlights are protected.", "Normal or Anchor.", "Picture brightness where the fix begins.", "Picture brightness at and under which it is full.",
             "Where highlights start.", "0 = strongest channel, 1 = brightness.", "Holds off when this much of the highlights is bright text on black.",
             "Local cut on small, very bright spots (F10 while watching turns it off and on).", "No hot spots above this picture brightness.", "Patch or Pixel (only the light, feathered).",
             "Gentle dimming of small graded highlights.", "Yes: clearly orange or red lights (flames, candles) are dimmed too.", "The measuring grid.",
-            "Frames the picture is held back for films. The player delays the sound to match.",
-            "Frames the picture is held back for Video Processor. Off for games. Sound through the receiver: set that input's delay there to match; game sound through the capture card follows it by itself.",
             "Static keeps the fine dither pattern still; Temporal moves it every frame." };
 
         void DrawCgTab(Graphics g)
@@ -5264,7 +5391,7 @@ namespace ClipGuard
                 int i = first + r;
                 float y = 128 + r * (rowH + 6);
                 RectangleF rr = new RectangleF(96, y, 1728, rowH);
-                using (SolidBrush b = new SolidBrush(Card)) g.FillRectangle(b, rr);
+                FillCard(g, rr);
                 Txt(g, h.TabRowName(i), 22, true, Color.White, 126, y + 11);
                 Txt(g, h.TabRowValue(i), 22, false, i == cgIdx ? Color.White : Grey, 820, y + 11);
                 { int ii = i; Hit(rr, delegate { navFocus = false; cgIdx = ii; }); }
@@ -5421,7 +5548,7 @@ namespace ClipGuard
                 Movie e = episodes[i];
                 float y = 262 + r * (rowH + 6);
                 RectangleF rr = new RectangleF(x, y, 1360, rowH);
-                using (SolidBrush b = new SolidBrush(Card)) g.FillRectangle(b, rr);
+                FillCard(g, rr);
                 Txt(g, e.EpNum.ToString(CultureInfo.InvariantCulture), 24, true, Grey, x + 24, y + 17);
                 TextBox(g, e.Title, 24, true, Color.White, new RectangleF(x + 96, y + 17, 900, 36));
                 string right = e.ViewCount > 0 && e.Offset == 0 ? "Watched" : (e.Offset > 0 && e.Duration > 0 ? DurText(e.Duration - e.Offset) + " left" : (e.Duration > 0 ? DurText(e.Duration) : ""));
@@ -6637,7 +6764,7 @@ namespace ClipGuard
                 float ry = my + 110 + r * row;
                 RectangleF rr = new RectangleF(mx + 30, ry, mw - 60, row - 8);
                 bool sel = i == menuIdx && !menuOnTabs;
-                if (sel) using (SolidBrush b = new SolidBrush(Card)) g.FillRectangle(b, rr);
+                if (sel) FillCard(g, rr);
                 if (i == cur) Txt(g, "\u25CF", 22, false, Yellow, rr.X + 12, ry + 10);
                 TextBox(g, name, 26, i == cur, sel ? Color.White : Color.FromArgb(220, 222, 226), new RectangleF(rr.X + 48, ry + 6, rr.Width - 60, row - 10));
                 if (sel) Focus(g, rr);
@@ -7187,7 +7314,7 @@ namespace ClipGuard
                 public PRow Gt7() { Gt7Only = true; return this; }
             }
             public static readonly string[] Sections = { "HDR & Tone Mapping", "Curve Settings", "Zion ML Grade", "Enhancement", "Scaling",
-                "Geometry", "Non-Linear Stretch", "Calibration LUT", "Display & Output", "General" };
+                "Geometry", "Non-Linear Stretch", "Calibration LUT", "Laser off on black", "DBLE (TITAN)", "Motion & Frame Rate", "Output", "Tests & Info", "General" };   // 2.172.0: Display & Output split into five
             static readonly string[] SectionHelp = {
                 "Convert to SDR, tone curve, display target, exposure, gamut.",
                 "The tone curve's own settings (GT7 Adapt has them; the Unplugged curve has none).",
@@ -7197,9 +7324,13 @@ namespace ClipGuard
                 "Fit mode, fixed aspect, zoom and pan.",
                 "Non-linear stretch: fills a 2.39 picture onto the screen, for your anamorphic setup.",
                 "Calibrate a projector, and the LUT the picture uses.",
-                "Frame rate matching and how frames are presented.",
+                "The projector connection, and the light off on black for the Media Player and the Video Processor.",
+                "DBLE off at cuts, and DBLE only in dark scenes.",
+                "RIFE 48p and frame rate matching.",
+                "Output gamma and how frames are presented.",
+                "Chroma test and statistics.",
                 "What the player opens in; copy the settings from Unplugged again." };
-            const int S_HDR = 0, S_CURVE = 1, S_ZION = 2, S_ENH = 3, S_SCALE = 4, S_GEO = 5, S_NLS = 6, S_LUT = 7, S_OUT = 8, S_GEN = 9;
+            const int S_HDR = 0, S_CURVE = 1, S_ZION = 2, S_ENH = 3, S_SCALE = 4, S_GEO = 5, S_NLS = 6, S_LUT = 7, S_LASER = 8, S_DBLE = 9, S_MOTION = 10, S_OUT = 11, S_TEST = 12, S_GEN = 13;   // 2.172.0
             public static readonly PRow[] PRows = {
                 new PRow(S_HDR, "hdr.convertToSdr", "Convert to SDR", null, 0, "", "On: HDR is tone mapped to SDR for the projector. Off: HDR is sent as HDR."),
                 new PRow(S_HDR, "hdr.toneMapCurve", "Tone curve", new[] { "Unplugged", "GT7 Adapt" }, 0, "", "The HDR to SDR curve. GT7 Adapt has its own settings under Curve Settings."),
@@ -7311,30 +7442,32 @@ namespace ClipGuard
                 new PRow(S_LUT, "out.lutLevels", "Display levels", new[] { "From LUT", "Manual" }, 0, "", "From LUT: SDR display nits, Static nits and Display black are the white and black the calibration measured. Manual: your own values. Changing one of those rows switches to Manual."),
                 new PRow(S_LUT, "!caldir", "Calibration folder", null, 0, "", "Put .ccss corrections here (any name; the calibration lets you pick one). The LUTs and reports are saved here too."),
                 new PRow(S_OUT, "!gamma", "Output gamma", null, 0, "", "Set it to your projector's gamma. 2.2 is Unplugged's own; 2.4 and BT.1886 re-encode the picture at the very end. With a calibration LUT on, the LUT sets the gamma and this is not used."),
-                new PRow(S_OUT, "!rife", "RIFE 48p (test)", null, 0, "", "23.976 films at 47.952 Hz get a new picture in between each pair of frames (RIFE v4.6 on the NVIDIA GPU with TensorRT), so 48 different pictures a second instead of each frame shown twice. Needs \"Set up RIFE.bat\" run once on this PC, Windows at a custom 3840 x 2160 47.952 Hz mode with Match frame rate off, Frame lock on and 10-bit output. 20-30% helps motion without the soap opera look; 100% is the smoothest. Also on the Up bar while a film plays. The sound is held back 63 ms to match (files); at a scene cut the earlier frame is shown again."),
-                new PRow(S_OUT, "!rifemove", "RIFE when moving", null, 0, "", "Media Player: RIFE only where the picture moves; still and slow shots show each real frame twice (no made pictures, so nothing warps). The look-ahead's frames are measured as they come in, so it switches on a few frames before a pan and off a few after. Off: every frame. Low (the fewest made frames): at least 20% of the picture moving about 20 pixels a frame (at 3840 wide; a pan taking about 8 seconds across the screen), Medium about 10 (16 seconds), High (the most made frames) about 4 (40 seconds). Your RIFE strength is used as it is. Needs the Media Player look-ahead on (4 or 6 frames). Not used for Video Processor."),   // 1.7.0
-                new PRow(S_OUT, "!laserdev", "Laser projector", null, 0, "", "Which projector laser off on black switches: TITAN (XGIMI; network ADB on) or Valerion (VisionMaster Max; on the projector: Settings > Device Preferences > About, press OK on Build 7 times, then Developer options > USB debugging on). Changing it searches the network for that projector. Laser on early by and both Laser off timing rows are kept for each projector; the on/off switches and Shortest black are shared."),   // 1.10.0
-                new PRow(S_OUT, "!titanip", "Projector address", null, 0, "", "Laser off on black: the chosen projector's network address. Auto finds it on this PC's network (port 5555, network ADB on) and remembers it; Enter searches again. To fix it to one address, put TitanAdbIp=<address> in the [MediaPlayer] part of clipguard.ini."),   // 1.8.0
-                new PRow(S_OUT, "!laseradb", "Laser off (ADB test)", null, 0, "", "Enter: turns the TITAN's light off for 2 seconds and back on, over the network (adb). The first time, the projector asks to allow this PC: tick always allow and accept it on the projector, then press Enter again."),   // 1.8.0
-                new PRow(S_OUT, "!laser", "Laser off on black (Media Player)", null, 0, "", "Media Player: the TITAN's light goes off on black and comes back on just before the picture returns. Set Look-ahead (Media Player) to Ultra High Performance: the picture is held about 1 second (the sound follows automatically) so ClipGuard sees each black and each return of the picture coming and can tell the light early. The light always comes back on for pause, menus, seeking, stop and when the player closes. Needs network ADB on the projector. Every switch goes to laser.log."),   // 1.8.0 (1.9.0)
-                new PRow(S_OUT, "!laserlead", "Laser on early by (Media Player)", null, 0, "", "How many frames before the picture returns the light is told to come back on. Default 12 frames (about 0.5 s at 24p): the TITAN's light takes about half a second to come back. Raise it (Right) if the first moment of picture after a black is dark; lower it (Left) if the light comes back while the screen is still black."),   // 1.9.0
-                new PRow(S_OUT, "!lasermin", "Laser off timing (Media Player)", null, 0, "", "When the light is told to go off, in frames against the first black frame. Default 0: on the first black frame. Right = earlier, Left = later. Make it later if the end of a scene goes dark just before a black."),   // 1.9.0
-                new PRow(S_OUT, "!lasershort", "Shortest black to switch (Media Player)", null, 0, "", "Blacks shorter than this keep the light on. Default 0.3 s. Auto switches only blacks long enough for the light to be fully back for the picture."),   // 1.9.0
-                new PRow(S_OUT, "!dblecut", "DBLE off at cuts (TITAN)", null, 0, "", "Test. For the XGIMI TITAN with DBLE on High. When a film cuts from a dark shot to a bright one, DBLE needs about a second to bring the laser up, and the bright shot's highlights clip until it has. With this on, the projector's DBLE is switched off just before such a cut and back on once the bright shot is running. Everywhere else DBLE stays on (dark scenes with small lights too). Needs: Projector Titan Noir Max DBLE High (Predictive), Laser projector TITAN with ADB over network on (the same connection as laser off on black), and Look-ahead (Media Player) at Ultra High Performance (24) for the full 22 frames. Media Player only, not the Video Processor. The DBLE level set in the projector (High) is not changed. DBLE is switched back on for pause, menus, seeking and stop, when the player closes, and once each time the player connects to the TITAN. The banner shows DBLE off (cut) while it is off."),   // 1.11.0
-                new PRow(S_OUT, "!dblecutlead", "DBLE off early by", null, 0, "", "DBLE off at cuts: how many frames before the bright shot DBLE is told to switch off (0 to 22). Default 22, the most the 24-frame look-ahead allows; the TITAN takes about 0.6 s to answer the switch, so start here. Lower it only if the dark shot lifts before the cut. With a look-ahead shorter than Ultra High Performance (24) at most 10 are used."),
-                new PRow(S_OUT, "!dblecutback", "DBLE back on after", null, 0, "", "DBLE off at cuts: how many frames into the bright shot DBLE is told to switch back on (0 to 72). Default 32 frames (1.3 s at 24p, the time DBLE itself takes to bring the laser up). Raise it if the picture dips when DBLE comes back."),
-                new PRow(S_OUT, "!laservp", "Laser off on black (Video Processor)", null, 0, "", "Video Processor: the TITAN's light goes off on black and comes back on when the picture returns. Separate from the Media Player setting. The Video Processor shows each frame as it arrives (no look-ahead), so it can't tell the light early: the first half second or so after a black can be dark, and it switches on every black. The Video Processor needs an unencrypted HDMI signal."),   // 1.9.0
-                new PRow(S_OUT, "!laseroffvp", "Laser off timing (Video Processor)", null, 0, "", "When the light is told to go off for the Video Processor, in frames after the first black frame. Default and earliest: 1 frame late (each frame's black check is ready a frame after it is shown). Left = later."),   // 1.9.0
-                new PRow(S_OUT, "!rifeup", "RIFE upscale", null, 0, "", "How RIFE's made pictures (worked out at 1080p) are scaled up to the screen: Lanczos (light) or RAVU-Zoom-AR (sharper edges, more GPU). The real frame's fine detail is added either way. The log's frame lock line shows which ran (up=) and its GPU time (after=)."),   // 1.3.0
-                new PRow(S_OUT, "!chroma", "Chroma test (4:4:4)", null, 0, "", "Test patterns drawn pixel for pixel (not through the video renderer), to check that colour reaches the screen at full resolution (4:4:4) and isn't cut to 4:2:2 or 4:2:0 on the way (Windows' output format, the cable, a processor, the projector). Enter shows them; Left / Right change the pattern; Back or OK closes. Each pattern has a reference beside it showing what 4:2:2 / 4:2:0 would look like. Projectors that shift pixels for 4K can soften 1-pixel lines themselves: then the text pattern is the better guide."),   // 1.3.0
-                new PRow(S_OUT, "!frm", "Match frame rate", null, 0, "", "Switches the graphics card's refresh rate to the film's or the capture source's (23.976, 24, 50, 59.94, 60) and back in the library."),
-                new PRow(S_OUT, "out.interpolate50", "Interpolate at 50%", null, 0, "", "Frame interpolation at 50 %."),
+                new PRow(S_MOTION, "!rife", "RIFE 48p (test)", null, 0, "", "23.976 films at 47.952 Hz get a new picture in between each pair of frames (RIFE v4.6 on the NVIDIA GPU with TensorRT), so 48 different pictures a second instead of each frame shown twice. Needs \"Set up RIFE.bat\" run once on this PC, Windows at a custom 3840 x 2160 47.952 Hz mode with Match frame rate off, Frame lock on and 10-bit output. 20-30% helps motion without the soap opera look; 100% is the smoothest. Also on the Up bar while a film plays. The sound is held back 63 ms to match (files); at a scene cut the earlier frame is shown again."),
+                new PRow(S_MOTION, "!rifemove", "RIFE when moving", null, 0, "", "Media Player: RIFE only where the picture moves; still and slow shots show each real frame twice (no made pictures, so nothing warps). The look-ahead's frames are measured as they come in, so it switches on a few frames before a pan and off a few after. Off: every frame. Low (the fewest made frames): at least 20% of the picture moving about 20 pixels a frame (at 3840 wide; a pan taking about 8 seconds across the screen), Medium about 10 (16 seconds), High (the most made frames) about 4 (40 seconds). Your RIFE strength is used as it is. Needs the Media Player look-ahead on (4 or 6 frames). Not used for Video Processor."),   // 1.7.0
+                new PRow(S_LASER, "!laserdev", "Laser projector", null, 0, "", "Which projector laser off on black switches: TITAN (XGIMI; network ADB on) or Valerion (VisionMaster Max; on the projector: Settings > Device Preferences > About, press OK on Build 7 times, then Developer options > USB debugging on). Changing it searches the network for that projector. Laser on early by and both Laser off timing rows are kept for each projector; the on/off switches and Shortest black are shared."),   // 1.10.0
+                new PRow(S_LASER, "!titanip", "Projector address", null, 0, "", "Laser off on black: the chosen projector's network address. Auto finds it on this PC's network (port 5555, network ADB on) and remembers it; Enter searches again. To fix it to one address, put TitanAdbIp=<address> in the [MediaPlayer] part of clipguard.ini."),   // 1.8.0
+                new PRow(S_LASER, "!laseradb", "Laser off (ADB test)", null, 0, "", "Enter: turns the TITAN's light off for 2 seconds and back on, over the network (adb). The first time, the projector asks to allow this PC: tick always allow and accept it on the projector, then press Enter again."),   // 1.8.0
+                new PRow(S_LASER, "!laser", "Laser off on black (Media Player)", null, 0, "", "Media Player: the TITAN's light goes off on black and comes back on just before the picture returns. Set Look-ahead (Media Player) to Ultra High Performance: the picture is held about 1 second (the sound follows automatically) so ClipGuard sees each black and each return of the picture coming and can tell the light early. The light always comes back on for pause, menus, seeking, stop and when the player closes. Needs network ADB on the projector. Every switch goes to laser.log."),   // 1.8.0 (1.9.0)
+                new PRow(S_LASER, "!laserlead", "Laser on early by (Media Player)", null, 0, "", "How many frames before the picture returns the light is told to come back on. Default 12 frames (about 0.5 s at 24p): the TITAN's light takes about half a second to come back. Raise it (Right) if the first moment of picture after a black is dark; lower it (Left) if the light comes back while the screen is still black."),   // 1.9.0
+                new PRow(S_LASER, "!lasermin", "Laser off timing (Media Player)", null, 0, "", "When the light is told to go off, in frames against the first black frame. Default 0: on the first black frame. Right = earlier, Left = later. Make it later if the end of a scene goes dark just before a black."),   // 1.9.0
+                new PRow(S_LASER, "!lasershort", "Shortest black to switch (Media Player)", null, 0, "", "Blacks shorter than this keep the light on. Default 0.3 s. Auto switches only blacks long enough for the light to be fully back for the picture."),   // 1.9.0
+                new PRow(S_DBLE, "!dblecut", "DBLE off at cuts (TITAN)", null, 0, "", "Test. For the XGIMI TITAN with DBLE on High. When a film cuts from a dark shot to a bright one, DBLE needs about a second to bring the laser up, and the bright shot's highlights clip until it has. With this on, the projector's DBLE is switched off just before such a cut and back on once the bright shot is running. Everywhere else DBLE stays on (dark scenes with small lights too). Needs: Projector Titan Noir Max DBLE High (Predictive), Laser projector TITAN with ADB over network on (the same connection as laser off on black), and Look-ahead (Media Player) at Ultra High Performance (24) for the full 22 frames. Media Player only, not the Video Processor. The DBLE level set in the projector (High) is not changed. DBLE is switched back on for pause, menus, seeking and stop, when the player closes, and once each time the player connects to the TITAN. The banner shows DBLE off (cut) while it is off."),   // 1.11.0
+                new PRow(S_DBLE, "!dblecutlead", "DBLE off early by", null, 0, "", "DBLE off at cuts: how many frames before the bright shot DBLE is told to switch off (0 to 22). Default 22, the most the 24-frame look-ahead allows; the TITAN takes about 0.6 s to answer the switch, so start here. Lower it only if the dark shot lifts before the cut. With a look-ahead shorter than Ultra High Performance (24) at most 10 are used."),
+                new PRow(S_DBLE, "!dblecutback", "DBLE back on after", null, 0, "", "DBLE off at cuts: how many frames into the bright shot DBLE is told to switch back on (0 to 72). Default 32 frames (1.3 s at 24p, the time DBLE itself takes to bring the laser up). Raise it if the picture dips when DBLE comes back."),
+                new PRow(S_DBLE, "!dbledark", "DBLE only in dark scenes (TITAN)", null, 0, "", "Test. For the XGIMI TITAN with DBLE on High. DBLE is kept on only in dark scenes and switched off everywhere else, where it has no business dimming the picture. A scene is dark while the banner's DBLE level (the level of the brightest 0.05% of the picture, the same thing DBLE itself goes by; smaller lights are ignored) stays under Dark scene below. The level has to stay at or over the line for 3 seconds before DBLE is switched off (so a dark scene passing a window keeps it on), and under it for about a second before it comes back on. While DBLE is off there is no clipping to fight, so ClipGuard is idle. Needs the same set-up as DBLE off at cuts: Projector Titan Noir Max DBLE High (Predictive), Laser projector TITAN with ADB over network on, Look-ahead (Media Player) on. Media Player only. DBLE is switched back on for pause, menus, seeking and stop and when the player closes. The banner shows DBLE on (dark) or DBLE off (not dark)."),   // 1.12.0
+                new PRow(S_DBLE, "!dbledarkbelow", "Dark scene below", null, 0, "", "DBLE only in dark scenes: the DBLE level under which a scene counts as dark (5 to 250 in steps of 5). Default 120, on the safe side (DBLE stays on in more scenes). To set it: play scenes you call really dark and scenes you do not, read DBLE level on the banner for each, and put this between them. Lower = DBLE on in fewer scenes."),   // 1.12.0
+                new PRow(S_LASER, "!laservp", "Laser off on black (Video Processor)", null, 0, "", "Video Processor: the TITAN's light goes off on black and comes back on when the picture returns. Separate from the Media Player setting. The Video Processor shows each frame as it arrives (no look-ahead), so it can't tell the light early: the first half second or so after a black can be dark, and it switches on every black. The Video Processor needs an unencrypted HDMI signal."),   // 1.9.0
+                new PRow(S_LASER, "!laseroffvp", "Laser off timing (Video Processor)", null, 0, "", "When the light is told to go off for the Video Processor, in frames after the first black frame. Default and earliest: 1 frame late (each frame's black check is ready a frame after it is shown). Left = later."),   // 1.9.0
+                new PRow(S_MOTION, "!rifeup", "RIFE upscale", null, 0, "", "How RIFE's made pictures (worked out at 1080p) are scaled up to the screen: Lanczos (light) or RAVU-Zoom-AR (sharper edges, more GPU). The real frame's fine detail is added either way. The log's frame lock line shows which ran (up=) and its GPU time (after=)."),   // 1.3.0
+                new PRow(S_TEST, "!chroma", "Chroma test (4:4:4)", null, 0, "", "Test patterns drawn pixel for pixel (not through the video renderer), to check that colour reaches the screen at full resolution (4:4:4) and isn't cut to 4:2:2 or 4:2:0 on the way (Windows' output format, the cable, a processor, the projector). Enter shows them; Left / Right change the pattern; Back or OK closes. Each pattern has a reference beside it showing what 4:2:2 / 4:2:0 would look like. Projectors that shift pixels for 4K can soften 1-pixel lines themselves: then the text pattern is the better guide."),   // 1.3.0
+                new PRow(S_MOTION, "!frm", "Match frame rate", null, 0, "", "Switches the graphics card's refresh rate to the film's or the capture source's (23.976, 24, 50, 59.94, 60) and back in the library."),
+                new PRow(S_MOTION, "out.interpolate50", "Interpolate at 50%", null, 0, "", "Frame interpolation at 50 %."),
                 new PRow(S_OUT, "out.swapEffect", "Swap effect", new[] { "Discard", "Flip" }, 0, "", "How frames are handed to Windows."),
                 new PRow(S_OUT, "out.exclusiveFS", "Exclusive fullscreen", null, 0, "", "Exclusive fullscreen."),
                 new PRow(S_OUT, "out.vBlank", "Wait for VBlank", null, 0, "", "Waits for the display's vertical blank."),
                 new PRow(S_OUT, "out.adjustPresent", "Adjust present time", null, 0, "", "Adjusts when frames are presented."),
                 new PRow(S_OUT, "out.reinitDisplay", "Reinit on display change", null, 0, "", "Rebuilds the output when the display changes."),
-                new PRow(S_OUT, "out.showStats", "Show statistics", null, 0, "", "The renderer's statistics on the picture."),
+                new PRow(S_TEST, "out.showStats", "Show statistics", null, 0, "", "The renderer's statistics on the picture."),
                 new PRow(S_GEN, "!startin", "Start in", null, 0, "", "What the player opens in: the library, or the capture card's picture (the library is then Back / F4 away)."),
                 new PRow(S_GEN, "!copy", "Copy from Unplugged", null, 0, "", "Replaces these settings with Unplugged's current ones (they were copied once, when the player first started)."),
             };
@@ -8308,7 +8441,7 @@ namespace ClipGuard
         {
             g.Clear(Bg);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;   // 2.174.0: smooth, not snapped to the pixel grid (was AntiAliasGridFit)
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             float sx = ClientSize.Width / 1920f, sy = ClientSize.Height / 1080f, sc = Math.Min(sx, sy);
             float scx = sc / LensSqueeze();   // 0.9.5
@@ -8435,7 +8568,42 @@ namespace ClipGuard
         }
         static readonly Dictionary<long, Font> fontCacheC = new Dictionary<long, Font>();
 
-        static Font F(float size, bool bold) { return new Font("Segoe UI", size, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel); }
+        // 2.174.0: the menus' font is Inter (shipped in the fonts folder: Inter-Regular.ttf, Inter-SemiBold.ttf; SIL Open
+        // Font License); "bold" is its SemiBold. Without the files, or if they do not load, Segoe UI as before.
+        static System.Drawing.Text.PrivateFontCollection uiFonts;
+        static FontFamily uiRegular, uiSemi;
+        static bool uiFontsTried;
+        static void LoadUiFonts()
+        {
+            uiFontsTried = true;
+            try
+            {
+                string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "fonts");
+                string fr = Path.Combine(dir, "Inter-Regular.ttf"), fs = Path.Combine(dir, "Inter-SemiBold.ttf");
+                if (!File.Exists(fr) || !File.Exists(fs)) return;
+                System.Drawing.Text.PrivateFontCollection pfc = new System.Drawing.Text.PrivateFontCollection();
+                pfc.AddFontFile(fr);
+                pfc.AddFontFile(fs);
+                FontFamily reg = null, semi = null;
+                foreach (FontFamily ff in pfc.Families)
+                {
+                    if (ff.Name == "Inter") reg = ff;
+                    else if (ff.Name == "Inter SemiBold") semi = ff;
+                }
+                if (reg != null && semi != null && reg.IsStyleAvailable(FontStyle.Regular) && semi.IsStyleAvailable(FontStyle.Regular))
+                { uiFonts = pfc; uiRegular = reg; uiSemi = semi; }
+            }
+            catch (Exception) { uiRegular = null; uiSemi = null; }
+        }
+        static Font F(float size, bool bold)
+        {
+            if (!uiFontsTried) LoadUiFonts();
+            if (uiRegular != null && uiSemi != null)
+            {
+                try { return new Font(bold ? uiSemi : uiRegular, size, FontStyle.Regular, GraphicsUnit.Pixel); } catch (Exception) { }
+            }
+            return new Font("Segoe UI", size, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+        }
 
         static void Txt(Graphics g, string s, float size, bool bold, Color c, float x, float y)
         {
@@ -8465,10 +8633,14 @@ namespace ClipGuard
         }
 
         // The selection: yellow with a white outline.
+        // 2.173.0: the new look: rounded cards, and the focus is one rounded outline in the theme's highlight
+        static void FillCard(Graphics g, RectangleF r)
+        {
+            using (SolidBrush b = new SolidBrush(Card)) using (GraphicsPath p = RoundRect(r, 10)) g.FillPath(b, p);
+        }
         static void Focus(Graphics g, RectangleF r)
         {
-            using (Pen w = new Pen(Color.White, 3)) g.DrawRectangle(w, r.X - 6, r.Y - 6, r.Width + 12, r.Height + 12);
-            using (Pen y = new Pen(Yellow, 5)) g.DrawRectangle(y, r.X - 2.5f, r.Y - 2.5f, r.Width + 5, r.Height + 5);
+            using (GraphicsPath p = RoundRect(new RectangleF(r.X - 3, r.Y - 3, r.Width + 6, r.Height + 6), 12)) using (Pen y = new Pen(Yellow, 4)) g.DrawPath(y, p);
         }
 
         void DrawNav(Graphics g)
@@ -8480,8 +8652,8 @@ namespace ClipGuard
                 for (int i = 0; i < tabs.Length; i++)
                 {
                     SizeF sz = g.MeasureString(tabs[i], f);
+                    if (i == tab) using (SolidBrush pb = new SolidBrush(Dim)) using (GraphicsPath pp = RoundRect(new RectangleF(x - 14, 38, sz.Width + 28, 52), 26)) g.FillPath(pb, pp);   // 2.173.0: the open tab is a pill (was an underline)
                     using (SolidBrush b = new SolidBrush(i == tab ? Color.White : Grey)) g.DrawString(tabs[i], f, b, x, 44);
-                    if (i == tab) using (SolidBrush y = new SolidBrush(Yellow)) g.FillRectangle(y, x + 4, 84, sz.Width - 8, 4);
                     { int ii = i; Hit(new RectangleF(x - 4, 44, sz.Width + 8, 40), delegate { navFocus = true; if (tab != ii) { tab = ii; scr = TabScreen(tab); } }); }
                     if (navFocus && i == tab) Focus(g, new RectangleF(x - 4, 44, sz.Width + 8, 40));
                     x += sz.Width + 40;
@@ -8864,25 +9036,72 @@ namespace ClipGuard
             return min >= 60 ? string.Format(CultureInfo.InvariantCulture, "{0}h {1}m", min / 60, min % 60) : min.ToString(CultureInfo.InvariantCulture) + "m";
         }
 
+        // 2.176.0: the panel at the top of Home, Movies and TV Shows: it stays in place and shows the chosen title
+        // (its backdrop on the right, title, details and summary on the left); only the covers under it move.
+        const float HeroTop = 120, HeroH = 380;
+        void DrawHero(Graphics g, Movie m, string label, bool timeLeft)
+        {
+            RectangleF hr = new RectangleF(96, HeroTop, 1728, HeroH);
+            using (GraphicsPath hp = RoundRect(hr, 18))
+            {
+                using (SolidBrush b = new SolidBrush(Card)) g.FillPath(b, hp);
+                if (m == null) return;
+                Image art = Img(m, m.Art, 1920, 1080);
+                if (art != null)
+                {
+                    const float aw = 968, ah = 544.5f;   // 16:9, as wide as the art side; the panel's rounded shape crops it
+                    System.Drawing.Drawing2D.GraphicsState gs = g.Save();
+                    g.SetClip(hp, CombineMode.Intersect);
+                    DrawFit(g, art, new RectangleF(hr.Right - aw, hr.Y - (ah - hr.Height) / 2, aw, ah));
+                    using (LinearGradientBrush lg = new LinearGradientBrush(new RectangleF(hr.Right - aw - 2, hr.Y, 304, hr.Height), Card, Color.FromArgb(0, Card), LinearGradientMode.Horizontal))
+                        g.FillRectangle(lg, hr.Right - aw - 1, hr.Y, 300, hr.Height);   // the art fades in from the text side
+                    g.Restore(gs);
+                }
+            }
+            float x = hr.X + 48, y = hr.Y + 40;
+            Txt(g, label, 16, true, Yellow, x, y);
+            y += 36;
+            bool ep = m.Type == "episode";
+            TextBox(g, ep ? m.ShowTitle : m.Title, 50, true, Color.White, new RectangleF(x, y, 700, 68));
+            y += 78;
+            List<string> meta = new List<string>();
+            if (ep) meta.Add(m.Code + "  " + m.Title);
+            if (m.Year > 0 && !ep) meta.Add(m.Year.ToString(CultureInfo.InvariantCulture));
+            if (m.Type == "show" && m.LeafCount > 0) meta.Add(m.ViewedLeafCount >= m.LeafCount ? "Watched" : (m.LeafCount - m.ViewedLeafCount).ToString(CultureInfo.InvariantCulture) + " unwatched");
+            if (m.Duration > 0) meta.Add(DurText(m.Duration));
+            if (timeLeft && m.Duration > 0 && m.Offset > 0) meta.Add(DurText(m.Duration - m.Offset) + " left");
+            if (m.Res.Length > 0) meta.Add(m.Res);
+            if (m.Hdr.Length > 0) meta.Add(m.Hdr);
+            TextBox(g, string.Join("  \u00b7  ", meta.ToArray()), 22, false, Grey, new RectangleF(x, y, 700, 32));
+            y += 46;
+            if (m.Summary.Length > 0) TextBox(g, m.Summary, 20, false, Grey, new RectangleF(x, y, 690, hr.Bottom - 28 - y));
+        }
+
         void DrawHome(Graphics g)
         {
-            // 2.71.0: up to four rows; the page scrolls so the chosen row and the one above show.
+            // 2.71.0: up to four rows. 2.176.0: the panel on top stays; one row of covers at a time under it
+            // (Down / Up changes the row).
             List<int> rows = HomeRows();
             int pos = Math.Max(0, rows.IndexOf(homeRow));
-            float y = 130 - Math.Max(0, pos - 1) * 450;
-            System.Drawing.Drawing2D.GraphicsState gs = g.Save();
-            g.SetClip(new RectangleF(0, 120, 1920, 900));   // 2.83.0: stops above the help line
             string[] names = { "Continue Watching", "Recently Added Movies", "Next Up", "Recently Added TV" };
+            int curRow = rows[pos];
+            List<Movie> cur = HomeList(curRow);
+            Movie fm = cur.Count > 0 ? cur[Math.Min(homeCol[curRow], cur.Count - 1)] : null;
+            DrawHero(g, fm, names[curRow].ToUpperInvariant(), true);
+            System.Drawing.Drawing2D.GraphicsState gs = g.Save();
+            g.SetClip(new RectangleF(0, 508, 1920, 512));
+            float y = 520 - pos * 500;
             foreach (int r in rows)
             {
-                if (y > -400 && y < 980)   // 2.83.0: a row starts only if its heading fits above the help line
+                if (y >= 508 && y < 980)
                 {
-                    Txt(g, names[r], 30, true, Color.White, 96, y);
+                    Txt(g, names[r], 26, true, Color.White, 96, y);
+                    if (rows.Count > 1) Txt(g, (pos + 1) + " of " + rows.Count + (pos < rows.Count - 1 ? "   \u00b7   Down: " + names[rows[pos + 1]] : ""), 18, false, Grey, 1240, y + 8);
                     List<Movie> l = HomeList(r);
-                    if (l.Count > 0) PosterRow(g, l, r, y + 52, homeRow == r);
+                    if (l.Count > 0) PosterRow(g, l, r, y + 48, homeRow == r);
                     else Txt(g, "Nothing yet.", 22, false, Grey, 96, y + 60);
                 }
-                y += 450;
+                y += 500;
             }
             g.Restore(gs);
         }
@@ -8895,21 +9114,44 @@ namespace ClipGuard
             GScroll = gridScroll;
         }
 
+        void DrawAz(Graphics g, List<Movie> movies, int gridIdx)   // 2.176.0
+        {
+            const string letters = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+            bool[] has = new bool[27];
+            foreach (Movie mm in movies) has[AzOf(mm)] = true;
+            bool byTitle = SortMode() == 0;
+            int curL = azFocus ? azIdx : (byTitle ? AzOf(movies[Math.Min(gridIdx, movies.Count - 1)]) : -1);
+            float cw = 1728f / 27;
+            for (int i = 0; i < 27; i++)
+            {
+                RectangleF r = new RectangleF(96 + i * cw, 512, cw - 6, 40);
+                bool cur = i == curL;
+                if (cur) using (SolidBrush b = new SolidBrush(Dim)) using (GraphicsPath pth = RoundRect(r, 10)) g.FillPath(b, pth);
+                string ch = letters.Substring(i, 1);
+                float tw = g.MeasureString(ch, FontC(22, cur)).Width;
+                Txt(g, ch, 22, cur, !has[i] ? Color.FromArgb(80, Grey) : (cur ? Color.White : Grey), r.X + (r.Width - tw) / 2, r.Y + 6);
+                if (has[i]) { int ii = i; Hit(r, delegate { navFocus = false; AzJump(ii); }); }
+                if (azFocus && !navFocus && i == azIdx) Focus(g, r);
+            }
+        }
+
         void DrawGrid2(Graphics g, List<Movie> movies, int gridIdx, ref int gridScroll)
         {
-            const float w = 210, h = 315, gapX = 32, rowH = 410, top = 130;
-            int rows = 2;
+            const float w = 210, h = 315, gapX = 32, rowH = 410, top = 566;   // 2.176.0: under the panel and the A to Z strip
+            int rows = 1;
+            DrawHero(g, movies.Count > 0 ? movies[Math.Min(gridIdx, movies.Count - 1)] : null, scr == Screen2.Shows ? "TV SHOWS" : "MOVIES", false);
+            if (movies.Count > 0) DrawAz(g, movies, gridIdx);
             int r = gridIdx / Cols;
             if (r < gridScroll) gridScroll = r;
             if (r >= gridScroll + rows) gridScroll = r - rows + 1;
             if (movies.Count == 0) { Txt(g, scr == Screen2.Shows ? "No TV shows found." : "No movies found.", 24, false, Grey, 96, top); return; }
-            bool chosen = !navFocus;   // 1.2.0: the others step back; the chosen cover is drawn last (on top)
+            bool chosen = !navFocus && !azFocus;   // 1.2.0: the others step back; the chosen cover is drawn last (on top)
             float selX = -1, selY = 0;
             for (int i = gridScroll * Cols; i < movies.Count && i < (gridScroll + rows + 1) * Cols; i++)
             {
                 int rr = i / Cols - gridScroll, cc = i % Cols;
                 float x = 96 + cc * (w + gapX), y = top + rr * rowH;
-                if (y > 1000) break;
+                if (y > 960) break;   // 2.176.0: one row of covers under the panel
                 Movie m = movies[i];
                 { int ii = i; Hit(new RectangleF(x, y, w, h + 60), delegate { navFocus = false; GIdx = ii; }); }   // 0.9.2: mouse
                 if (chosen && i == gridIdx) { selX = x; selY = y; }
@@ -8973,7 +9215,7 @@ namespace ClipGuard
             {
                 // 2.55.0: which version Play uses.
                 RectangleF r = new RectangleF(x, 750, 1300, 70);
-                using (SolidBrush b = new SolidBrush(Card)) g.FillRectangle(b, r);
+                FillCard(g, r);
                 Txt(g, "Version", 24, true, Color.White, x + 28, 769);
                 Txt(g, "\u2039  " + m.Versions[m.VerIdx].Label() + "  \u203a", 24, false, Color.White, x + 200, 769);
                 Txt(g, (m.VerIdx + 1).ToString(CultureInfo.InvariantCulture) + " of " + m.Versions.Count.ToString(CultureInfo.InvariantCulture), 22, false, Grey, x + 1160, 771);
@@ -8987,7 +9229,7 @@ namespace ClipGuard
             {
                 int left = Math.Max(0, (int)Math.Ceiling((nextAt - DateTime.Now).TotalSeconds));
                 RectangleF r = new RectangleF(520, 860, 1300, 110);
-                using (SolidBrush b = new SolidBrush(Card)) g.FillRectangle(b, r);
+                FillCard(g, r);
                 using (SolidBrush yb = new SolidBrush(Yellow)) g.FillRectangle(yb, r.X, r.Y, r.Width, 5);
                 Txt(g, "Next episode in " + left.ToString(CultureInfo.InvariantCulture) + " s", 30, true, Color.White, r.X + 32, r.Y + 22);
                 Txt(g, "Enter: play now     Back: stop", 22, false, Grey, r.X + 32, r.Y + 68);
@@ -9055,7 +9297,7 @@ namespace ClipGuard
                 string[] p = rows[i].Split('\t');
                 float y = 136 + (i - setTop) * (rows.Length > 13 ? 50 : 54);   // 2.87.1: fourteen rows (2.86.0: 58 apart, 2.75.0: 64); 2.89.1: fifteen, 50 apart
                 RectangleF r = new RectangleF(96, y, 1728, 48);
-                using (SolidBrush b = new SolidBrush(Card)) g.FillRectangle(b, r);
+                FillCard(g, r);
                 Txt(g, p[0], 24, true, Color.White, 126, y + 9);
                 TextBox(g, p.Length > 1 ? p[1] : "", 22, false, Grey, new RectangleF(720, y + 11, 1090, 34));
                 { int ii = i; Hit(r, delegate { navFocus = false; setIdx = ii; }); }   // 0.9.2: mouse
