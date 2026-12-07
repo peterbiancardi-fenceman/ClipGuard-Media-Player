@@ -661,8 +661,10 @@ namespace ClipGuard
         // 2.64.0: the Player has Video Processor (capture) and Picture (its own settings) tabs.
 #if PLAYER
         // 2.73.0: Power, the only way to close the player (or shut the PC down).
-        const int TabTV = 2, TabVP = 3, TabPicture = 4, TabClipGuard = -1, TabSettings = 5, TabPower = 6, TabCount = 7;   // 2.174.0: ClipGuard is two sections of Picture now, not a tab
-        static readonly string[] TabNames = { "Home", "Movies", "TV Shows", "Video Processor", "Picture", "Settings", "Power" };
+        // 2.183.0: Picture and Settings are one tab, named Settings: the page with the sections on the left (Screen2.Picture);
+        // the old Settings rows are sections of it (Sound, Plex, Remote & Receiver, Player, Video Processor)
+        const int TabTV = 2, TabVP = 3, TabPicture = 4, TabClipGuard = -1, TabSettings = 4, TabPower = 5, TabCount = 6;   // 2.174.0: ClipGuard is two sections of Picture now, not a tab
+        static readonly string[] TabNames = { "Home", "Movies", "TV Shows", "Video Processor", "Settings", "Power" };
 #else
         const int TabTV = -1, TabVP = -1, TabPicture = -1, TabClipGuard = -1, TabSettings = 2, TabPower = -1, TabCount = 3;
         static readonly string[] TabNames = { "Home", "Movies", "Settings" };
@@ -679,6 +681,12 @@ namespace ClipGuard
             return Screen2.Settings;
         }
         Screen2 scr = Screen2.Busy;
+        // 2.183.0: where "Settings" is: the Player's page with the sections (the old Picture tab), else the plain list
+#if PLAYER
+        static Screen2 SetScreen { get { return Screen2.Picture; } }
+#else
+        static Screen2 SetScreen { get { return Screen2.Settings; } }
+#endif
         Screen2 detailsFrom = Screen2.Home;
         string busyText = "Starting the Media Player...";
         string message = "";
@@ -773,6 +781,7 @@ namespace ClipGuard
             playTimer.Tick += delegate { if (paused && playing != null && DateTime.Now < pausedRedrawUntil) UnpluggedSettings.Redraw(); };   // 0.9.4
 #endif
 #if PLAYER
+            UnpluggedSettings.ExpertOn = () => Ini("MenuExpert", "0") == "1";   // 2.190.0
             if (PHost != null) { IPlayerHost ph = PHost; UnpluggedSettings.GetFsr = ph.NeuralUpscaler; UnpluggedSettings.SetFsr = ph.SetNeuralUpscaler; }
 #if PLAYER
             UnpluggedSettings.GetCg = ChromaCg;   // 2.111.0
@@ -2184,8 +2193,8 @@ namespace ClipGuard
             if (we != null && we.Response is HttpWebResponse && ((HttpWebResponse)we.Response).StatusCode == HttpStatusCode.Unauthorized)
                 m = "Plex did not accept the sign-in. Sign out in Settings and sign in again.";
             message = m;
-            if (scr == Screen2.Busy) scr = token.Length == 0 ? Screen2.SignIn : Screen2.Settings;
-            if (scr == Screen2.Settings) tab = TabSettings;
+            if (scr == Screen2.Busy) scr = token.Length == 0 ? Screen2.SignIn : SetScreen;
+            if (scr == SetScreen) tab = TabSettings;
             Invalidate();
         }
 
@@ -2769,7 +2778,18 @@ namespace ClipGuard
 #if PLAYER
             if (back && PictureBack()) return true;
 #endif
-            if (back) { navFocus = true; return true; }
+            if (back)
+            {
+                // 2.183.0: Movies / TV Shows: from the covers first to the A to Z strip, then to the tabs
+                if ((scr == Screen2.Movies || scr == Screen2.Shows) && !azFocus)
+                {
+                    List<Movie> gl = GL();
+                    if (gl.Count > 0) { azFocus = true; azIdx = AzOf(gl[Math.Max(0, Math.Min(GIdx, gl.Count - 1))]); return true; }
+                }
+                azFocus = false;
+                navFocus = true;
+                return true;
+            }
             switch (scr)
             {
                 case Screen2.Home: return HomeKey(k);
@@ -4644,10 +4664,66 @@ namespace ClipGuard
             List<int> l = new List<int>();
             for (int i = 0; i < UnpluggedSettings.Sections.Length; i++)
             {
-                if (i != 1 || UnpluggedSettings.SectionRows(i).Count > 0) l.Add(i);
+                if (i == SecTests) { l.Add(SecSound); l.Add(SecPlex); l.Add(SecRemote); l.Add(SecPlayer); l.Add(SecVpSet); }   // 2.183.0: the old Settings rows, before Tests & Info
+                if ((i != 1 && !UnpluggedSettings.HasRows(i)) || UnpluggedSettings.SectionRows(i).Count > 0 || PicSetNames(i) != null) l.Add(i);   // 2.190.0: a section with nothing to show in Standard (Non-Linear Stretch) is hidden
                 if (i == 4) { l.Add(SecCg); l.Add(SecCg2); }   // 2.174.0: ClipGuard's rows, after the picture sections
             }
             return l;
+        }
+        // 2.183.0: the old Settings tab's rows as sections of this page, and three of them at the end of two picture
+        // sections. The rows stay the Settings list's own (SettingsRows / SettingsKey / SettingsHelp), found by name.
+        const int SecSound = 110, SecPlex = 111, SecRemote = 112, SecPlayer = 113, SecVpSet = 114;
+        static readonly int SecMotion = Array.IndexOf(UnpluggedSettings.Sections, "Motion & Frame Rate");
+        static readonly int SecTests = Array.IndexOf(UnpluggedSettings.Sections, "Tests & Info");
+        static readonly int SecGeneral = Array.IndexOf(UnpluggedSettings.Sections, "General");
+        static string[] PicSetNames(int sec)
+        {
+            if (sec == SecSound) return new[] { "Audio delay", "Lip sync test", "Game audio delay", "Menu sounds" };
+            if (sec == SecPlex) return new[] { "Plex server", "Sign out of Plex", "Next episode" };
+            if (sec == SecRemote) return new[] { "Learn remote" };
+            if (sec == SecPlayer) return new[] { "Start with Windows", "Windowed", "Theme", "About" };
+            if (sec == SecVpSet) return new[] { "Low latency" };
+            if (sec >= 0 && sec == SecMotion) return new[] { "48 Hz for films", "Frame lock" };
+            if (sec >= 0 && sec == SecTests) return new[] { "Test clips" };
+            return null;
+        }
+        static bool PicIsSetSec(int sec) { return sec >= SecSound && sec <= SecVpSet; }
+        // The Settings rows (their places in SettingsRows()) shown in this section, after its own rows.
+        List<int> PicSetRows(int sec)
+        {
+            List<int> l = new List<int>();
+            string[] names = PicSetNames(sec);
+            if (names == null) return l;
+            string[] rows = SettingsRows();
+            foreach (string nm in names)
+                for (int i = 0; i < rows.Length; i++)
+                    if (rows[i].StartsWith(nm + "\t", StringComparison.Ordinal)) { l.Add(i); break; }
+            return l;
+        }
+        // The section's own rows (none for a ClipGuard or Settings section).
+        static List<int> PicOwnRows(int sec) { return sec >= SecCg ? new List<int>() : UnpluggedSettings.SectionRows(sec); }
+        // The place in SettingsRows() of row idx of the section, or -1 when that row is one of the section's own.
+        int PicSetIdx(int sec, int idx)
+        {
+            if (sec < 0 || PicSetNames(sec) == null) return -1;
+            int own = PicOwnRows(sec).Count;
+            if (idx < own) return -1;
+            List<int> sr = PicSetRows(sec);
+            return idx - own < sr.Count ? sr[idx - own] : -1;
+        }
+        // Opens the Settings page on the row with this name (after the lip sync test, a test clip).
+        void PicGoRow(string name)
+        {
+            foreach (int sec in PicSections())
+            {
+                string[] names = PicSetNames(sec);
+                if (names == null || Array.IndexOf(names, name) < 0) continue;
+                List<int> sr = PicSetRows(sec);
+                string[] rows = SettingsRows();
+                for (int j = 0; j < sr.Count; j++)
+                    if (rows[sr[j]].StartsWith(name + "\t", StringComparison.Ordinal)) { picSec = sec; picIdx = PicOwnRows(sec).Count + j; return; }
+            }
+            picSec = -1; picIdx = 0;
         }
         // 2.174.0: the ClipGuard tab's rows as two sections of Picture (the rows are the host's tab rows, by their place there)
         const int SecCg = 100, SecCg2 = 101;
@@ -4661,13 +4737,31 @@ namespace ClipGuard
             foreach (int i in (sec == SecCg ? CgRowsA : CgRowsB)) if (i < n) l.Add(i);
             return l.ToArray();
         }
-        static string PicSecName(int sec) { return sec == SecCg ? "ClipGuard" : (sec == SecCg2 ? "Guard & Hot spot" : UnpluggedSettings.Sections[sec]); }
+        static string PicSecName(int sec)
+        {
+            return sec == SecCg ? "ClipGuard" : sec == SecCg2 ? "Guard & Hot spot"
+                : sec == SecSound ? "Sound" : sec == SecPlex ? "Plex" : sec == SecRemote ? "Remote" : sec == SecPlayer ? "Player" : sec == SecVpSet ? "Video Processor"
+                : UnpluggedSettings.Sections[sec];
+        }
         static string PicSecHelp(int sec)
         {
             return sec == SecCg ? "ClipGuard on or off, the projector model, the look-aheads, grid and dither."
-                : (sec == SecCg2 ? "The guard's strength and shape, and the hot spot rules." : UnpluggedSettings.SectionHelpOf(sec));
+                : sec == SecCg2 ? "The guard's strength and shape, and the hot spot rules."
+                : sec == SecSound ? "The audio delay, the lip sync test, the capture card's sound and the menu sounds."
+                : sec == SecPlex ? "The Plex server, signing out, and playing the next episode."
+                : sec == SecRemote ? "Learning the remote's buttons, and the receiver's inputs."
+                : sec == SecPlayer ? "Starting with Windows, the colour theme, and about this player."
+                : sec == SecVpSet ? "Video Processor's own switches."
+                : UnpluggedSettings.SectionHelpOf(sec);
         }
-        static string PicGroup(int sec) { return sec >= SecCg ? "CLIPGUARD" : (sec <= 4 ? "PICTURE" : (sec <= 7 ? "SCREEN" : (sec <= 9 ? "PROJECTOR" : "PLAYBACK"))); }
+        // 2.183.0: four headings: PICTURE (every picture section), SOUND, LIBRARY, SYSTEM
+        static string PicGroup(int sec)
+        {
+            if (sec == SecSound) return "SOUND";
+            if (sec == SecPlex) return "LIBRARY";
+            if (sec == SecRemote || sec == SecPlayer || sec == SecVpSet || (sec >= 0 && (sec == SecTests || sec == SecGeneral))) return "SYSTEM";
+            return "PICTURE";
+        }
 
         bool PictureKey(Keys k)
         {
@@ -4682,7 +4776,7 @@ namespace ClipGuard
                 Invalidate();
                 return true;
             }
-            if (picSec >= SecCg)   // 2.174.0: ClipGuard's rows
+            if (picSec == SecCg || picSec == SecCg2)   // 2.174.0: ClipGuard's rows
             {
                 IPlayerHost h = PHost;
                 int[] cr = CgRows(picSec);
@@ -4693,14 +4787,21 @@ namespace ClipGuard
                 Invalidate();
                 return true;
             }
-            List<int> rows = UnpluggedSettings.SectionRows(picSec);
+            List<int> rows = PicOwnRows(picSec);
+            List<int> setRows = PicSetRows(picSec);   // 2.183.0: the old Settings rows of this section, after its own
             if (k == Keys.Up) { if (picIdx == 0) { picIdx = Math.Max(0, PicSections().IndexOf(picSec)); picSec = -1; } else picIdx--; }
-            else if (k == Keys.Down) picIdx = Math.Min(Math.Max(0, rows.Count - 1), picIdx + 1);
+            else if (k == Keys.Down) picIdx = Math.Min(Math.Max(0, rows.Count + setRows.Count - 1), picIdx + 1);
+            else if ((k == Keys.Left || k == Keys.Right || k == Keys.Enter) && picIdx >= rows.Count && picIdx - rows.Count < setRows.Count)
+            {
+                setIdx = setRows[picIdx - rows.Count];
+                SettingsKey(k);
+            }
             else if ((k == Keys.Left || k == Keys.Right || k == Keys.Enter) && picIdx < rows.Count)
             {
                 int dir = k == Keys.Left ? -1 : 1;
                 string key = UnpluggedSettings.PRows[rows[picIdx]].Key;
-                if (key == "!startin") SetIni("StartIn", Ini("StartIn", "Library") == "VideoProcessor" ? "Library" : "VideoProcessor");
+                if (key == "!expert") { SetIni("MenuExpert", UnpluggedSettings.Expert() ? "0" : "1"); }   // 2.190.0
+                else if (key == "!startin") SetIni("StartIn", Ini("StartIn", "Library") == "VideoProcessor" ? "Library" : "VideoProcessor");
                 else if (key == "!frm") SetIni("MatchFrameRate", FrmOn() ? "0" : "1");
                 else if (key == "!ssr") { if (PHost != null) PHost.SetSsr(!PHost.Ssr()); }   // 2.85.0
                 else if (key == "!gamma") { if (PHost != null) PHost.SetOutGamma((PHost.OutGamma() + (dir < 0 ? 2 : 1)) % 3); }   // 2.88.1
@@ -4782,6 +4883,7 @@ namespace ClipGuard
 
         string PlayerRowValue(string key)
         {
+            if (key == "!expert") return UnpluggedSettings.Expert() ? "Expert" : "Standard";   // 2.190.0
             if (key == "!startin") return Ini("StartIn", "Library") == "VideoProcessor" ? "Video Processor" : "Library";
             if (key == "!frm") return FrmOn() ? "On" : "Off";
             if (key == "!ssr") return PHost != null && PHost.Ssr() ? "On" : "Off";   // 2.85.0
@@ -4841,7 +4943,7 @@ namespace ClipGuard
         // sections, labels in regular weight (semibold on the focused row), values right-aligned, the help in a panel.
         void DrawPicture(Graphics g)
         {
-            const float rowH = 50, headH = 28;
+            const float rowH = 50, headH = 40;   // 2.191.0: headings bigger, underlined, with space above (was 26)
             const float listX = 96, listW = 360, paneX = 486, paneW = 1338;
             int vis = 12;
             List<int> secs = PicSections();
@@ -4849,15 +4951,18 @@ namespace ClipGuard
             int sec = inList ? secs[Math.Max(0, Math.Min(secs.Count - 1, picIdx))] : picSec;
             int heads = 0;
             for (int i = 0; i < secs.Count; i++) if (i == 0 || PicGroup(secs[i]) != PicGroup(secs[i - 1])) heads++;
-            float pitch = Math.Min(rowH, (kHelpY - 20 - 124 - heads * headH) / Math.Max(1, secs.Count));
+            float pitch = Math.Min(rowH, (kHelpY - 20 - 124 - heads * headH - Math.Max(0, heads - 1) * 8) / Math.Max(1, secs.Count));
             float rh = pitch - 4;
             float ly = 124;
             for (int i = 0; i < secs.Count; i++)
             {
                 if (i == 0 || PicGroup(secs[i]) != PicGroup(secs[i - 1]))
                 {
-                    Txt(g, PicGroup(secs[i]), 14, true, Grey, listX + 20, ly + 7);
-                    ly += headH;
+                    // 2.191.0: the heading in the accent colour, larger, with a line under it across the list
+                    float hy = ly + (i == 0 ? 0 : 8);
+                    Txt(g, PicGroup(secs[i]), 16, true, Yellow, listX + 20, hy + 2);
+                    using (Pen hp = new Pen(Color.FromArgb(150, Yellow), 2f)) g.DrawLine(hp, listX + 20, hy + 29, listX + listW - 8, hy + 29);
+                    ly += headH + (i == 0 ? 0 : 8);
                 }
                 float y = ly;
                 ly += pitch;
@@ -4866,23 +4971,27 @@ namespace ClipGuard
                 if (cur)
                 {
                     using (SolidBrush b = new SolidBrush(Dim)) using (GraphicsPath pth = RoundRect(rr, 9)) g.FillPath(b, pth);
-                    using (SolidBrush b = new SolidBrush(Yellow)) g.FillRectangle(b, listX, y + 7, 4, rh - 14);
+                    using (SolidBrush b = new SolidBrush(Yellow)) g.FillRectangle(b, listX, y + Math.Min(7, rh / 4), 4, rh - 2 * Math.Min(7, rh / 4));
                 }
-                Txt(g, PicSecName(secs[i]), 19, cur, cur ? Color.White : Grey, listX + 20, y + (rh - 25) / 2);
+                float sf = pitch >= 40 ? 19 : (pitch >= 33 ? 18 : 16.5f);   // 2.183.0: more sections: smaller when they are close together
+                Txt(g, PicSecName(secs[i]), sf, cur, cur ? Color.White : Grey, listX + 20, y + (rh - sf * 1.32f) / 2);
                 { int ii = i; Hit(rr, delegate { navFocus = false; picSec = -1; picIdx = ii; }); }
                 if (!navFocus && inList && i == picIdx) Focus(g, rr);
             }
-            bool cg = sec >= SecCg;
+            bool cg = sec == SecCg || sec == SecCg2;
             IPlayerHost host2 = PHost;
             int[] cgRows = cg ? CgRows(sec) : new int[0];
-            List<int> rows = cg ? new List<int>() : UnpluggedSettings.SectionRows(sec);
-            int count = cg ? cgRows.Length : rows.Count;
+            List<int> rows = cg ? new List<int>() : PicOwnRows(sec);
+            // 2.183.0: the old Settings rows of this section, after its own
+            List<int> setRows = cg ? new List<int>() : PicSetRows(sec);
+            string[] setText = setRows.Count > 0 ? SettingsRows() : new string[0];
+            int count = cg ? cgRows.Length : rows.Count + setRows.Count;
             Txt(g, PicSecName(sec), 28, true, Color.White, paneX + 4, 124);
             using (GraphicsPath hp = RoundRect(new RectangleF(96, kHelpY - 10, 1728, 106), 12)) using (SolidBrush hb = new SolidBrush(Card)) g.FillPath(hb, hp);
             RectangleF helpR = new RectangleF(122, kHelpY + 2, 1676, 90);
             if (count == 0)
             {
-                TextBox(g, cg ? "ClipGuard's settings are not available." : "The Unplugged tone curve has no settings of its own (GT7 Adapt has).", 20, false, Grey, helpR);
+                TextBox(g, cg ? "ClipGuard's settings are not available." : PicIsSetSec(sec) ? "Nothing to set here in this build." : "The Unplugged tone curve has no settings of its own (GT7 Adapt has).", 20, false, Grey, helpR);
                 return;
             }
             int at = inList ? 0 : Math.Min(picIdx, count - 1);
@@ -4893,6 +5002,11 @@ namespace ClipGuard
                 int i = first + r;
                 string label, val;
                 if (cg) { label = host2.TabRowName(cgRows[i]); val = host2.TabRowValue(cgRows[i]); }
+                else if (i >= rows.Count)
+                {
+                    string[] sp = setText[setRows[i - rows.Count]].Split('\t');
+                    label = sp[0]; val = sp.Length > 1 ? sp[1] : "";
+                }
                 else
                 {
                     UnpluggedSettings.PRow p = UnpluggedSettings.PRows[rows[i]];
@@ -4914,6 +5028,7 @@ namespace ClipGuard
             string help;
             if (inList) help = PicSecHelp(sec) + "   Enter opens the section; Back returns here. Changes are used when a film or Video Processor next starts.";
             else if (cg) help = (cgRows[at] < CgHelp.Length ? CgHelp[cgRows[at]] : "") + "   Left / Right changes it now; F7 shows the same settings while watching.";
+            else if (at >= rows.Count) { setIdx = setRows[at - rows.Count]; help = SettingsHelp() + "   Back: sections."; }
             else help = UnpluggedSettings.PRows[rows[at]].Help + "   Left / Right changes it; Back: sections.";
             TextBox(g, help, 20, false, Grey, helpR);
         }
@@ -5674,8 +5789,8 @@ namespace ClipGuard
                 if (rc != 0)
                 {
                     player = null;
-                    caEdit = false;   // 1.5.0
-                    scr = lip || m == null ? Screen2.Settings : Screen2.Details;
+                    caEdit = false;   // 2.157.1
+                    scr = lip || m == null ? SetScreen : Screen2.Details;
                     message = "The player could not open " + (lip ? "the lip sync clip" : (m == null ? "\"" + Path.GetFileName(f) + "\"" : "\"" + m.Title + "\"")) + " (0x" + rc.ToString("X8") + "). The engine's log: " + Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".unplugged", "logs", "engine.log");
                     ShowOverVideo();   // 2.70.0
                     return;
@@ -7312,6 +7427,7 @@ namespace ClipGuard
                 public PRow(int sec, string key, string label, string[] names, double step, string unit, string help)
                 { Sec = sec; Key = key; Label = label; Names = names; Step = step; Unit = unit; Help = help; }
                 public PRow Gt7() { Gt7Only = true; return this; }
+                public bool ExpertOnly;   // 2.190.0: shown only with Menu: Expert
             }
             public static readonly string[] Sections = { "HDR & Tone Mapping", "Curve Settings", "Zion ML Grade", "Enhancement", "Scaling",
                 "Geometry", "Non-Linear Stretch", "Calibration LUT", "Laser off on black", "DBLE (TITAN)", "Motion & Frame Rate", "Output", "Tests & Info", "General" };   // 2.172.0: Display & Output split into five
@@ -7468,6 +7584,7 @@ namespace ClipGuard
                 new PRow(S_OUT, "out.adjustPresent", "Adjust present time", null, 0, "", "Adjusts when frames are presented."),
                 new PRow(S_OUT, "out.reinitDisplay", "Reinit on display change", null, 0, "", "Rebuilds the output when the display changes."),
                 new PRow(S_TEST, "out.showStats", "Show statistics", null, 0, "", "The renderer's statistics on the picture."),
+                new PRow(S_GEN, "!expert", "Menu", null, 0, "", "Standard (default) hides the expert rows: HDR exposure, shadow detail, contrast, highlight desat, Prefer DV, Windows HDR; Zion tone mode, shadow, dehaze, gamma, gamma top-up, mid-tone target, highlight, highlight shoulder, chroma normal / fire; Deband and its four rows; RTX Video HDR, deinterlacing, double frame rate, blend deint 4:2:0, texture format, dithering; Pan X / Y; all of Non-Linear Stretch; Wait for VBlank, Adjust present time, Reinit on display change. Expert shows everything. Hidden rows keep their settings."),   // 2.190.0
                 new PRow(S_GEN, "!startin", "Start in", null, 0, "", "What the player opens in: the library, or the capture card's picture (the library is then Back / F4 away)."),
                 new PRow(S_GEN, "!copy", "Copy from Unplugged", null, 0, "", "Replaces these settings with Unplugged's current ones (they were copied once, when the player first started)."),
             };
@@ -7482,14 +7599,26 @@ namespace ClipGuard
                 return c != null && c.OptVals != null && c.Opt >= 0 && c.Opt < c.OptVals.Length && c.OptVals[c.Opt] == 10;
             }
 
-            // The rows a section shows now (Curve Settings only for GT7 Adapt).
+            // 2.190.0: Menu: Standard / Expert. These rows show only in Expert (their settings work either way).
+            public static Func<bool> ExpertOn;
+            static readonly HashSet<string> ExpertKeys = new HashSet<string> {
+                "hdr.exposureTrim", "hdr.shadowLift", "hdr.punch", "hdr.hiDesat", "hdr.preferDoVi", "hdr.toggleDisplay",
+                "zion.toneMode", "zion.shadowToe", "zion.shadowDehaze", "zion.gamma", "zion.gammaTopUp", "zion.tgtMid", "zion.highlight", "zion.highlightRolloffCtrl", "zion.chN", "zion.chF",
+                "postfx.deband", "postfx.debandThresh", "postfx.debandRange", "postfx.debandIter", "postfx.debandGrain",
+                "out.rtxVideoHdr", "out.deinterlace", "out.deintDouble", "out.deintBlend", "out.texFormat", "out.useDither",
+                "geo.panX", "geo.panY", "out.vBlank", "out.adjustPresent", "out.reinitDisplay" };
+            static bool IsExpertRow(PRow p) { return p.ExpertOnly || ExpertKeys.Contains(p.Key) || p.Sec == S_NLS; }
+            public static bool Expert() { try { return ExpertOn != null && ExpertOn(); } catch (Exception) { return false; } }
+            public static bool HasRows(int sec) { foreach (PRow p in PRows) if (p.Sec == sec) return true; return false; }
+
+            // The rows a section shows now (Curve Settings only for GT7 Adapt; 2.190.0: Expert rows only with Menu: Expert).
             public static List<int> SectionRows(int sec)
             {
                 List<R> rows;
                 try { rows = Load(); } catch (Exception) { rows = new List<R>(); }
-                bool gt7 = Gt7Selected(rows);
+                bool gt7 = Gt7Selected(rows), ex = Expert();
                 List<int> l = new List<int>();
-                for (int i = 0; i < PRows.Length; i++) if (PRows[i].Sec == sec && (!PRows[i].Gt7Only || gt7)) l.Add(i);
+                for (int i = 0; i < PRows.Length; i++) if (PRows[i].Sec == sec && (!PRows[i].Gt7Only || gt7) && (ex || !IsExpertRow(PRows[i]))) l.Add(i);
                 return l;
             }
 
@@ -8161,9 +8290,10 @@ namespace ClipGuard
             if (!Visible) { Show(); Activate(); }
             if (lip || fel)
             {
-                scr = Screen2.Settings; tab = TabSettings; navFocus = false;
+                scr = SetScreen; tab = TabSettings; navFocus = false;
 #if PLAYER
                 setIdx = fel ? 12 : 1;   // Lip sync test (2.71.0: one row higher); 2.87.1: FEL test clips
+                PicGoRow(fel ? "Test clips" : "Lip sync test");   // 2.183.0: its row on the Settings page
 #else
                 setIdx = 2;
 #endif
@@ -8332,6 +8462,14 @@ namespace ClipGuard
                 string[] rows = SettingsRows();
                 if (setIdx >= 0 && setIdx < rows.Length && rows[setIdx].Contains("Left / Right")) k = Keys.Right;
             }
+#if PLAYER
+            else if (scr == Screen2.Picture && !navFocus && picSec >= 0)   // 2.183.0: the same for the old Settings rows on the Settings page
+            {
+                int si = PicSetIdx(picSec, picIdx);
+                string[] rows = si >= 0 ? SettingsRows() : null;
+                if (rows != null && si < rows.Length && rows[si].Contains("Left / Right")) k = Keys.Right;
+            }
+#endif
             mouseQuietUntil = DateTime.Now.AddMilliseconds(400);   // what opens can sit under the pointer
             OnKey(k);
             Invalidate();
@@ -9070,11 +9208,79 @@ namespace ClipGuard
             if (m.Type == "show" && m.LeafCount > 0) meta.Add(m.ViewedLeafCount >= m.LeafCount ? "Watched" : (m.LeafCount - m.ViewedLeafCount).ToString(CultureInfo.InvariantCulture) + " unwatched");
             if (m.Duration > 0) meta.Add(DurText(m.Duration));
             if (timeLeft && m.Duration > 0 && m.Offset > 0) meta.Add(DurText(m.Duration - m.Offset) + " left");
-            if (m.Res.Length > 0) meta.Add(m.Res);
-            if (m.Hdr.Length > 0) meta.Add(m.Hdr);
-            TextBox(g, string.Join("  \u00b7  ", meta.ToArray()), 22, false, Grey, new RectangleF(x, y, 700, 32));
-            y += 46;
+            // 2.183.0: the resolution and the video type as badges after the text: a picture from the badges
+            // folder when there is one for it (4k, dolbyvision, hdr10, sdr .png), else a plain outlined label
+            string metaText = string.Join("  \u00b7  ", meta.ToArray());
+            List<string> badges = new List<string>();
+            if (m.Res.Length > 0) badges.Add(m.Res);
+            if (m.Hdr.Length > 0) badges.Add(m.Hdr);
+            const float bh = 34, bgap = 14;
+            float tw = metaText.Length > 0 ? g.MeasureString(metaText, F(22, false)).Width : 0;
+            float bw = 0;
+            foreach (string bs in badges) bw += BadgeWidth(g, bs, bh) + bgap;
+            bool inline = tw + 20 + bw <= 730;
+            TextBox(g, metaText, 22, false, Grey, new RectangleF(x, y, 700, 32));
+            float bx = inline ? x + (tw > 0 ? tw + 20 : 0) : x, by = inline ? y - 1 : y + 40;
+            foreach (string bs in badges) { DrawBadge(g, bs, bx, by, bh); bx += BadgeWidth(g, bs, bh) + bgap; }
+            y += inline || badges.Count == 0 ? 46 : 46 + 42;
             if (m.Summary.Length > 0) TextBox(g, m.Summary, 20, false, Grey, new RectangleF(x, y, 690, hr.Bottom - 28 - y));
+        }
+
+        // 2.183.0: badge pictures. Looked for first in %LOCALAPPDATA%\ClipGuard\MediaPlayer\badges (yours: kept across
+        // updates), then in the badges folder next to the player. Read once; a missing one is drawn as a label.
+        static readonly Dictionary<string, Image> badgeImgs = new Dictionary<string, Image>();
+        static string BadgeKey(string s)
+        {
+            StringBuilder b = new StringBuilder();
+            foreach (char c in s.ToLowerInvariant()) if (char.IsLetterOrDigit(c)) b.Append(c);
+            return b.ToString();
+        }
+        Image BadgeImg(string s)
+        {
+            string key = BadgeKey(s);
+            Image im;
+            if (badgeImgs.TryGetValue(key, out im)) return im;
+            im = null;
+            try
+            {
+                string[] dirs = {
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "MediaPlayer", "badges"),
+                    Path.Combine(appDir, "badges") };
+                foreach (string d in dirs)
+                {
+                    string f = Path.Combine(d, key + ".png");
+                    if (!File.Exists(f)) continue;
+                    using (MemoryStream ms = new MemoryStream(File.ReadAllBytes(f)))
+                    using (Image t = Image.FromStream(ms))
+                        im = new Bitmap(t);
+                    break;
+                }
+            }
+            catch (Exception) { im = null; }
+            badgeImgs[key] = im;
+            return im;
+        }
+        float BadgeWidth(Graphics g, string s, float h)
+        {
+            Image im = BadgeImg(s);
+            if (im != null && im.Height > 0) return h * im.Width / im.Height;
+            return g.MeasureString(s.ToUpperInvariant(), F(15, true)).Width + 22;
+        }
+        void DrawBadge(Graphics g, string s, float x, float y, float h)
+        {
+            Image im = BadgeImg(s);
+            float w = BadgeWidth(g, s, h);
+            if (im != null && im.Height > 0)
+            {
+                InterpolationMode was = g.InterpolationMode;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(im, new RectangleF(x, y, w, h));
+                g.InterpolationMode = was;
+                return;
+            }
+            RectangleF r = new RectangleF(x, y + 3, w, h - 6);
+            using (GraphicsPath pth = RoundRect(r, 7)) using (Pen pen = new Pen(Grey, 2)) g.DrawPath(pen, pth);
+            Txt(g, s.ToUpperInvariant(), 15, true, Color.White, x + 10, y + 3 + (h - 6 - 20) / 2);
         }
 
         void DrawHome(Graphics g)
@@ -9303,7 +9509,14 @@ namespace ClipGuard
                 { int ii = i; Hit(r, delegate { navFocus = false; setIdx = ii; }); }   // 0.9.2: mouse
                 if (!navFocus && i == setIdx) Focus(g, r);
             }
-            string help =
+            string help = SettingsHelp();
+            TextBox(g, help, 20, false, Grey, new RectangleF(96, kHelpY, 1728, 90));   // 2.135.0: was one line at y 926 (wraps now)
+        }
+
+        // 2.183.0: the help of the Settings row setIdx (also shown on the Settings page's sections)
+        string SettingsHelp()
+        {
+            return
 #if PLAYER
                 IsRowNamed("Windowed") ? "The player in a normal window that can be moved, resized and maximised (the close button closes the player), instead of full screen. Its place and size are kept. Frame rate matching and 48 Hz for films work the same as full screen. Off: full screen again. Works at once." :
 #endif
@@ -9319,13 +9532,12 @@ namespace ClipGuard
                 : (false ? ""
                 : (SetRow() == 12 ? "A soft tick as you move, a click to select and a lower one to go back, in the library and menus only (never during a film or Video Processor)."
                 : (false ? ""
-                : (SetRow() == 8 ? "On: the player opens when you sign in to Windows (with Picture > General > Start in, straight to the library or Video Processor). For no keyboard at all, Windows must also sign in by itself."
+                : (SetRow() == 8 ? "On: the player opens when you sign in to Windows (with Settings > General > Start in, straight to the library or Video Processor). For no keyboard at all, Windows must also sign in by itself."
                 : (SetRow() == 7 ? "Video Processor plays the capture card's PCM sound (a PS5 game set to Linear PCM) on this PC, held back with the picture. Raise it if the sound is early, lower it if late. Dolby / DTS bitstream on the card is muted."
                 : ""))))))));
 #else
                 : ""));
 #endif
-            TextBox(g, help, 20, false, Grey, new RectangleF(96, kHelpY, 1728, 90));   // 1.2.0: wraps
         }
 
         void DrawSignIn(Graphics g)
