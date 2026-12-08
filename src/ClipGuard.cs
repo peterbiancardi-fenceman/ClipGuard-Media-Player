@@ -874,6 +874,7 @@ namespace ClipGuard
         public bool Pinned = false;
         public int VpLookAhead = 4;       // 2.64.1 (Player): Look-ahead for Video Processor (capture); LookAhead is the Media Player's
         // not saved
+        public bool CapFiles;             // 1.14.0 (Player): Capture sound This PC: capture works like files (its look-ahead too)
         public int PlayerSource = 0;      // 2.64.1 (Player): 0 none, 1 Media Player (a film), 2 Video Processor (capture)
         public bool OverlayOn = false;
         public int Selected = 0;
@@ -896,7 +897,7 @@ namespace ClipGuard
         public int EffectiveLookAhead()
         {
             // 1.8.0: High Performance (12) and Ultra High Performance (24) for everyone; capture at most 12
-            return PlayerSource == 2 ? Math.Min(12, NormLookAhead(VpLookAhead)) : LookAhead;
+            return PlayerSource == 2 && !CapFiles ? Math.Min(12, NormLookAhead(VpLookAhead)) : LookAhead;   // 1.14.0: This PC: the files' look-ahead
         }
 
         public static Settings Load(string ini)
@@ -1497,7 +1498,7 @@ namespace ClipGuard
                 case 12: s.DimFire = !s.DimFire; break;
                 case 13: s.Grid = 1 - s.Grid; break;
                 case 14:
-                    if (s.PlayerSource == 2) { s.VpLookAhead = Settings.LaStep(s.VpLookAhead, dir, 12); break; }
+                    if (s.PlayerSource == 2 && !s.CapFiles) { s.VpLookAhead = Settings.LaStep(s.VpLookAhead, dir, 12); break; }
                     s.LookAhead = Settings.LaStep(s.LookAhead, dir, 24);   // 1.8.0: Off, 2, 4, 6, High Performance, Ultra High Performance
                     break;
                 case 15: if (Edition.Plus) s.Upscaler = (s.Upscaler + (dir < 0 ? 2 : 1)) % 3; break;   // 2.85.0: Normal, FSRCNNX, ArtCNN
@@ -1584,6 +1585,7 @@ namespace ClipGuard
 #if PLAYER
         // ---- 2.64.1: the player's ClipGuard tab and source (Media Player / Video Processor) ----
         public void SetPlayerSource(int src) { if (s.PlayerSource != src) { s.PlayerSource = src; Changed(); } }
+        public void SetCaptureFiles(bool on) { if (s.CapFiles != on) { s.CapFiles = on; Changed(); } }   // 1.14.0
         // 2.83.0: the remote's Home button: the same as F6 (ClipGuard's info banner on / off).
         public void ToggleClipGuardBanner()
         {

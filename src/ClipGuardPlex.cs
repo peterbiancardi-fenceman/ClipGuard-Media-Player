@@ -583,6 +583,7 @@ namespace ClipGuard
         public interface IPlayerHost
         {
             void SetPlayerSource(int src);   // 0 none, 1 Media Player, 2 Video Processor
+            void SetCaptureFiles(bool on);   // 1.14.0: Capture sound This PC: capture works like files
             int TabRowCount();
             string TabRowName(int i);
             string TabRowValue(int i);
@@ -1030,7 +1031,7 @@ namespace ClipGuard
             System.IO.MemoryMappedFiles.MemoryMappedFile map = null;
             System.IO.MemoryMappedFiles.MemoryMappedViewAccessor acc = null;
             DateTime nextOpen = DateTime.MinValue, nextMap = DateTime.MinValue, nextIni = DateTime.MinValue, nextState = DateTime.MinValue;
-            bool titan = false;
+            bool titan = false, capF = false;   // 1.14.0: capF: Capture sound This PC
             bool dble = false, dbleSynced = false;   // 1.11.0: DBLE off at cuts is on (TITAN chosen); DBLE was switched on once after connecting
             DateTime nextDble = DateTime.MinValue;   // after a call with no answer: not before this
             int blackSinceTick = -1;
@@ -1038,9 +1039,9 @@ namespace ClipGuard
             {
                 try
                 {
-                    if (DateTime.Now >= nextIni) { nextIni = DateTime.Now.AddMilliseconds(500); titan = LaserMode() == 1 || LaserVp(); dble = (DbleCut() || DbleDark()) && LaserDevice() == 0; }   // 1.9.0: either switch
+                    if (DateTime.Now >= nextIni) { nextIni = DateTime.Now.AddMilliseconds(500); titan = LaserMode() == 1 || LaserVp(); capF = CapFiles(); dble = (DbleCut() || DbleDark()) && LaserDevice() == 0; }   // 1.9.0: either switch
                     // the gate: a film playing, not paused, nothing over it
-                    laserGateOpen = titan && ((playing != null && LaserMode() == 1) || (capturing && LaserVp())) && !paused && !OverlayWanted();   // 1.9.0: + Video Processor, separate switches
+                    laserGateOpen = titan && ((playing != null && LaserMode() == 1) || (capturing && (capF ? LaserMode() == 1 : LaserVp()))) && !paused && !OverlayWanted();   // 1.14.0: This PC: the files' switch   // 1.9.0: + Video Processor, separate switches
                     if ((titan || dble) && !TitanLaser.Ready && !laserBusy && DateTime.Now >= nextOpen)   // 1.11.0: + DBLE off at cuts
                     {
                         nextOpen = DateTime.Now.AddSeconds(30);
@@ -1079,7 +1080,7 @@ namespace ClipGuard
                     if (!wantOff) blackSinceTick = -1;
                     else if (blackSinceTick == -1) blackSinceTick = Environment.TickCount;
                     // 1.11.0: DBLE off at cuts: followed while a film plays with nothing over it; on again for pause, menus and stop
-                    bool wantDbleOff = dble && playing != null && !paused && !OverlayWanted() && rMagic == 0x4C415352 && rAge >= 0 && rAge < 500 && rDble == 1;
+                    bool wantDbleOff = dble && (playing != null || (capturing && capF)) && !paused && !OverlayWanted() && rMagic == 0x4C415352 && rAge >= 0 && rAge < 500 && rDble == 1;
                     if ((titan || dble) && (playing != null || capturing) && DateTime.Now >= nextState)
                     {
                         nextState = DateTime.Now.AddSeconds(1);
@@ -1443,6 +1444,7 @@ namespace ClipGuard
                 viewAcc.Write(568, DbleCutLead());
                 viewAcc.Write(572, DbleCutBack());
                 viewAcc.Write(576, DbleDark() && LaserDevice() == 0 ? DbleDarkBelow() : 0);   // 1.12.0: ViewShared.dbleDark
+                viewAcc.Write(580, CapFiles() ? 1 : 0);   // 1.14.0: ViewShared.capFiles
                 LaserStart();   // 1.8.0: always (it also reads the renderer's hold for the sound); the TITAN only when laser off on black is on
                 viewAcc.Write(192, RifeUp());   // 1.3.0: the made frame's upscale: 0 Lanczos, 1 RAVU-Zoom-AR
                 WriteGamut(viewAcc);   // 1.3.0
@@ -2514,6 +2516,7 @@ namespace ClipGuard
             Bg2(delegate { foreach (Server sv in use) { try { LoadContinue(sv, c); } catch (Exception) { } } }, delegate
             {
                 SplitContinue(c);   // 2.71.0
+                ShareMedia();   // 1.14.0: the reloaded copies get the HDR details (the HDR tags) again
                 // Keep the grid's resume points in step.
                 Dictionary<string, Movie> byKey = new Dictionary<string, Movie>();
                 foreach (Movie m in c) byKey[m.Srv.Id + "/" + m.Key] = m;
@@ -3209,6 +3212,16 @@ namespace ClipGuard
             if (!int.TryParse(Ini("GameAudioDelay", "0"), NumberStyles.Integer, CultureInfo.InvariantCulture, out d)) d = 0;
             return Math.Max(-500, Math.Min(500, d));
         }
+        // 1.14.0: Capture sound: 0 Receiver (the capture card after the receiver: as before), 1 This PC (the source straight
+        // into the capture card, sending PCM: the PC plays it, and capture works like files: their look-ahead and settings)
+        bool CapFiles() { return Ini("CaptureSound", "0") == "1"; }
+        int CapRifeMs()
+        {
+            if (!RifeOn()) return 0;
+            DEVMODE cur = NewMode();
+            return EnumDisplaySettingsW(FrmDevice(), ENUM_CURRENT_SETTINGS, ref cur) && cur.dmDisplayFrequency == 47 ? 63 : 0;
+        }
+        int capPubTick;
         void PublishCaptureAudio()
         {
             try
@@ -3221,7 +3234,8 @@ namespace ClipGuard
                 capAudioView.Write(4, 1);                          // version
                 capAudioView.Write(8, 1);                          // enabled
                 capAudioView.Write(12, host.LookAheadFrames());    // the Video Processor's look-ahead while capturing
-                capAudioView.Write(16, GameAudioDelay());
+                capAudioView.Write(16, CapFiles() ? ClampDelay(unpluggedDelay) + CapRifeMs() : GameAudioDelay());   // 1.14.0: This PC: the files' lip sync (+ RIFE's); the picture's own time comes from the renderer
+                if (PHost != null) PHost.SetCaptureFiles(CapFiles());
                 capAudioView.Write(0, 0x31414743);                 // "CGA1"
             }
             catch (Exception) { }
@@ -3657,6 +3671,7 @@ namespace ClipGuard
                 , "Frame lock\t" + (FrameLock() ? "On" : "Off") + "   (films from the library; Left / Right)"   // 1.2.1
                 , "Windowed\t" + (Windowed() ? "On" : "Off") + "   (a normal window you can move and resize; Left / Right)"   // 1.4.0
                 , "About\tVersion, build and this PC   (Enter)"   // 2.89.1
+                , "Capture sound\t" + (CapFiles() ? "This PC" : "Receiver") + "   (" + (CapFiles() ? "source straight into the capture card, sending PCM" : "the capture card after your receiver") + "; Left / Right)"   // 1.14.0
                 };
 #else
                 "Back to Video Processor\tPress Enter   (F4)" };
@@ -3805,6 +3820,14 @@ namespace ClipGuard
             if (k == Keys.Up) { if (setIdx == 0) navFocus = true; else setIdx--; }
             else if (k == Keys.Down) setIdx = Math.Min(n - 1, setIdx + 1);
             else if (k == Keys.Enter && IsAboutRow()) AboutOpen();   // 2.89.1
+#if PLAYER
+            else if ((k == Keys.Left || k == Keys.Right) && IsRowNamed("Capture sound"))   // 1.14.0
+            {
+                SetIni("CaptureSound", CapFiles() ? "0" : "1");
+                PublishCaptureAudio();
+                PublishView();
+            }
+#endif
             else if ((k == Keys.Left || k == Keys.Right) && IsLowLatencyRow())
             {
                 SetIni("LowLatency", LowLatency() ? "0" : "1");   // 1.1.0
@@ -4479,6 +4502,7 @@ namespace ClipGuard
 
         void CaptureTick()
         {
+            if (unchecked(Environment.TickCount - capPubTick) > 1000) { capPubTick = Environment.TickCount; PublishCaptureAudio(); }   // 1.14.0: lip sync and RIFE changes follow
             int gen;
             long pos, dur;
             Engine.State(out gen, out pos, out dur);
@@ -4682,7 +4706,7 @@ namespace ClipGuard
             if (sec == SecPlex) return new[] { "Plex server", "Sign out of Plex", "Next episode" };
             if (sec == SecRemote) return new[] { "Learn remote" };
             if (sec == SecPlayer) return new[] { "Start with Windows", "Windowed", "Theme", "About" };
-            if (sec == SecVpSet) return new[] { "Low latency" };
+            if (sec == SecVpSet) return new[] { "Capture sound", "Low latency" };   // 1.14.0: + Capture sound
             if (sec >= 0 && sec == SecMotion) return new[] { "48 Hz for films", "Frame lock" };
             if (sec >= 0 && sec == SecTests) return new[] { "Test clips" };
             return null;
@@ -9522,6 +9546,11 @@ namespace ClipGuard
 #endif
                 IsFrameLockRow() ? "Films from the library are timed to the display's refreshes: each frame is aimed at its own refresh instead of landing on whichever comes first, so motion stays even. The picture is about 11 ms later. Off: the old timing. Works at once."
                 : IsFilms48Row() ? "23.976 films and the Video Processor at 23.976 play at 47.952 Hz, each frame shown twice, so a late frame slips half a frame instead of a whole one. Needs an NVIDIA graphics card and a display that accepts 48 Hz. Enter tries it for 15 s: OK keeps it. Left / Right turns it off."
+#if PLAYER
+                : IsRowNamed("Capture sound") ? (CapFiles()
+                    ? "This PC: your source goes straight into the capture card and sends 7.1 or 5.1 PCM (multichannel PCM, not bitstream). This PC plays the capture card's sound, held back exactly as long as the picture spends in the PC, so the Video Processor works like files: the full 24-frame look-ahead (Ultra High Performance), laser off on black, DBLE off at cuts and DBLE only in dark scenes, with the files' settings, and one lip sync for both. Leave your receiver on the PC's input. Capture cards cannot take Dolby or DTS bitstream, so your source decodes the sound: Atmos height channels are given up for the full look-ahead."
+                    : "Receiver: the capture card is after your receiver, which plays the sound (bitstream and Atmos included). The Video Processor keeps its own look-ahead (at most 12 frames, as your receiver's lip-sync delay has to cover it) and its own laser off on black switch. Choose This PC when your source goes straight into the capture card and sends PCM.")
+#endif
                 : IsLowLatencyRow() ? "Video Processor shows each captured frame as soon as it is ready instead of on a schedule set when the capture starts, so the picture is less behind the sound (about 35 ms in the PC instead of about 150). No frame is dropped. The banner's Latency line shows the time. Off: as before. Works at once (the picture may pause for a moment when it changes)."
                 : IsAboutRow() ? "The player's version and build, this PC and its connections. Enter shows them; Copy puts them on the clipboard for a GitHub issue." : SetRow() == 0 ? HelpDelay() : SetRow() == 2
                 ? "Plays a flash with a beep. Left / Right moves the sound 10 ms; Enter keeps it, Esc cancels. Do it once with look-ahead Off (F7 menu)."

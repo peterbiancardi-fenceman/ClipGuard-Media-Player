@@ -166,8 +166,9 @@ on an RTX 4070).
   pans that build up over several frames are still smoothed.
 - Still areas such as titles and on-screen text keep the full-resolution picture.
 - Sound is delayed automatically to match when playing files.
-- Video Processor: with RIFE on, set lip sync on your processor or receiver; the PC
-  can't delay that sound.
+- Video Processor: with **Capture sound: This PC** (1.14.0) the PC plays the capture card's
+  sound and delays it for RIFE too. With **Receiver**, set lip sync on your processor or
+  receiver; the PC can't delay that sound.
 - The log's `# frame lock:` line shows what RIFE made.
 
 ## Laser off on black (FFTB) — XGIMI TITAN and Valerion
@@ -205,6 +206,9 @@ Turns the projector's light off on black screens and back on when the picture re
    - **Shortest black to switch (Media Player): 0.3 s.** Blacks shorter than this keep the light on.
 
 ### 4. Video Processor settings
+**1.14.0: Capture sound: This PC.** If your source goes straight into the capture card and sends 7.1 or 5.1 PCM, set **Settings › Video Processor › Capture sound** to **This PC**. The Video Processor then works like files: the full look-ahead, and laser off on black with the Media Player settings above (the two Video Processor rows below no longer apply). See [Capture sound](#capture-sound-receiver-or-this-pc-1140).
+
+With **Capture sound: Receiver** (the capture card after your receiver):
 1. Set **Laser off on black (Video Processor)** to **On**. It's separate from the Media Player switch.
 2. **Laser off timing (Video Processor): 1 frame late** (default). That's the earliest it can be; **Left** makes it later.
 
@@ -231,6 +235,15 @@ Both turn the light off on black. The difference is how far ahead each can see.
 - **Short blacks:** it can't know how long a black will last, so it switches off on every black. **Laser on early by** and **Shortest black to switch** don't apply to it.
 
 **In short:** the Media Player gives the best result because it can bring the light back in time. The Video Processor still turns the light off for blacks, but each scene after one can start a little dark.
+
+**1.14.0: with Capture sound: This PC, the Video Processor works like the Media Player** (below).
+
+### Capture sound: Receiver or This PC (1.14.0)
+Settings › Video Processor › **Capture sound**.
+- **Receiver** (default; the capture card after your receiver): your receiver plays the sound, bitstream and Atmos included. Look-ahead for capture is at most 12 frames, because the receiver's own lip-sync delay has to cover it.
+- **This PC** (your source straight into the capture card): set the source to send **7.1 or 5.1 PCM**. This PC plays the capture card's sound, held back exactly as long as the picture spends in the PC (capture, processing, look-ahead, RIFE 48p), plus your lip sync. The Video Processor then works like files: the full 24-frame look-ahead, laser off on black, DBLE off at cuts and DBLE only in dark scenes, with the same settings as files, and one lip sync for both. Leave your receiver on the PC's input.
+
+Capture cards can't take Dolby or DTS bitstream, so with **This PC** your source decodes the sound: **you give up Atmos height channels to get the full look-ahead**. You keep the 7.1 bed, and your receiver's upmixer can still fill the height speakers.
 
 ### Good to know
 - The light always comes back on when you pause, open a menu, seek, stop or close the player.
