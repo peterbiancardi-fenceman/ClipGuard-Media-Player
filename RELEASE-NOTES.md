@@ -40,3 +40,12 @@ New section **Settings › EBL (Valerion)**, the Valerion's own copy of the TITA
 - **EBL only in dark scenes (Valerion)**, with **Dark scene below**.
 
 EBL off is the projector's own Off; back on is the EBL level the projector had when the player connected (Low, Medium or High). Needs Laser projector Valerion with ADB on. The banner shows EBL off (cut), EBL off (not dark) or EBL on, and the EBL level.
+
+### Valerion: Custom EBL and the EBL bar (EXPERIMENTAL, use at your own risk)
+
+New rows under **EBL (Valerion)**: **Custom EBL (experimental)**, with **ClipPixel**, **Aperture 1**, **Aperture 3** and **Speed**.
+
+- **On:** EBL is set to High, and the player sends these values to the Valerion's laser board in place of High's own: at start, on every change, and again every 5 seconds (the projector puts its own back whenever it applies EBL itself). Starting values: ClipPixel 5000, Aperture 1 16, Aperture 3 126, Speed 16 (High's own: 10000, 32, 254, 4).
+- **Off, or closing the player:** EBL High is sent again, which puts the projector's own values back.
+- **The EBL bar:** while watching, press **E**. Up / Down pick a value, Left / Right change it (sent at once), OK turns Custom EBL on or off, E or Back closes it.
+- **Not known:** whether the values stay after the projector is powered off if the player could not put them back first (a crash, for example). **Use at your own risk.**

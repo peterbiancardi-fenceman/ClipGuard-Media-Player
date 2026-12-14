@@ -923,6 +923,17 @@ namespace ClipGuard
         int EblCutBack() { return EblInt("EblCutBack", DbleCutBack(), 0, 72); }
         bool EblDark() { return Ini("EblDark", "0") == "1"; }
         int EblDarkBelow() { return EblInt("EblDarkBelow", DbleDarkBelow(), 5, 250); }
+        // 1.15.0: Custom EBL (experimental, use at your own risk): the player sends its own ClipPixel, Aperture and
+        // Speed to the Valerion's laser board on top of EBL High. Off, or closing the player, puts High back.
+        bool EblCustom() { return Ini("EblCustom", "0") == "1"; }
+        static readonly string[] EblValKeys = { "EblClipPixel", "EblAp1", "EblAp2", "EblAp3", "EblAp4", "EblSpeed" };
+        static readonly int[] EblValHigh = { 10000, 32, 0, 254, 0, 4 };   // the Valerion's own High
+        static readonly int[] EblValDefault = { 5000, 16, 0, 126, 0, 16 };   // the starting values (Aperture 2 and 4 always 0, as at every stock level)
+        static readonly int[] EblRows = { 0, 1, 3, 5 };   // the settable values, in menu / E bar order
+        static readonly int[] EblValMax = { 30000, 254, 254, 254, 254, 16 };
+        static readonly int[] EblValStep = { 500, 4, 4, 4, 4, 1 };
+        int EblVal(int i) { if (i == 2 || i == 4) return 0; int v; return int.TryParse(Ini(EblValKeys[i], ""), out v) && v >= 0 && v <= EblValMax[i] ? v : EblValDefault[i]; }
+        string EblValSig() { StringBuilder b = new StringBuilder(EblCustom() ? "1" : "0"); for (int i = 0; i < 6; i++) b.Append(',').Append(EblVal(i)); return b.ToString(); }
         static string FramesMs(int f) { return f + (f == 1 ? " frame" : " frames") + "  (" + Math.Round(f * 1000 / 23.976).ToString(CultureInfo.InvariantCulture) + " ms at 24p)"; }
         static int StepMs(int v, int dir, bool auto) { int lo = auto ? -50 : -500; int n = (1000 - lo) / 50 + 1; int i = (v - lo) / 50; i = ((i + (dir < 0 ? -1 : 1)) % n + n) % n; int r = lo + i * 50; return auto && r < 0 ? -1 : r; }   // on: Auto, 0 ... 1000; off: -500 (late) ... 1000
         // The TITAN's address: TitanAdbIp in clipguard.ini when set, else the one found on the network
@@ -1118,6 +1129,7 @@ namespace ClipGuard
             DateTime nextOpen = DateTime.MinValue, nextMap = DateTime.MinValue, nextIni = DateTime.MinValue, nextState = DateTime.MinValue;
             bool titan = false, capF = false;   // 1.14.0: capF: Capture sound This PC
             bool dble = false, dbleSynced = false;   // 1.11.0: DBLE off at cuts is on (TITAN chosen); DBLE was switched on once after connecting
+            bool eblCustom = false; string eblSig = "", eblSent = ""; DateTime nextEblSend = DateTime.MinValue;   // 1.15.0: Custom EBL
             int eblOn = 2;   // 1.15.0: the Valerion's EBL level that is "on" (read at connect: Low 1, High 2, Medium 4; else High)
             int lastPlanShown = -1, appPathSent = -1, appMsSent = -1;   // 1.15.0: switches sent ahead; the banner's laser line
             DateTime nextDble = DateTime.MinValue;   // after a call with no answer: not before this
@@ -1126,10 +1138,10 @@ namespace ClipGuard
             {
                 try
                 {
-                    if (DateTime.Now >= nextIni) { nextIni = DateTime.Now.AddMilliseconds(500); titan = LaserMode() == 1 || LaserVp(); capF = CapFiles(); dble = LaserDevice() == 0 ? (DbleCut() || DbleDark()) : (EblCut() || EblDark()); LaserApp.On = Ini("LaserApp", "0") == "1"; LaserApp.Key = Ini("LaserAppKey", ""); }   // 1.15.0: + the Valerion's EBL, the laser app   // 1.9.0: either switch
+                    if (DateTime.Now >= nextIni) { nextIni = DateTime.Now.AddMilliseconds(500); titan = LaserMode() == 1 || LaserVp(); capF = CapFiles(); dble = LaserDevice() == 0 ? (DbleCut() || DbleDark()) : (EblCut() || EblDark()); LaserApp.On = Ini("LaserApp", "0") == "1"; LaserApp.Key = Ini("LaserAppKey", ""); eblCustom = LaserDevice() == 1 && EblCustom(); eblSig = EblValSig(); }   // 1.15.0: + the Valerion's EBL, the laser app   // 1.9.0: either switch
                     // the gate: a film playing, not paused, nothing over it
                     laserGateOpen = titan && ((playing != null && LaserMode() == 1) || (capturing && (capF ? LaserMode() == 1 : LaserVp()))) && !paused && !OverlayWanted();   // 1.14.0: This PC: the files' switch   // 1.9.0: + Video Processor, separate switches
-                    if ((titan || dble) && !TitanLaser.Ready && !laserBusy && DateTime.Now >= nextOpen)   // 1.11.0: + DBLE off at cuts
+                    if ((titan || dble || eblCustom) && !TitanLaser.Ready && !laserBusy && DateTime.Now >= nextOpen)   // 1.11.0: + DBLE off at cuts
                     {
                         nextOpen = DateTime.Now.AddSeconds(30);
                         laserBusy = true;
@@ -1171,7 +1183,7 @@ namespace ClipGuard
                     else if (blackSinceTick == -1) blackSinceTick = Environment.TickCount;
                     // 1.11.0: DBLE off at cuts: followed while a film plays with nothing over it; on again for pause, menus and stop
                     bool wantDbleOff = dble && (playing != null || (capturing && capF)) && !paused && !OverlayWanted() && rMagic == 0x4C415352 && rAge >= 0 && rAge < 500 && rDble == 1;
-                    if ((titan || dble) && (playing != null || capturing) && DateTime.Now >= nextState)
+                    if ((titan || dble || eblCustom) && (playing != null || capturing) && DateTime.Now >= nextState)
                     {
                         nextState = DateTime.Now.AddSeconds(1);
                         TitanLaser.Log(string.Format(CultureInfo.InvariantCulture,
@@ -1259,21 +1271,36 @@ namespace ClipGuard
                     // 1.11.0: DBLE off at cuts, after the laser's own switch. A new connection starts by switching
                     // DBLE on once (it stays as it was left if the player closed with it off); a call with no answer
                     // is tried again a second later, so DBLE is never left off.
-                    if (!TitanLaser.Ready) dbleSynced = false;
+                    if (!TitanLaser.Ready) { dbleSynced = false; eblSent = ""; }
                     else if (TitanLaser.Valerion && DateTime.Now >= nextDble)
                     {
-                        // 1.15.0: the Valerion's EBL: off = high_dynamic 0, on = the level read at connect
-                        if (dble && !dbleSynced)
+                        // 1.15.0: the Valerion's EBL: off = high_dynamic 0, on = the level read at connect. After every
+                        // switch on, and every 5 s while it is on, Custom EBL sends its values again (the projector puts
+                        // its own back whenever it applies EBL itself). Custom EBL going off puts the level back once.
+                        bool wantE = dble || eblCustom || eblSent.Length > 0;
+                        if (wantE && !dbleSynced)
                         {
                             int lv = TitanLaser.EblRead();
                             if (lv == 1 || lv == 2 || lv == 4) eblOn = lv;
                             TitanLaser.Log("EBL: the projector reads " + lv + "; on = " + eblOn);
-                            if (TitanLaser.Ebl(eblOn, -1)) { dbleSynced = true; dbleIsOff = false; }
+                            if (TitanLaser.Ebl(eblOn, -1)) { dbleSynced = true; dbleIsOff = false; eblSent = ""; nextEblSend = DateTime.MinValue; }
                             else nextDble = DateTime.Now.AddSeconds(1);
                         }
                         else if (dbleSynced && wantDbleOff != dbleIsOff)
                         {
-                            if (TitanLaser.Ebl(wantDbleOff ? 0 : eblOn, frame)) dbleIsOff = wantDbleOff;
+                            if (TitanLaser.Ebl(wantDbleOff ? 0 : eblOn, frame)) { dbleIsOff = wantDbleOff; if (!dbleIsOff) nextEblSend = DateTime.MinValue; }
+                            else nextDble = DateTime.Now.AddSeconds(1);
+                        }
+                        else if (dbleSynced && eblCustom && !dbleIsOff && (eblSig != eblSent || DateTime.Now >= nextEblSend))
+                        {
+                            if (eblOn != 2 && eblSent.Length == 0) { eblOn = 2; TitanLaser.Ebl(2, -1); }   // Custom EBL goes on top of High
+                            int[] v = new int[6]; for (int i = 0; i < 6; i++) v[i] = EblVal(i);
+                            if (TitanLaser.EblValues(v, eblSig != eblSent)) eblSent = eblSig;
+                            nextEblSend = DateTime.Now.AddSeconds(5);
+                        }
+                        else if (dbleSynced && !eblCustom && eblSent.Length > 0 && !dbleIsOff)
+                        {
+                            if (TitanLaser.Ebl(eblOn, -1)) { eblSent = ""; TitanLaser.Log("Custom EBL off: the projector's own values again"); }
                             else nextDble = DateTime.Now.AddSeconds(1);
                         }
                     }
@@ -1301,7 +1328,7 @@ namespace ClipGuard
             try { LaserQueue.CancelAll("the player is closing"); } catch (Exception) { }   // 1.15.0
             try { if (laserIsOff && TitanLaser.Ready) { TitanLaser.Set(false, -1, -1); laserIsOff = false; } } catch (Exception) { }
             try { if (dbleIsOff && TitanLaser.Ready && !TitanLaser.Valerion) { TitanLaser.Dble(false, -1); dbleIsOff = false; } } catch (Exception) { }   // 1.11.0: DBLE back on too
-            try { if (TitanLaser.Ready && TitanLaser.Valerion && dbleIsOff) { int lv = TitanLaser.EblRead(); TitanLaser.Ebl(lv == 1 || lv == 4 ? lv : 2, -1); dbleIsOff = false; } } catch (Exception) { }   // 1.15.0: EBL back on
+            try { if (TitanLaser.Ready && TitanLaser.Valerion && (dbleIsOff || EblCustom())) { int lv = TitanLaser.EblRead(); TitanLaser.Ebl(lv == 1 || lv == 4 ? lv : 2, -1); dbleIsOff = false; } } catch (Exception) { }   // 1.15.0: EBL back on
             try
             {
                 if (laserThread != null)
@@ -5018,6 +5045,8 @@ namespace ClipGuard
                 else if (key == "!eblcutlead") { SetIni("EblCutLead", Math.Max(0, Math.Min(22, EblCutLead() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }
                 else if (key == "!eblcutback") { SetIni("EblCutBack", Math.Max(0, Math.Min(72, EblCutBack() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }
                 else if (key == "!ebldark") { SetIni("EblDark", EblDark() ? "0" : "1"); PublishView(); }
+                else if (key == "!eblcustom") { SetIni("EblCustom", EblCustom() ? "0" : "1"); }   // 1.15.0
+                else if (key.StartsWith("!eblv", StringComparison.Ordinal)) { int i = key[5] - '0'; if (i >= 0 && i < 6) SetIni(EblValKeys[i], Math.Max(0, Math.Min(EblValMax[i], EblVal(i) + (dir < 0 ? -EblValStep[i] : EblValStep[i]))).ToString(CultureInfo.InvariantCulture)); }
                 else if (key == "!ebldarkbelow") { SetIni("EblDarkBelow", Math.Max(5, Math.Min(250, EblDarkBelow() + (dir < 0 ? -5 : 5))).ToString(CultureInfo.InvariantCulture)); PublishView(); }
                 else if (key == "!laserapp") LaserAppKey(dir);   // 1.15.0
                 else if (key == "!dbledark") { SetIni("DbleDark", DbleDark() ? "0" : "1"); PublishView(); }   // 2.171.0
@@ -5114,6 +5143,8 @@ namespace ClipGuard
             if (key == "!eblcutlead") return FramesMs(EblCutLead());
             if (key == "!eblcutback") return FramesMs(EblCutBack());
             if (key == "!ebldark") return !EblDark() ? "Off" : (LaserDevice() == 1 ? "On" : "On (needs Laser projector Valerion)");
+            if (key == "!eblcustom") return !EblCustom() ? "Off" : (LaserDevice() == 1 ? "On (on top of EBL High)" : "On (needs Laser projector Valerion)");   // 1.15.0
+            if (key.StartsWith("!eblv", StringComparison.Ordinal)) { int i = key[5] - '0'; if (i >= 0 && i < 6) return EblVal(i).ToString(CultureInfo.InvariantCulture) + "   (High: " + EblValHigh[i].ToString(CultureInfo.InvariantCulture) + ")"; }
             if (key == "!ebldarkbelow") return "Level " + EblDarkBelow() + "  (" + Math.Round(EblDarkBelow() * 100 / 255.0).ToString(CultureInfo.InvariantCulture) + "%)";
             if (key == "!laserapp") return LaserAppText();   // 1.15.0
             if (key == "!dbledarkbelow") return "DBLE level " + DbleDarkBelow() + "  (" + Math.Round(DbleDarkBelow() * 100 / 255.0).ToString(CultureInfo.InvariantCulture) + "%)";   // 2.171.0
@@ -6249,6 +6280,7 @@ namespace ClipGuard
         {
             if (PHost == null) return;
             rifeOpen = false;   // 1.2.3
+            eblOpen = false;    // 1.15.0
             depthOpen = true;
             DepthShow();
         }
@@ -6306,12 +6338,61 @@ namespace ClipGuard
             if (!EnumDisplaySettingsW(FrmDevice(), ENUM_CURRENT_SETTINGS, ref cur) || cur.dmDisplayFrequency != 47) return 0;
             return 63;
         }
+        // 1.15.0: the EBL bar (Valerion, Custom EBL, experimental) while watching or paused: E opens it, Up / Down pick
+        // the value, Left / Right change it (sent at once by the laser loop), OK turns Custom EBL on or off, E / Esc /
+        // Back close it. Drawn dim, inside the top of the screen; stays until closed.
+        bool eblOpen;
+        DateTime eblUntil;
+        int eblRow;
+        static readonly string[] EblValNames = { "CLIPPIXEL", "APERTURE 1", "APERTURE 2", "APERTURE 3", "APERTURE 4", "SPEED" };
+        void EblOpen() { depthOpen = false; rifeOpen = false; eblOpen = true; EblShow(); }
+        void EblShow() { eblUntil = DateTime.MaxValue; msgUntil = DateTime.MinValue; Kick(); }
+        bool EblKey(Keys k)
+        {
+            if (k == Keys.Left || k == Keys.Right)
+            {
+                int i = EblRows[Math.Max(0, Math.Min(EblRows.Length - 1, eblRow))];
+                SetIni(EblValKeys[i], Math.Max(0, Math.Min(EblValMax[i], EblVal(i) + (k == Keys.Right ? EblValStep[i] : -EblValStep[i]))).ToString(CultureInfo.InvariantCulture));
+                EblShow();
+                return true;
+            }
+            if (k == Keys.Up || k == Keys.Down) { eblRow = (eblRow + (k == Keys.Down ? 1 : EblRows.Length - 1)) % EblRows.Length; EblShow(); return true; }
+            if (k == Keys.Enter) { SetIni("EblCustom", EblCustom() ? "0" : "1"); EblShow(); return true; }
+            if (k == Keys.E || k == Keys.Escape || k == Keys.Back || k == Keys.BrowserBack) { eblOpen = false; Kick(); return true; }
+            eblOpen = false;
+            return PlayerKey(k, false, false);
+        }
+        void DrawEblBar(Graphics g, float W)
+        {
+            const float BW = 1880, Scale = 0.5f;
+            Color dimWhite = Color.FromArgb(52, 52, 52), dimYellow = Color.FromArgb(54, 44, 6);
+            GraphicsState st = g.Save();
+            try
+            {
+                g.TranslateTransform((W - BW * Scale) / 2, 16);
+                g.ScaleTransform(Scale, Scale);
+                const float H = 150;
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(8, 8, 10))) g.FillRectangle(b, 0, 0, BW, H);
+                using (SolidBrush b = new SolidBrush(dimWhite)) g.FillRectangle(b, 0, H - 4, BW, 4);
+                int i = EblRows[Math.Max(0, Math.Min(EblRows.Length - 1, eblRow))];
+                string head = "EBL  " + (EblCustom() ? "CUSTOM ON (EXPERIMENTAL)" : "CUSTOM OFF (OK: on, experimental)") + (LaserDevice() == 1 ? "" : "   needs Laser projector Valerion");
+                Txt(g, head, 26, true, dimWhite, 56, 16);
+                Txt(g, "\u25c0 \u25b6  value     \u25b2 \u25bc  setting     OK  custom on / off     E  closes", 24, true, dimWhite, BW - 900, 18);
+                Txt(g, EblValNames[i], 40, true, dimYellow, 56, 70);
+                Txt(g, EblVal(i).ToString(CultureInfo.InvariantCulture), 40, true, dimWhite, 520, 70);
+                Txt(g, "High " + EblValHigh[i].ToString(CultureInfo.InvariantCulture), 30, false, Color.FromArgb(40, 40, 42), 760, 78);
+                StringBuilder all = new StringBuilder();
+                foreach (int j in EblRows) all.Append(j == 0 ? "CP " : j == 5 ? "   SP " : j == 1 ? "   AP " : "/").Append(EblVal(j));
+                Txt(g, all.ToString(), 26, false, Color.FromArgb(40, 40, 42), BW - 700, 82);
+            }
+            finally { g.Restore(st); }
+        }
         // Up while watching: the RIFE bar. Left / Right change it in tens; Up / Down / OK / Back close it.
         bool rifeOpen;
         DateTime rifeUntil;
         void RifeOpen()
         {
-            depthOpen = false;
+            depthOpen = false; eblOpen = false;
             rifeOpen = true;
             RifeShow();
         }
@@ -6411,7 +6492,7 @@ namespace ClipGuard
 
         bool PreviewOn() { return seekTarget >= 0 && DateTime.Now < seekHold; }
         bool BarOn() { return !lipSync && playing != null && (DateTime.Now < barUntil || PreviewOn()); }   // 0.9.4: not held up while paused
-        bool OverlayWanted() { return player != null && (caEdit || (depthOpen && DateTime.Now < depthUntil) || (rifeOpen && DateTime.Now < rifeUntil) || DateTime.Now < msgUntil || DateTime.Now < rateUntil || BarOn() || menuOpen || (capturing && DateTime.Now < capUntil)); }
+        bool OverlayWanted() { return player != null && (caEdit || (depthOpen && DateTime.Now < depthUntil) || (rifeOpen && DateTime.Now < rifeUntil) || (eblOpen && DateTime.Now < eblUntil) || DateTime.Now < msgUntil || DateTime.Now < rateUntil || BarOn() || menuOpen || (capturing && DateTime.Now < capUntil)); }
 
         long PosMs() { return PreviewOn() ? seekTarget / 10000 : Math.Max(0, lastPos); }
         long DurMs() { return Math.Max(lastDur, playing != null ? playing.Duration : 0); }
@@ -6427,6 +6508,9 @@ namespace ClipGuard
             if (depthOpen && !ctrl) return DepthKey(k);
             if (rifeOpen && DateTime.Now > rifeUntil) rifeOpen = false;   // 1.2.3
             if (rifeOpen && !ctrl) return RifeKey(k);
+            if (eblOpen && DateTime.Now > eblUntil) eblOpen = false;   // 1.15.0
+            if (eblOpen && !ctrl) return EblKey(k);
+            if (k == Keys.E && !ctrl && !shift) { EblOpen(); return true; }   // 1.15.0: the EBL bar
             if (paused) ShowBar(3000);   // 0.9.4: any key while paused brings the bar back for 3 s
             if (lipSync)
             {
@@ -6947,7 +7031,7 @@ namespace ClipGuard
         {
             DateTime now = DateTime.Now;
             return BarOn() && !caEdit && !menuOpen && now >= msgUntil && now >= rateUntil && !(depthOpen && now < depthUntil)
-                && !(rifeOpen && now < rifeUntil) && !(capturing && now < capUntil);
+                && !(rifeOpen && now < rifeUntil) && !(eblOpen && now < eblUntil) && !(capturing && now < capUntil);
         }
 
         void DrawOverlay(Graphics g, Size size)
@@ -6967,6 +7051,7 @@ namespace ClipGuard
                 if (DateTime.Now < rateUntil) DrawRateCard(g, W);   // 0.9.6
                 if (depthOpen && DateTime.Now < depthUntil && PHost != null) DrawBeeBar(g, W);   // 2.95.0
                 if (rifeOpen && DateTime.Now < rifeUntil) DrawRifeBar(g, W);   // 1.2.3
+                if (eblOpen && DateTime.Now < eblUntil) DrawEblBar(g, W);   // 1.15.0
                 if (capturing && DateTime.Now < capUntil) DrawCapCard(g, W);
                 if (caEdit) DrawCaEdit(g, W);   // 1.5.0
             }
@@ -7793,6 +7878,11 @@ namespace ClipGuard
                 new PRow(S_EBL, "!eblcutback", "EBL back on after", null, 0, "", "EBL off at cuts: how many frames into the brighter shot EBL is switched back on (0 to 72). Starts at your DBLE value."),
                 new PRow(S_EBL, "!ebldark", "EBL only in dark scenes (Valerion)", null, 0, "", "Test. The same as DBLE only in dark scenes, for the Valerion's EBL: EBL is kept on only while the scene's level (the brightest 0.05% of the picture, the banner's DBLE level) stays under Dark scene below, and switched off everywhere else."),
                 new PRow(S_EBL, "!ebldarkbelow", "Dark scene below", null, 0, "", "EBL only in dark scenes: the level under which a scene counts as dark (5 to 250 in steps of 5). Starts at your DBLE value."),
+                new PRow(S_EBL, "!eblcustom", "Custom EBL (experimental)", null, 0, "", "EXPERIMENTAL. USE AT YOUR OWN RISK. On: EBL is set to High and the player sends the values below to the Valerion's laser board instead of High's own, at start, on every change and again every 5 seconds (the projector puts its own back whenever it applies EBL itself). Off, or closing the player: EBL High again, which puts the projector's own values back. Not known: whether the values stay after the projector is powered off if the player could not put them back first (a crash, for example). While watching, E opens the EBL bar to change them live. Needs Laser projector Valerion and its connection."),
+                new PRow(S_EBL, "!eblv0", "ClipPixel", null, 0, "", "Custom EBL (experimental): ClipPixel (0 to 30000, steps of 500). Starts at 5000. High 10000, Low and Medium 2000."),
+                new PRow(S_EBL, "!eblv1", "Aperture 1", null, 0, "", "Custom EBL (experimental): the first Aperture number (0 to 254, steps of 4). Starts at 16. High and Low 32, Medium 64."),
+                new PRow(S_EBL, "!eblv3", "Aperture 3", null, 0, "", "Custom EBL (experimental): the third Aperture number (0 to 254, steps of 4). Starts at 126. 254 at every level."),
+                new PRow(S_EBL, "!eblv5", "Speed", null, 0, "", "Custom EBL (experimental): Speed (0 to 16). Starts at 16. High and Medium 4, Low 1."),
                 new PRow(S_LASER, "!laservp", "Laser off on black (Video Processor)", null, 0, "", "Video Processor: the TITAN's light goes off on black and comes back on when the picture returns. Separate from the Media Player setting. The Video Processor shows each frame as it arrives (no look-ahead), so it can't tell the light early: the first half second or so after a black can be dark, and it switches on every black. The Video Processor needs an unencrypted HDMI signal."),   // 1.9.0
                 new PRow(S_LASER, "!laseroffvp", "Laser off timing (Video Processor)", null, 0, "", "When the light is told to go off for the Video Processor, in frames after the first black frame. Default and earliest: 1 frame late (each frame's black check is ready a frame after it is shown). Left = later."),   // 1.9.0
                 new PRow(S_MOTION, "!rifeup", "RIFE upscale", null, 0, "", "How RIFE's made pictures (worked out at 1080p) are scaled up to the screen: Lanczos (light) or RAVU-Zoom-AR (sharper edges, more GPU). The real frame's fine detail is added either way. The log's frame lock line shows which ran (up=) and its GPU time (after=)."),   // 1.3.0
@@ -10602,6 +10692,25 @@ namespace ClipGuard
             int n; return v.Success && int.TryParse(v.Groups[1].Value, out n) ? n : -1;
         }
 
+        // 1.15.0: Custom EBL (experimental): ClipPixel (0xBD, 2 bytes low first), Aperture (0xB8, 4 bytes), Speed (0xC0,
+        // speed and 0) to the laser board, through the video service's item data 30.
+        public static bool EblValues(int[] v, bool log)
+        {
+            if (!Valerion || v == null || v.Length < 6) return false;
+            string[] cmds = {
+                "189,2," + (v[0] & 0xFF) + "," + ((v[0] >> 8) & 0xFF),
+                "184,4," + v[1] + "," + v[2] + "," + v[3] + "," + v[4],
+                "192,2," + v[5] + ",0" };
+            bool ok = true;
+            foreach (string c in cmds)
+            {
+                double ms;
+                string r = Exec("service call " + Vs + " 2 s16 '{\"video_item_data\":{\"id\":30,\"value\":[" + c + "]}}'", 2000, out ms);
+                if (r == null) ok = false;
+                if (log || r == null) Log(string.Format(CultureInfo.InvariantCulture, "Custom EBL [{0}]  -> {1}  {2:0} ms", c, r ?? "(no answer)", ms));
+            }
+            return ok;
+        }
         public static string Exec(string cmd, int timeout, out double ms)
         {
             lock (execGate) return ExecLocked(cmd, timeout, out ms);
