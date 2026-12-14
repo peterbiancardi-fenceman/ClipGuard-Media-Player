@@ -1,23 +1,42 @@
-**ClipGuard Media Player 1.14.0.** Download **ClipGuard Media Player Setup 1.14.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.15.0.** Download **ClipGuard Media Player Setup 1.15.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
 
-## New in 1.14.0
+## New in 1.15.0
 
-### Video Processor: the full 24-frame look-ahead, with the sound in sync
+### TITAN: a more accurate predictive model
 
-New setting: **Capture sound** (Settings › Video Processor).
+The **Titan Noir Max DBLE High (Predictive)** model is now based on confirmed DBLE behaviour, not only on meter readings:
 
-- **Receiver** (default; the capture card after your receiver): as before. Your receiver plays the sound, bitstream and Atmos included. Look-ahead for capture stays at most 12 frames, because the receiver's own lip-sync delay has to cover it.
-- **This PC** (your source straight into the capture card): set your source to send **7.1 or 5.1 PCM**. The capture card takes the sound in with the picture, and this PC plays it, delayed by exactly as long as the picture spends in the PC. The Video Processor then works like files: the full 24-frame look-ahead, laser off on black, DBLE off at cuts and DBLE only in dark scenes, all with the same settings as files. One lip sync setting covers both. Leave your receiver on the PC's input.
+- **Lowest DBLE level 20%** (was 23%).
+- **Small lights handled the way DBLE does it.** Tiny lights (under about 0.05% of the screen) don't move DBLE at all; a light around 0.1% of the screen pulls it most of the way up; 1% or more pulls it all the way.
+- **Rise speed depends on how big the bright area is.** Half the screen or more: at once. About 10% of the screen: about 0.6 s. 1% or less: about 2.5 s.
+- **Falls take 2.5 s.**
+- **The first frame of a rise is protected** (DBLE is assumed to act a frame late, the safe side).
 
-**Why.** With the capture card after the receiver, the receiver plays the sound, and a receiver can only delay sound by a limited amount (often around 250 ms). That capped capture sources at a few frames of look-ahead, while files got the full second. The features that matter most, full fade to black and DBLE off at cuts, need that second: the projector takes up to 0.7 s to act on a command, so ClipGuard has to see what's coming and send it early.
+DBLE Low (Predictive) is unchanged.
 
-With the source going straight into the capture card and sending multichannel PCM, the PC can delay the sound by exactly the picture's time, however long that is. Capture cards can't take Dolby or DTS bitstream, so the source decodes the sound itself. **You give up Atmos height channels to get the full look-ahead.** You keep the 7.1 bed, and your receiver's upmixer can still fill the height speakers, but not with the film's actual Atmos objects. If Atmos matters more to you than full fade to black on your capture source, choose Receiver.
+### TITAN: the laser app (new, optional)
 
-### Capture sound fixes
-- **No more broken-up sound.** The capture card delivers sound one video frame at a time (about 42 ms at 24p). The old code cut or went silent almost every frame. The PC and the card also run on slightly different clocks, so the sound is now resampled by a tiny amount (at most 0.1%, inaudible) to follow the card's clock, with no cuts or gaps.
-- **Held by the picture's real time.** The sound delay follows what the picture actually goes through in the PC (capture, processing, look-ahead, RIFE 48p), measured every frame, plus your lip sync setting (This PC) or Game audio delay (Receiver).
-- **Large offsets fixed at once.** After the source starts or changes format, the card can deliver a burst of sound. That's now corrected within a second instead of drifting back over minutes.
-- **Clean start.** The sound starts once the delay has settled, so there's no skipping in the first seconds; expect a second or two of silence instead.
+A small app that ClipGuard installs on the TITAN, so the player's projector commands no longer go over ADB.
 
-### Also
-- Home: Continue Watching keeps its HDR tags after it reloads.
+**What it does.** It takes the player's two TITAN switches over your home network: the light off / on for **Laser off on black**, and DBLE off / on for **DBLE off at cuts** and **DBLE only in dark scenes**. Nothing else is accepted, and it only answers the PC it was paired with (a key made when you install it).
+
+**Why.** Over ADB, every command is sent at the moment it's needed and has to cross the network before the projector acts. Wi-Fi isn't steady: a command that usually takes a few milliseconds sometimes takes a few hundred, and the switch lands late. With the app, the player and the projector keep their clocks in step, and each switch is sent **about half a second ahead**, together with the exact moment its frame is shown. The app holds it and makes the call at that moment. A slow moment on the network no longer makes a switch late.
+
+**How the player decides.** Nothing about the decisions changes: the look-ahead works out exactly the same switches with your same settings, only further ahead (the next 12 frames). If the plan changes (a cut, more frames measured), a switch already sent is cancelled and replaced. Pause, menus, seeking and stopping cancel everything queued, and the player then works as before.
+
+**If the app doesn't answer,** the player uses ADB, as before. Nothing breaks.
+
+**To install:** with the TITAN connected (Laser projector TITAN, ADB over network on), go to **Settings › Laser off on black › Laser app on the projector** and press **Right**. Left removes it. ADB is only needed for the install.
+
+**On the banner (F6):** `Laser via app, N ms` (the time for the last switch to reach the app) or `Laser via ADB, N ms` when the app isn't in use. Every switch is in laser.log.
+
+**After installing:** switches can land a little earlier than over ADB. Watch one fade to black and adjust **Laser off timing** if needed.
+
+### Valerion: EBL off at cuts and EBL only in dark scenes (test)
+
+New section **Settings › EBL (Valerion)**, the Valerion's own copy of the TITAN's DBLE switches, with its own values (taken from your DBLE rows the first time):
+
+- **EBL off at cuts (Valerion)**, with **EBL off early by** and **EBL back on after**. EBL is switched off just before a brighter shot that the dimming isn't ready for, which fixes clipping like the Tron headlight, then back on once the shot is running.
+- **EBL only in dark scenes (Valerion)**, with **Dark scene below**.
+
+EBL off is the projector's own Off; back on is the EBL level the projector had when the player connected (Low, Medium or High). Needs Laser projector Valerion with ADB on. The banner shows EBL off (cut), EBL off (not dark) or EBL on, and the EBL level.

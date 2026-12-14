@@ -88,6 +88,7 @@ foreach ($f in 'onnxruntime.dll', 'xgb_gamma_model.plxgb', 'xgb_highlight_rollof
 }
 Copy-Item "$s\lipsync.mkv" $app
 Copy-Item "$s\ca_pattern.mkv" $app   # 1.5.0: the colour fringe test pattern
+Copy-Item "$repo\companion\ClipGuardLaser.apk" $app   # 1.15.0: the TITAN's laser app (installed from the menu)
 # 1.12.0: the Inter font for the menus and the info banner (SIL Open Font License, licenses\Inter-LICENSE.txt)
 New-Item -ItemType Directory -Force "$app\fonts" | Out-Null
 Copy-Item "$s\fonts\*" "$app\fonts\"

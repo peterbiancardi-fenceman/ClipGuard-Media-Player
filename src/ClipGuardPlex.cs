@@ -1,4 +1,4 @@
-﻿// ClipGuard Media Player (2.52.0, ClipGuard Test package only).
+﻿﻿// ClipGuard Media Player (2.52.0, ClipGuard Test package only).
 //
 // Browses the Plex libraries (all servers of the account, or one) and plays a
 // film in Unplugged (with ClipGuard) through the Plex server: direct play of the
@@ -909,6 +909,20 @@ namespace ClipGuard
         int DbleDarkBelow() { int v; return int.TryParse(Ini("DbleDarkBelow", "120"), out v) && v >= 5 && v <= 250 ? v : 120; }   // 2.171.1: default 120 (was 65)
         int DbleCutLead() { int v; return int.TryParse(Ini("DbleCutLead", "22"), out v) && v >= 0 && v <= 22 ? v : 22; }
         int DbleCutBack() { int v; return int.TryParse(Ini("DbleCutBack", "32"), out v) && v >= 0 && v <= 72 ? v : 32; }
+        // 1.15.0: Valerion EBL: the same two switches as the TITAN's DBLE, with their own values (taken from the DBLE rows
+        // the first time)
+        int EblInt(string key, int dflt, int lo, int hi)
+        {
+            string v0 = Ini(key, "");
+            int v;
+            if (v0.Length == 0) { SetIni(key, dflt.ToString(CultureInfo.InvariantCulture)); return dflt; }
+            return int.TryParse(v0, out v) && v >= lo && v <= hi ? v : dflt;
+        }
+        bool EblCut() { return Ini("EblCut", "0") == "1"; }
+        int EblCutLead() { return EblInt("EblCutLead", DbleCutLead(), 0, 22); }
+        int EblCutBack() { return EblInt("EblCutBack", DbleCutBack(), 0, 72); }
+        bool EblDark() { return Ini("EblDark", "0") == "1"; }
+        int EblDarkBelow() { return EblInt("EblDarkBelow", DbleDarkBelow(), 5, 250); }
         static string FramesMs(int f) { return f + (f == 1 ? " frame" : " frames") + "  (" + Math.Round(f * 1000 / 23.976).ToString(CultureInfo.InvariantCulture) + " ms at 24p)"; }
         static int StepMs(int v, int dir, bool auto) { int lo = auto ? -50 : -500; int n = (1000 - lo) / 50 + 1; int i = (v - lo) / 50; i = ((i + (dir < 0 ? -1 : 1)) % n + n) % n; int r = lo + i * 50; return auto && r < 0 ? -1 : r; }   // on: Auto, 0 ... 1000; off: -500 (late) ... 1000
         // The TITAN's address: TitanAdbIp in clipguard.ini when set, else the one found on the network
@@ -956,6 +970,77 @@ namespace ClipGuard
         volatile string laserState = "", titanSearch = "";
         volatile bool laserBusy;
         void PjRepaint() { try { if (IsHandleCreated) BeginInvoke(new Action(Invalidate)); } catch (Exception) { } }
+        // 1.15.0: the ClipGuard Laser app on the TITAN: install / remove from the menu, state for the menu row
+        volatile string laserAppBusy = "";   // what the row shows after Right / Left (the step, then the result)
+        volatile bool laserAppRun;
+        DateTime laserAppShown = DateTime.MinValue;
+        string LaserAppText()
+        {
+            if (laserAppBusy.Length > 0 && (laserAppRun || DateTime.Now < laserAppShown)) return laserAppBusy;
+            if (Ini("LaserApp", "0") != "1") return "Not installed (Right: install)";
+            if (LaserApp.Path_ == 1) return "Working";
+            if (LaserApp.Path_ == 2) return "Installed, not answering: ADB in use";
+            return "Installed (not used yet)";
+        }
+        void LaserAppKey(int dir)
+        {
+            if (laserAppRun) return;
+            if (LaserDevice() != 0) { laserAppBusy = "The laser app is for the TITAN"; laserAppShown = DateTime.Now.AddSeconds(10); PjRepaint(); return; }
+            laserAppRun = true;
+            laserAppBusy = dir > 0 ? "Installing ..." : "Removing ...";
+            PjRepaint();
+            Thread t = new Thread(delegate ()
+            {
+                string msg;
+                try { msg = dir > 0 ? LaserAppInstall() : LaserAppRemove(); }
+                catch (Exception ex) { msg = "Laser app: " + ex.Message; }
+                TitanLaser.Log(msg);
+                laserAppBusy = msg;
+                laserAppShown = DateTime.Now.AddSeconds(15);
+                laserAppRun = false;
+                PjRepaint();
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+        string LaserAppInstall()
+        {
+            TitanLaser.Log("Laser app: install started");
+            if (!TitanLaser.Ready || TitanLaser.Valerion) return "Laser app: the TITAN isn't connected over ADB, so it can't be installed";
+            string apk = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ClipGuardLaser.apk");
+            if (!File.Exists(apk)) return "Laser app: ClipGuardLaser.apk is missing from the player folder";
+            string key = Ini("LaserAppKey", "");
+            if (key.Length < 16)
+            {
+                byte[] b = new byte[16];
+                using (System.Security.Cryptography.RandomNumberGenerator rng = System.Security.Cryptography.RandomNumberGenerator.Create()) rng.GetBytes(b);
+                key = BitConverter.ToString(b).Replace("-", "").ToLowerInvariant();
+                SetIni("LaserAppKey", key);
+                TitanLaser.Log("Laser app: new pairing key made");
+            }
+            LaserApp.Close();
+            string r = TitanLaser.AdbRun("install -r \"" + apk + "\"", 90000);
+            if (r.IndexOf("Success", StringComparison.OrdinalIgnoreCase) < 0) return "Laser app: install failed: " + (r.Length > 0 ? r : "no answer");
+            // keep it running in the background (not stopped to save power), then start it with the key
+            TitanLaser.AdbRun("shell dumpsys deviceidle whitelist +com.clipguard.laser", 8000);
+            r = TitanLaser.AdbRun("shell am start-foreground-service -n com.clipguard.laser/.LaserService --es key " + key, 8000);
+            if (r.IndexOf("Error", StringComparison.OrdinalIgnoreCase) >= 0) return "Laser app: installed, but it didn't start: " + r;
+            SetIni("LaserApp", "1");
+            LaserApp.Key = key; LaserApp.On = true; LaserApp.Retry();
+            Thread.Sleep(1500);
+            // the check doesn't touch the projector: connect, ping, read the app's log
+            string ping = LaserApp.Ping();
+            return ping == null ? "Laser app installed and working (it answers from the projector)" : "Laser app installed, but it isn't answering yet: " + ping + " (ADB is used meanwhile; see laser.log)";
+        }
+        string LaserAppRemove()
+        {
+            TitanLaser.Log("Laser app: remove started");
+            LaserApp.On = false; LaserApp.Close();
+            SetIni("LaserApp", "0");
+            if (!TitanLaser.Ready || TitanLaser.Valerion) return "Laser app: turned off here; the TITAN isn't connected, so it's still on the projector (remove it there under Apps, or here again later)";
+            string r = TitanLaser.AdbRun("uninstall com.clipguard.laser", 30000);
+            return r.IndexOf("Success", StringComparison.OrdinalIgnoreCase) >= 0 ? "Laser app removed from the projector" : "Laser app: turned off here; uninstall answered: " + (r.Length > 0 ? r : "nothing");
+        }
         // Finds the TITAN (needs the address for the test and the loop). Null when found.
         string TitanEnsure(Action<string> state)
         {
@@ -1033,13 +1118,15 @@ namespace ClipGuard
             DateTime nextOpen = DateTime.MinValue, nextMap = DateTime.MinValue, nextIni = DateTime.MinValue, nextState = DateTime.MinValue;
             bool titan = false, capF = false;   // 1.14.0: capF: Capture sound This PC
             bool dble = false, dbleSynced = false;   // 1.11.0: DBLE off at cuts is on (TITAN chosen); DBLE was switched on once after connecting
+            int eblOn = 2;   // 1.15.0: the Valerion's EBL level that is "on" (read at connect: Low 1, High 2, Medium 4; else High)
+            int lastPlanShown = -1, appPathSent = -1, appMsSent = -1;   // 1.15.0: switches sent ahead; the banner's laser line
             DateTime nextDble = DateTime.MinValue;   // after a call with no answer: not before this
             int blackSinceTick = -1;
             while (!closing)
             {
                 try
                 {
-                    if (DateTime.Now >= nextIni) { nextIni = DateTime.Now.AddMilliseconds(500); titan = LaserMode() == 1 || LaserVp(); capF = CapFiles(); dble = (DbleCut() || DbleDark()) && LaserDevice() == 0; }   // 1.9.0: either switch
+                    if (DateTime.Now >= nextIni) { nextIni = DateTime.Now.AddMilliseconds(500); titan = LaserMode() == 1 || LaserVp(); capF = CapFiles(); dble = LaserDevice() == 0 ? (DbleCut() || DbleDark()) : (EblCut() || EblDark()); LaserApp.On = Ini("LaserApp", "0") == "1"; LaserApp.Key = Ini("LaserAppKey", ""); }   // 1.15.0: + the Valerion's EBL, the laser app   // 1.9.0: either switch
                     // the gate: a film playing, not paused, nothing over it
                     laserGateOpen = titan && ((playing != null && LaserMode() == 1) || (capturing && (capF ? LaserMode() == 1 : LaserVp()))) && !paused && !OverlayWanted();   // 1.14.0: This PC: the files' switch   // 1.9.0: + Video Processor, separate switches
                     if ((titan || dble) && !TitanLaser.Ready && !laserBusy && DateTime.Now >= nextOpen)   // 1.11.0: + DBLE off at cuts
@@ -1052,11 +1139,12 @@ namespace ClipGuard
                     if (acc == null && DateTime.Now >= nextMap)
                     {
                         nextMap = DateTime.Now.AddSeconds(2);
-                        try { map = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting("Local\\ClipGuard_laser_v1", System.IO.MemoryMappedFiles.MemoryMappedFileRights.Read); acc = map.CreateViewAccessor(0, 64, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read); }
+                        try { map = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting("Local\\ClipGuard_laser_v1", System.IO.MemoryMappedFiles.MemoryMappedFileRights.Read); acc = map.CreateViewAccessor(0, 160, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read); }   // 1.15.0: 160 (the switch plan)
                         catch (Exception) { acc = null; }
                     }
                     int frame = 0, peak = -1, rWant = -9, rAge = -1, rMagic = 0;
                     int rDble = 0;   // 1.11.0: the renderer's DBLE state for the shown frame (1 = off)
+                    long rQms = 0; int rFrUs = 0, rPlanShown = -1; int[] rPlan = new int[13];   // 1.15.0: the renderer's moment (QPC ms), frame length (us), shown frame, and its switch plan
                     if (acc != null)
                     {
                         rMagic = acc.ReadInt32(0);
@@ -1066,6 +1154,8 @@ namespace ClipGuard
                             rWant = acc.ReadInt32(4); rAge = unchecked(Environment.TickCount - tick);
                             frame = acc.ReadInt32(8); peak = acc.ReadInt32(16);
                             rDble = acc.ReadInt32(28);
+                            rQms = ((long)acc.ReadInt32(84) << 32) | (uint)acc.ReadInt32(80); rFrUs = acc.ReadInt32(88); rPlanShown = acc.ReadInt32(92);   // 1.15.0
+                            for (int j = 0; j < 13; j++) rPlan[j] = acc.ReadInt32(96 + 4 * j);
                             // the renderer's real hold, ms; the sound follows it
                             int hold = acc.ReadInt32(24);
                             if (playing != null && rAge >= 0 && rAge < 2000 && hold >= 0 && hold <= 2000 && Math.Abs(hold - rendererHoldMs) >= 5)
@@ -1089,9 +1179,77 @@ namespace ClipGuard
                             laserGateOpen ? "open" : "closed", paused, OverlayWanted(), TitanLaser.Ready ? "ready" : "not ready",
                             acc == null ? "not found" : (rMagic == 0x4C415352 ? "ok" : "no data"), rWant, rAge, frame, peak,
                             blackSinceTick == -1 ? 0 : unchecked(Environment.TickCount - blackSinceTick), LaserOnFrames() + " / " + (capturing ? LaserOffVp() : LaserOffFramesMp()) + " frames", laserIsOff ? "OFF" : "on") + (capturing ? " (Video Processor)" : "")
-                            + (dble ? ", DBLE " + (dbleIsOff ? "OFF" : "on") + " (renderer wants " + (rDble == 1 ? "off" : "on") + ")" : ""));
+                            + (dble ? (TitanLaser.Valerion ? ", EBL " : ", DBLE ") + (dbleIsOff ? "OFF" : "on") + " (renderer wants " + (rDble == 1 ? "off" : "on") + ")" : ""));
                     }
-                    if (wantOff != laserIsOff && TitanLaser.Ready)
+                    // 1.15.0: the switches sent ahead to the laser app (LaserQueue): while a film plays with nothing over it, laser
+                    // off on black and DBLE follow the renderer's plan for the shown frame and the 12 after it; anything else
+                    // (pause, menus, stop, the app not answering) goes the usual way below, at once
+                    foreach (LaserQueue.Item it in LaserQueue.TakeResults())
+                    {
+                        TitanLaser.Log(string.Format(CultureInfo.InvariantCulture, "{0} for frame {1} {2}: {3}", LaserQueue.KindName(it.Kind, it.State), it.Frame, it.Ok ? "made" : "NOT made", it.Answer));
+                        if (!it.Ok) continue;
+                        if (it.Kind == 0) laserIsOff = it.State; else dbleIsOff = it.State;
+                    }
+                    if (rPlanShown >= 0 && lastPlanShown >= 0 && (rPlanShown < lastPlanShown - 2 || rPlanShown > lastPlanShown + 240))
+                        LaserQueue.CancelAll("the renderer counts from a new frame (seek or new film)");
+                    if (rPlanShown >= 0) lastPlanShown = rPlanShown;
+                    bool planBase = TitanLaser.Ready && !TitanLaser.Valerion && LaserApp.On && !paused && !OverlayWanted()
+                        && rMagic == 0x4C415352 && rAge >= 0 && rAge < 500 && rPlanShown >= 0 && rFrUs > 0 && rQms > 0 && LaserQueue.Usable;
+                    double planNow = 0;
+                    if (planBase && !LaserApp.AppNow(out planNow)) planBase = false;
+                    bool planLight = planBase && laserGateOpen, planDble = planBase && dble && dbleSynced && (playing != null || (capturing && capF));
+                    foreach (LaserQueue.Item it in LaserQueue.Snapshot())
+                        if (!it.Cancelled && ((it.Kind == 0 && !planLight) || (it.Kind == 1 && !planDble))) LaserQueue.Cancel(it, paused || OverlayWanted() ? "paused or a menu is up" : "not sent ahead now");
+                    if (planBase)
+                    {
+                        double qNow = LaserQueue.QpcNow(), frMs = rFrUs / 1000.0;
+                        for (int k = 0; k < 2; k++)
+                        {
+                            if ((k == 0 && !planLight) || (k == 1 && !planDble)) continue;
+                            bool conf = k == 0 ? laserIsOff : dbleIsOff;
+                            List<LaserQueue.Item> pend = new List<LaserQueue.Item>();
+                            foreach (LaserQueue.Item it in LaserQueue.Snapshot()) if (it.Kind == k && !it.Cancelled) pend.Add(it);
+                            pend.Sort((a, b) => a.Frame.CompareTo(b.Frame));
+                            Func<int, bool> expected = f => { bool st = conf; foreach (LaserQueue.Item it in pend) if (it.Frame <= f) st = it.State; return st; };
+                            for (int j = 0; j < 13; j++)
+                            {
+                                int bits = rPlan[j];
+                                if ((bits & (8 << k)) == 0) break;   // not known that far
+                                bool want = (bits & (1 << k)) != 0;
+                                int f = rPlanShown + j;
+                                if (want == expected(f)) continue;
+                                if (j == 0) { bool running = false; foreach (LaserQueue.Item it in pend) if (it.Frame <= f) running = true; if (running) break; }   // one already being made
+                                foreach (LaserQueue.Item it in pend) if (it.Frame >= f) LaserQueue.Cancel(it, "the plan changed");
+                                pend.RemoveAll(it => it.Cancelled);
+                                bool cur = expected(f - 1);
+                                bool failed = false;
+                                for (int jj = j; jj < 13; jj++)
+                                {
+                                    int b2 = rPlan[jj];
+                                    if ((b2 & (8 << k)) == 0) break;
+                                    bool w2 = (b2 & (1 << k)) != 0;
+                                    if (w2 == cur) continue;
+                                    int ff = rPlanShown + jj;
+                                    double due = jj == 0 ? planNow : planNow + (rQms + (ff - rPlanShown) * frMs - qNow);
+                                    LaserQueue.Item sent = k == 0 ? LaserQueue.Send(0, ff, w2, due, 'd', 168, new[] { w2 ? 0 : 1, 1 })
+                                        : LaserQueue.Send(1, ff, w2, due, 'd', 172, new[] { w2 ? 0 : 1 });
+                                    if (sent == null) { failed = true; break; }
+                                    TitanLaser.Log(string.Format(CultureInfo.InvariantCulture, "{0} for frame {1} sent ahead, due in {2:0} ms (switch {3})", LaserQueue.KindName(k, w2), ff, due - planNow, sent.Id));
+                                    TitanLaser.LastPath = 1; TitanLaser.LastQueued = true;
+                                    cur = w2;
+                                }
+                                if (failed) { if (k == 0) planLight = false; else planDble = false; }   // at once, the usual way
+                                break;
+                            }
+                        }
+                    }
+                    {   // 1.15.0: the banner's line: how the switches go and the last one's time
+                        int path = TitanLaser.Valerion || !(titan || dble) ? 0 : TitanLaser.LastPath;
+                        double ms = path == 1 && LaserQueue.NetMs >= 0 && TitanLaser.LastQueued ? LaserQueue.NetMs : TitanLaser.LastMs;
+                        int ms10 = (int)Math.Round(Math.Max(0, ms) * 10);
+                        if ((path != appPathSent || Math.Abs(ms10 - appMsSent) >= 5) && viewAcc != null) { try { viewAcc.Write(584, path); viewAcc.Write(588, ms10); appPathSent = path; appMsSent = ms10; } catch (Exception) { } }
+                    }
+                    if (!planLight && wantOff != laserIsOff && TitanLaser.Ready)
                     {
                         if (TitanLaser.Set(wantOff, frame, peak)) laserIsOff = wantOff;
                         else if (!wantOff) laserIsOff = false;   // the shell died: the next connect starts with it on
@@ -1102,6 +1260,23 @@ namespace ClipGuard
                     // DBLE on once (it stays as it was left if the player closed with it off); a call with no answer
                     // is tried again a second later, so DBLE is never left off.
                     if (!TitanLaser.Ready) dbleSynced = false;
+                    else if (TitanLaser.Valerion && DateTime.Now >= nextDble)
+                    {
+                        // 1.15.0: the Valerion's EBL: off = high_dynamic 0, on = the level read at connect
+                        if (dble && !dbleSynced)
+                        {
+                            int lv = TitanLaser.EblRead();
+                            if (lv == 1 || lv == 2 || lv == 4) eblOn = lv;
+                            TitanLaser.Log("EBL: the projector reads " + lv + "; on = " + eblOn);
+                            if (TitanLaser.Ebl(eblOn, -1)) { dbleSynced = true; dbleIsOff = false; }
+                            else nextDble = DateTime.Now.AddSeconds(1);
+                        }
+                        else if (dbleSynced && wantDbleOff != dbleIsOff)
+                        {
+                            if (TitanLaser.Ebl(wantDbleOff ? 0 : eblOn, frame)) dbleIsOff = wantDbleOff;
+                            else nextDble = DateTime.Now.AddSeconds(1);
+                        }
+                    }
                     else if (!TitanLaser.Valerion && DateTime.Now >= nextDble)
                     {
                         if (dble && !dbleSynced)
@@ -1109,7 +1284,7 @@ namespace ClipGuard
                             if (TitanLaser.Dble(false, -1)) { dbleSynced = true; dbleIsOff = false; }
                             else nextDble = DateTime.Now.AddSeconds(1);
                         }
-                        else if (wantDbleOff != dbleIsOff)   // with the setting off wantDbleOff is false: back on
+                        else if (!planDble && wantDbleOff != dbleIsOff)   // with the setting off wantDbleOff is false: back on   // 1.15.0: unless sent ahead
                         {
                             if (TitanLaser.Dble(wantDbleOff, frame)) dbleIsOff = wantDbleOff;
                             else nextDble = DateTime.Now.AddSeconds(1);
@@ -1123,8 +1298,10 @@ namespace ClipGuard
         // On close: always back on (waits up to 3 s), and keep what Auto learned for next time
         void LaserOnAtExit()
         {
+            try { LaserQueue.CancelAll("the player is closing"); } catch (Exception) { }   // 1.15.0
             try { if (laserIsOff && TitanLaser.Ready) { TitanLaser.Set(false, -1, -1); laserIsOff = false; } } catch (Exception) { }
             try { if (dbleIsOff && TitanLaser.Ready && !TitanLaser.Valerion) { TitanLaser.Dble(false, -1); dbleIsOff = false; } } catch (Exception) { }   // 1.11.0: DBLE back on too
+            try { if (TitanLaser.Ready && TitanLaser.Valerion && dbleIsOff) { int lv = TitanLaser.EblRead(); TitanLaser.Ebl(lv == 1 || lv == 4 ? lv : 2, -1); dbleIsOff = false; } } catch (Exception) { }   // 1.15.0: EBL back on
             try
             {
                 if (laserThread != null)
@@ -1440,10 +1617,11 @@ namespace ClipGuard
                 viewAcc.Write(552, LaserVp() ? 1 : 0);   // 1.9.0: ViewShared.laserVp, laserShort (ms), laserOffVp (frames)
                 viewAcc.Write(556, LaserShort());
                 viewAcc.Write(560, LaserOffVp());
-                viewAcc.Write(564, DbleCut() && LaserDevice() == 0 ? 1 : 0);   // 1.11.0: ViewShared.dbleCut, dbleLead, dbleBack
-                viewAcc.Write(568, DbleCutLead());
-                viewAcc.Write(572, DbleCutBack());
-                viewAcc.Write(576, DbleDark() && LaserDevice() == 0 ? DbleDarkBelow() : 0);   // 1.12.0: ViewShared.dbleDark
+                bool vEbl = LaserDevice() == 1;   // 1.15.0: the Valerion: EBL's own rows (dbleCut 2, dbleDark 1000 + level)
+                viewAcc.Write(564, vEbl ? (EblCut() ? 2 : 0) : (DbleCut() && LaserDevice() == 0 ? 1 : 0));   // 1.11.0: ViewShared.dbleCut, dbleLead, dbleBack
+                viewAcc.Write(568, vEbl ? EblCutLead() : DbleCutLead());
+                viewAcc.Write(572, vEbl ? EblCutBack() : DbleCutBack());
+                viewAcc.Write(576, vEbl ? (EblDark() ? 1000 + EblDarkBelow() : 0) : (DbleDark() && LaserDevice() == 0 ? DbleDarkBelow() : 0));   // 1.12.0: ViewShared.dbleDark
                 viewAcc.Write(580, CapFiles() ? 1 : 0);   // 1.14.0: ViewShared.capFiles
                 LaserStart();   // 1.8.0: always (it also reads the renderer's hold for the sound); the TITAN only when laser off on black is on
                 viewAcc.Write(192, RifeUp());   // 1.3.0: the made frame's upscale: 0 Lanczos, 1 RAVU-Zoom-AR
@@ -4836,6 +5014,12 @@ namespace ClipGuard
                 else if (key == "!rife") { SetRifePct((RifePct() + (dir < 0 ? 100 : 5)) % 105); }   // 1.3.0: 5% steps
                 else if (key == "!chroma") { if (k == Keys.Enter) ChromaTest.Open(this); }   // 1.3.0
                 else if (key == "!laser") { SetIni("LaserOff", LaserMode() == 1 ? "0" : "1"); PublishView(); }   // 1.8.0 (1.9.0: Media Player on / off)
+                else if (key == "!eblcut") { SetIni("EblCut", EblCut() ? "0" : "1"); PublishView(); }   // 1.15.0
+                else if (key == "!eblcutlead") { SetIni("EblCutLead", Math.Max(0, Math.Min(22, EblCutLead() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }
+                else if (key == "!eblcutback") { SetIni("EblCutBack", Math.Max(0, Math.Min(72, EblCutBack() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }
+                else if (key == "!ebldark") { SetIni("EblDark", EblDark() ? "0" : "1"); PublishView(); }
+                else if (key == "!ebldarkbelow") { SetIni("EblDarkBelow", Math.Max(5, Math.Min(250, EblDarkBelow() + (dir < 0 ? -5 : 5))).ToString(CultureInfo.InvariantCulture)); PublishView(); }
+                else if (key == "!laserapp") LaserAppKey(dir);   // 1.15.0
                 else if (key == "!dbledark") { SetIni("DbleDark", DbleDark() ? "0" : "1"); PublishView(); }   // 2.171.0
                 else if (key == "!dbledarkbelow") { SetIni("DbleDarkBelow", Math.Max(5, Math.Min(250, DbleDarkBelow() + (dir < 0 ? -5 : 5))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.171.0
                 else if (key == "!laserlead") { SetIni(LK("LaserOnFrames"), Math.Max(0, Math.Min(23, LaserOnFrames() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0: frames
@@ -4926,6 +5110,12 @@ namespace ClipGuard
             if (key == "!dblecutlead") return FramesMs(DbleCutLead());
             if (key == "!dblecutback") return FramesMs(DbleCutBack());
             if (key == "!dbledark") return !DbleDark() ? "Off" : (LaserDevice() == 0 ? "On" : "On (needs Laser projector TITAN)");   // 2.171.0
+            if (key == "!eblcut") return !EblCut() ? "Off" : (LaserDevice() == 1 ? "On" : "On (needs Laser projector Valerion)");   // 1.15.0
+            if (key == "!eblcutlead") return FramesMs(EblCutLead());
+            if (key == "!eblcutback") return FramesMs(EblCutBack());
+            if (key == "!ebldark") return !EblDark() ? "Off" : (LaserDevice() == 1 ? "On" : "On (needs Laser projector Valerion)");
+            if (key == "!ebldarkbelow") return "Level " + EblDarkBelow() + "  (" + Math.Round(EblDarkBelow() * 100 / 255.0).ToString(CultureInfo.InvariantCulture) + "%)";
+            if (key == "!laserapp") return LaserAppText();   // 1.15.0
             if (key == "!dbledarkbelow") return "DBLE level " + DbleDarkBelow() + "  (" + Math.Round(DbleDarkBelow() * 100 / 255.0).ToString(CultureInfo.InvariantCulture) + "%)";   // 2.171.0
             if (key == "!laservp") return LaserVp() ? "On (" + PjName + ")" : "Off";   // 1.9.0
             if (key == "!laseroffvp") return LaserFramesText(LaserOffVp());   // 1.9.0
@@ -7454,7 +7644,7 @@ namespace ClipGuard
                 public bool ExpertOnly;   // 2.190.0: shown only with Menu: Expert
             }
             public static readonly string[] Sections = { "HDR & Tone Mapping", "Curve Settings", "Zion ML Grade", "Enhancement", "Scaling",
-                "Geometry", "Non-Linear Stretch", "Calibration LUT", "Laser off on black", "DBLE (TITAN)", "Motion & Frame Rate", "Output", "Tests & Info", "General" };   // 2.172.0: Display & Output split into five
+                "Geometry", "Non-Linear Stretch", "Calibration LUT", "Laser off on black", "DBLE (TITAN)", "EBL (Valerion)", "Motion & Frame Rate", "Output", "Tests & Info", "General" };   // 2.172.0: Display & Output split into five
             static readonly string[] SectionHelp = {
                 "Convert to SDR, tone curve, display target, exposure, gamut.",
                 "The tone curve's own settings (GT7 Adapt has them; the Unplugged curve has none).",
@@ -7466,11 +7656,12 @@ namespace ClipGuard
                 "Calibrate a projector, and the LUT the picture uses.",
                 "The projector connection, and the light off on black for the Media Player and the Video Processor.",
                 "DBLE off at cuts, and DBLE only in dark scenes.",
+                "The Valerion's EBL: off at cuts, and only in dark scenes.",
                 "RIFE 48p and frame rate matching.",
                 "Output gamma and how frames are presented.",
                 "Chroma test and statistics.",
                 "What the player opens in; copy the settings from Unplugged again." };
-            const int S_HDR = 0, S_CURVE = 1, S_ZION = 2, S_ENH = 3, S_SCALE = 4, S_GEO = 5, S_NLS = 6, S_LUT = 7, S_LASER = 8, S_DBLE = 9, S_MOTION = 10, S_OUT = 11, S_TEST = 12, S_GEN = 13;   // 2.172.0
+            const int S_HDR = 0, S_CURVE = 1, S_ZION = 2, S_ENH = 3, S_SCALE = 4, S_GEO = 5, S_NLS = 6, S_LUT = 7, S_LASER = 8, S_DBLE = 9, S_EBL = 10, S_MOTION = 11, S_OUT = 12, S_TEST = 13, S_GEN = 14;   // 1.15.0: + EBL (Valerion)   // 2.172.0
             public static readonly PRow[] PRows = {
                 new PRow(S_HDR, "hdr.convertToSdr", "Convert to SDR", null, 0, "", "On: HDR is tone mapped to SDR for the projector. Off: HDR is sent as HDR."),
                 new PRow(S_HDR, "hdr.toneMapCurve", "Tone curve", new[] { "Unplugged", "GT7 Adapt" }, 0, "", "The HDR to SDR curve. GT7 Adapt has its own settings under Curve Settings."),
@@ -7587,6 +7778,7 @@ namespace ClipGuard
                 new PRow(S_LASER, "!laserdev", "Laser projector", null, 0, "", "Which projector laser off on black switches: TITAN (XGIMI; network ADB on) or Valerion (VisionMaster Max; on the projector: Settings > Device Preferences > About, press OK on Build 7 times, then Developer options > USB debugging on). Changing it searches the network for that projector. Laser on early by and both Laser off timing rows are kept for each projector; the on/off switches and Shortest black are shared."),   // 1.10.0
                 new PRow(S_LASER, "!titanip", "Projector address", null, 0, "", "Laser off on black: the chosen projector's network address. Auto finds it on this PC's network (port 5555, network ADB on) and remembers it; Enter searches again. To fix it to one address, put TitanAdbIp=<address> in the [MediaPlayer] part of clipguard.ini."),   // 1.8.0
                 new PRow(S_LASER, "!laseradb", "Laser off (ADB test)", null, 0, "", "Enter: turns the TITAN's light off for 2 seconds and back on, over the network (adb). The first time, the projector asks to allow this PC: tick always allow and accept it on the projector, then press Enter again."),   // 1.8.0
+                new PRow(S_LASER, "!laserapp", "Laser app on the projector", null, 0, "", "TITAN: a small app on the projector that takes the player's TITAN commands over the home network in place of ADB: Laser off on black's light off / on and DBLE off / on. The player and the app keep their clocks in step, and each switch is sent ahead (about half a second) with the moment its frame is shown, so the app makes it then and a slow moment on the network doesn't make it late. The decisions and timings are the player's own, as over ADB. Right: install (or reinstall) it (needs the ADB connection once); Left: remove it. It only answers this PC; if it doesn't answer, ADB is used as before. Every step is in laser.log."),   // 1.15.0
                 new PRow(S_LASER, "!laser", "Laser off on black (Media Player)", null, 0, "", "Media Player: the TITAN's light goes off on black and comes back on just before the picture returns. Set Look-ahead (Media Player) to Ultra High Performance: the picture is held about 1 second (the sound follows automatically) so ClipGuard sees each black and each return of the picture coming and can tell the light early. The light always comes back on for pause, menus, seeking, stop and when the player closes. Needs network ADB on the projector. Every switch goes to laser.log."),   // 1.8.0 (1.9.0)
                 new PRow(S_LASER, "!laserlead", "Laser on early by (Media Player)", null, 0, "", "How many frames before the picture returns the light is told to come back on. Default 12 frames (about 0.5 s at 24p): the TITAN's light takes about half a second to come back. Raise it (Right) if the first moment of picture after a black is dark; lower it (Left) if the light comes back while the screen is still black."),   // 1.9.0
                 new PRow(S_LASER, "!lasermin", "Laser off timing (Media Player)", null, 0, "", "When the light is told to go off, in frames against the first black frame. Default 0: on the first black frame. Right = earlier, Left = later. Make it later if the end of a scene goes dark just before a black."),   // 1.9.0
@@ -7596,6 +7788,11 @@ namespace ClipGuard
                 new PRow(S_DBLE, "!dblecutback", "DBLE back on after", null, 0, "", "DBLE off at cuts: how many frames into the bright shot DBLE is told to switch back on (0 to 72). Default 32 frames (1.3 s at 24p, the time DBLE itself takes to bring the laser up). Raise it if the picture dips when DBLE comes back."),
                 new PRow(S_DBLE, "!dbledark", "DBLE only in dark scenes (TITAN)", null, 0, "", "Test. For the XGIMI TITAN with DBLE on High. DBLE is kept on only in dark scenes and switched off everywhere else, where it has no business dimming the picture. A scene is dark while the banner's DBLE level (the level of the brightest 0.05% of the picture, the same thing DBLE itself goes by; smaller lights are ignored) stays under Dark scene below. The level has to stay at or over the line for 3 seconds before DBLE is switched off (so a dark scene passing a window keeps it on), and under it for about a second before it comes back on. While DBLE is off there is no clipping to fight, so ClipGuard is idle. Needs the same set-up as DBLE off at cuts: Projector Titan Noir Max DBLE High (Predictive), Laser projector TITAN with ADB over network on, Look-ahead (Media Player) on. Media Player only. DBLE is switched back on for pause, menus, seeking and stop and when the player closes. The banner shows DBLE on (dark) or DBLE off (not dark)."),   // 1.12.0
                 new PRow(S_DBLE, "!dbledarkbelow", "Dark scene below", null, 0, "", "DBLE only in dark scenes: the DBLE level under which a scene counts as dark (5 to 250 in steps of 5). Default 120, on the safe side (DBLE stays on in more scenes). To set it: play scenes you call really dark and scenes you do not, read DBLE level on the banner for each, and put this between them. Lower = DBLE on in fewer scenes."),   // 1.12.0
+                new PRow(S_EBL, "!eblcut", "EBL off at cuts (Valerion)", null, 0, "", "Test. The same as DBLE off at cuts, for the Valerion's EBL: when a brighter shot is coming that needs more laser than the dimming will have ready, EBL is switched off just before it and back on once the shot is running. Decided the same way as for the TITAN (the TITAN's DBLE High model stands in), in any Projector mode; the picture itself is not changed. Uses the Valerion connection (Laser projector Valerion, ADB over network on). EBL off is the projector's own Off; back on is the EBL level the projector had when the player connected (Low, Medium or High). Its own values, taken from the DBLE rows the first time."),   // 1.15.0
+                new PRow(S_EBL, "!eblcutlead", "EBL off early by", null, 0, "", "EBL off at cuts: how many frames before the brighter shot EBL is switched off (0 to 22). Starts at your DBLE value."),
+                new PRow(S_EBL, "!eblcutback", "EBL back on after", null, 0, "", "EBL off at cuts: how many frames into the brighter shot EBL is switched back on (0 to 72). Starts at your DBLE value."),
+                new PRow(S_EBL, "!ebldark", "EBL only in dark scenes (Valerion)", null, 0, "", "Test. The same as DBLE only in dark scenes, for the Valerion's EBL: EBL is kept on only while the scene's level (the brightest 0.05% of the picture, the banner's DBLE level) stays under Dark scene below, and switched off everywhere else."),
+                new PRow(S_EBL, "!ebldarkbelow", "Dark scene below", null, 0, "", "EBL only in dark scenes: the level under which a scene counts as dark (5 to 250 in steps of 5). Starts at your DBLE value."),
                 new PRow(S_LASER, "!laservp", "Laser off on black (Video Processor)", null, 0, "", "Video Processor: the TITAN's light goes off on black and comes back on when the picture returns. Separate from the Media Player setting. The Video Processor shows each frame as it arrives (no look-ahead), so it can't tell the light early: the first half second or so after a black can be dark, and it switches on every black. The Video Processor needs an unencrypted HDMI signal."),   // 1.9.0
                 new PRow(S_LASER, "!laseroffvp", "Laser off timing (Video Processor)", null, 0, "", "When the light is told to go off for the Video Processor, in frames after the first black frame. Default and earliest: 1 frame late (each frame's black check is ready a frame after it is shown). Left = later."),   // 1.9.0
                 new PRow(S_MOTION, "!rifeup", "RIFE upscale", null, 0, "", "How RIFE's made pictures (worked out at 1080p) are scaled up to the screen: Lanczos (light) or RAVU-Zoom-AR (sharper edges, more GPU). The real frame's fine detail is added either way. The log's frame lock line shows which ran (up=) and its GPU time (after=)."),   // 1.3.0
@@ -9975,12 +10172,308 @@ namespace ClipGuard
         }
         static readonly Color GmR = Color.FromArgb(220, 40, 40), GmB = Color.FromArgb(40, 110, 230), GmY = Color.FromArgb(240, 200, 30);
     }
+    // 1.15.0: the ClipGuard Laser app on the TITAN (companion folder, port 5599): the player's TITAN calls (light off /
+    // on 168, DBLE off / on 172) go to it over the home network in place of ADB. Clocks are kept in step (the quickest of
+    // 5 round trips, again each minute); switches are sent ahead with their moment (LaserQueue), anything else is made the
+    // moment it arrives. Anything wrong: null, and the caller uses ADB.
+    static class LaserApp
+    {
+        public static volatile bool On;   // installed by the player (clipguard.ini LaserApp=1)
+        public static string Key = "";
+        public const int Port = 5599;
+        public static volatile int Path_;   // 0 not used yet, 1 the app, 2 not answering (ADB)
+        public static double LastMs;
+        public static volatile int Version;   // the app's version (10 = laser app 2.4)
+        static System.Net.Sockets.TcpClient c;
+        static StreamReader rd;
+        static StreamWriter wr;
+        static DateTime nextTry = DateTime.MinValue;
+        static string lastWhy = "";
+        static readonly object gate = new object();
+        static readonly Stopwatch clock = Stopwatch.StartNew();
+        static double offset; static bool synced; static DateTime nextSync = DateTime.MinValue;
+
+        public static void Close() { lock (gate) { try { if (c != null) c.Close(); } catch (Exception) { } c = null; rd = null; wr = null; synced = false; } }
+        public static void Retry() { nextTry = DateTime.MinValue; lastWhy = ""; Close(); }
+
+        static string Connect()
+        {
+            if (c != null) return null;
+            if (DateTime.Now < nextTry) return "not answering, next try in " + Math.Ceiling((nextTry - DateTime.Now).TotalSeconds) + " s";
+            string ip = TitanLaser.Ip;
+            try
+            {
+                if (ip.Length == 0) throw new Exception("no projector address");
+                if (Key.Length == 0) throw new Exception("not paired (no key)");
+                System.Net.Sockets.TcpClient t = new System.Net.Sockets.TcpClient();
+                t.NoDelay = true;
+                if (!t.ConnectAsync(ip, Port).Wait(600)) { try { t.Close(); } catch (Exception) { } throw new Exception("no answer at " + ip + ":" + Port + " (app not running?)"); }
+                t.ReceiveTimeout = 3000; t.SendTimeout = 600;
+                NetworkStream ns = t.GetStream();
+                StreamReader r = new StreamReader(ns, new UTF8Encoding(false));
+                StreamWriter w = new StreamWriter(ns, new UTF8Encoding(false)) { NewLine = "\n", AutoFlush = true };
+                w.WriteLine("KEY " + Key);
+                string hello = r.ReadLine();
+                if (hello == null || !hello.StartsWith("OK ClipGuardLaser")) { try { t.Close(); } catch (Exception) { } throw new Exception("refused (" + (hello ?? "closed: wrong key?") + ")"); }
+                int v; string[] hp = hello.Split(' ');
+                if (hp.Length < 3 || !int.TryParse(hp[2], out v) || v < 6) { try { t.Close(); } catch (Exception) { } throw new Exception("the app is an older version (" + hello + "): reinstall it from the menu (Laser app)"); }
+                Version = v;
+                c = t; rd = r; wr = w;
+                TitanLaser.Log("Laser app: connected to " + ip + ":" + Port + " (" + hello + ")");
+                lastWhy = "";
+                PullLog("on connect");
+                return null;
+            }
+            catch (Exception ex)
+            {
+                string why = ex is AggregateException && ex.InnerException != null ? ex.InnerException.Message : ex.Message;
+                if (why != lastWhy) TitanLaser.Log("Laser app: can't connect: " + why + " (ADB is used; retry in 10 s)");
+                lastWhy = why;
+                nextTry = DateTime.Now.AddSeconds(10);
+                Path_ = 2;
+                Close();
+                return why;
+            }
+        }
+        static bool Sync()
+        {
+            double best = double.MaxValue, off = 0;
+            try
+            {
+                for (int i = 0; i < 5; i++)
+                {
+                    double t0 = clock.Elapsed.TotalMilliseconds;
+                    wr.WriteLine("TIME");
+                    string a = rd.ReadLine();
+                    double t1 = clock.Elapsed.TotalMilliseconds;
+                    long am;
+                    if (a == null || !a.StartsWith("OK ") || !long.TryParse(a.Substring(3), out am)) throw new Exception("answer " + (a ?? "(closed)"));
+                    if (t1 - t0 < best) { best = t1 - t0; off = am - (t0 + t1) / 2.0; }
+                }
+                bool first = !synced;
+                double was = offset;
+                offset = off; synced = true; nextSync = DateTime.Now.AddSeconds(60);
+                TitanLaser.Log(string.Format(CultureInfo.InvariantCulture, "Laser app: clock synced (quickest round trip {0:0.0} ms{1})", best, first ? "" : string.Format(CultureInfo.InvariantCulture, ", moved {0:0.0} ms", off - was)));
+                return true;
+            }
+            catch (Exception ex) { synced = false; TitanLaser.Log("Laser app: clock sync failed: " + ex.Message); Close(); nextTry = DateTime.Now.AddSeconds(10); Path_ = 2; return false; }
+        }
+
+        // One call through the app: svc 'd' IDisplayManager (168 light off / on, 172 DBLE off / on), made the moment it
+        // arrives. The app's answer ("OK ms-late us ints...") when made (reply: the reply's ints),
+        // null when the app isn't used (ADB then). ms: the round trip.
+        public static string Call(char svc, int code, int[] args, out double ms, out int[] reply, double dueApp = -1.0)
+        {
+            ms = 0; reply = null;
+            if (!On || TitanLaser.Valerion) return null;
+            lock (gate)
+            {
+                if (Connect() != null) return null;
+                if ((!synced || DateTime.Now >= nextSync) && !Sync()) return null;
+                long due = (long)Math.Round(dueApp >= 0 ? dueApp : clock.Elapsed.TotalMilliseconds + offset);   // or a moment given (app clock)
+                StringBuilder cmd = new StringBuilder("X " + due.ToString(CultureInfo.InvariantCulture) + " " + svc + " " + code.ToString(CultureInfo.InvariantCulture));
+                foreach (int a in args) cmd.Append(' ').Append(a.ToString(CultureInfo.InvariantCulture));
+                Stopwatch sw = Stopwatch.StartNew();
+                try
+                {
+                    wr.WriteLine(cmd.ToString());
+                    string a = rd.ReadLine();
+                    ms = sw.Elapsed.TotalMilliseconds;
+                    if (a != null && a.StartsWith("OK "))
+                    {
+                        string[] q = a.Split(' ');
+                        List<int> ints = new List<int>();
+                        for (int i = 3; i < q.Length; i++) { int v; if (int.TryParse(q[i], out v)) ints.Add(v); }
+                        reply = ints.ToArray();
+                        Path_ = 1; LastMs = ms;
+                        return a;
+                    }
+                    TitanLaser.Log("Laser app: " + cmd + " not made: " + (a ?? "(closed)") + " (ADB used)");
+                    PullLog("after an error");
+                    Close(); nextTry = DateTime.Now.AddSeconds(10); Path_ = 2;
+                    return null;
+                }
+                catch (Exception ex)
+                {
+                    TitanLaser.Log("Laser app: send failed: " + ex.Message + " (ADB used)");
+                    Close(); nextTry = DateTime.Now.AddSeconds(10); Path_ = 2;
+                    return null;
+                }
+            }
+        }
+
+        // The app's clock now (synced as for the calls); false when the app isn't used
+        public static bool AppNow(out double ms)
+        {
+            ms = 0;
+            if (!On || TitanLaser.Valerion) return false;
+            lock (gate)
+            {
+                if (Connect() != null || Version < 7) return false;
+                if ((!synced || DateTime.Now >= nextSync) && !Sync()) return false;
+                ms = clock.Elapsed.TotalMilliseconds + offset;
+                return true;
+            }
+        }
+
+        // The install check: connect, ping, read the app's log (doesn't touch the projector). Null when it answers.
+        public static string Ping()
+        {
+            lock (gate)
+            {
+                Close(); nextTry = DateTime.MinValue;
+                string why = Connect();
+                if (why != null) return why;
+                try
+                {
+                    wr.WriteLine("PING");
+                    string a = rd.ReadLine();
+                    TitanLaser.Log("Laser app: ping " + (a ?? "(none)"));
+                    return a == "OK" ? null : "ping answered " + (a ?? "nothing");
+                }
+                catch (Exception ex) { Close(); return ex.Message; }
+            }
+        }
+
+        // The app's own log (kept in its memory) into laser.log
+        static void PullLog(string when)
+        {
+            try
+            {
+                if (wr == null) return;
+                wr.WriteLine("LOG");
+                int n = 0;
+                string l;
+                while ((l = rd.ReadLine()) != null && l != "END" && n < 400) { TitanLaser.Log("Laser app log (" + when + "): " + l); n++; }
+            }
+            catch (Exception ex) { TitanLaser.Log("Laser app: log not read: " + ex.Message); }
+        }
+    }
+
+    // 1.15.0: the TITAN's switches sent ahead (the laser app): the renderer works out laser off on black and DBLE
+    // for the shown frame and the 12 after it; each switch goes to the app as soon as it is known, with the
+    // moment its frame is shown (the app's clock), and the app makes the call then (one call at a time). A switch the plan
+    // no longer has, or everything on pause, seek and stop, is cancelled. One connection: Q <id> <due> ..., C <id>.
+    static class LaserQueue
+    {
+        public sealed class Item { public long Id; public int Kind; public int Frame; public bool State; public double Due; public long Sent; public bool Cancelled, Done, Ok; public string Answer = ""; }
+        static System.Net.Sockets.TcpClient c;
+        static StreamWriter w;
+        static DateTime nextTry = DateTime.MinValue, offUntil = DateTime.MinValue;
+        static long nextId = 1;
+        static readonly object gate = new object();
+        public static readonly List<Item> Pending = new List<Item>();   // sent, not answered (under gate)
+        static readonly List<Item> results = new List<Item>();
+        public static double NetMs = -1;   // the last switch: sent to received by the app
+        public static double QpcNow() { return Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency; }
+        public static bool Usable { get { lock (gate) return LaserApp.On && !TitanLaser.Valerion && DateTime.Now >= offUntil && (c != null || DateTime.Now >= nextTry); } }
+        static void Drop() { try { if (c != null) c.Close(); } catch (Exception) { } c = null; w = null; }
+        public static List<Item> TakeResults() { lock (gate) { List<Item> r = new List<Item>(results); results.Clear(); return r; } }
+        public static List<Item> Snapshot() { lock (gate) return new List<Item>(Pending); }
+        static bool Open()
+        {
+            if (c != null) return true;
+            if (DateTime.Now < nextTry) return false;
+            try
+            {
+                System.Net.Sockets.TcpClient t = new System.Net.Sockets.TcpClient();
+                t.NoDelay = true;
+                if (!t.ConnectAsync(TitanLaser.Ip, LaserApp.Port).Wait(600)) { try { t.Close(); } catch (Exception) { } throw new Exception("no answer"); }
+                t.SendTimeout = 600;
+                NetworkStream ns = t.GetStream();
+                StreamReader r = new StreamReader(ns, new UTF8Encoding(false));
+                StreamWriter wr = new StreamWriter(ns, new UTF8Encoding(false)) { NewLine = "\n", AutoFlush = true };
+                wr.WriteLine("KEY " + LaserApp.Key);
+                t.ReceiveTimeout = 3000;
+                string hello = r.ReadLine();
+                int v; string[] hp = (hello ?? "").Split(' ');
+                if (hp.Length < 3 || !hp[0].Equals("OK") || !int.TryParse(hp[2], out v) || v < 9) { try { t.Close(); } catch (Exception) { } throw new Exception("answered " + (hello ?? "nothing") + " (an older laser app: reinstall it from the menu)"); }
+                t.ReceiveTimeout = 0;
+                c = t; w = wr;
+                System.Net.Sockets.TcpClient mine = t;
+                Thread th = new Thread(() => Reader(r, mine));
+                th.IsBackground = true; th.Name = "laser app queue"; th.Start();
+                TitanLaser.Log("Laser app: switches sent ahead (" + hello + ")");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                string why = ex is AggregateException && ex.InnerException != null ? ex.InnerException.Message : ex.Message;
+                TitanLaser.Log("Laser app: switches can't be sent ahead: " + why + " (sent at once; retry in 10 s)");
+                nextTry = DateTime.Now.AddSeconds(10);
+                Drop();
+                return false;
+            }
+        }
+        static Item Find(string id) { long n; if (!long.TryParse(id, out n)) return null; foreach (Item i in Pending) if (i.Id == n) return i; return null; }
+        static void Reader(StreamReader r, System.Net.Sockets.TcpClient mine)
+        {
+            try
+            {
+                string l;
+                while ((l = r.ReadLine()) != null)
+                {
+                    string[] q = l.Split(' ');
+                    if (q.Length < 2) continue;
+                    lock (gate)
+                    {
+                        Item it = Find(q[1]);
+                        if (it == null) continue;
+                        if (q[0] == "R") NetMs = (Stopwatch.GetTimestamp() - it.Sent) * 1000.0 / Stopwatch.Frequency;
+                        else if (q[0] == "Q") { it.Done = true; it.Ok = q.Length > 2 && q[2] == "OK"; it.Answer = string.Join(" ", q, 2, q.Length - 2); Pending.Remove(it); results.Add(it); if (!it.Ok) offUntil = DateTime.Now.AddSeconds(10); }
+                        else if (q[0] == "C" && q.Length > 2 && q[2] == "1") Pending.Remove(it);   // cancelled before it was made
+                    }
+                }
+            }
+            catch (Exception) { }
+            lock (gate)
+            {
+                if (c == mine)
+                {
+                    c = null; w = null; nextTry = DateTime.Now.AddSeconds(10);
+                    // not answered: counted as not made (the loop's state stays as it was)
+                    foreach (Item it in Pending) { it.Done = true; it.Ok = false; it.Answer = "connection closed"; results.Add(it); }
+                    Pending.Clear();
+                    TitanLaser.Log("Laser app: the connection for switches sent ahead closed");
+                }
+            }
+        }
+        // The id, or -1 when it couldn't be sent (then the caller sends it at once, the usual way)
+        public static Item Send(int kind, int frame, bool state, double dueApp, char svc, int code, int[] args)
+        {
+            lock (gate)
+            {
+                if (!LaserApp.On || TitanLaser.Valerion || DateTime.Now < offUntil || !Open()) return null;
+                Item it = new Item { Id = nextId++, Kind = kind, Frame = frame, State = state, Due = dueApp, Sent = Stopwatch.GetTimestamp() };
+                StringBuilder cmd = new StringBuilder("Q " + it.Id.ToString(CultureInfo.InvariantCulture) + " " + ((long)Math.Round(dueApp)).ToString(CultureInfo.InvariantCulture) + " " + svc + " " + code.ToString(CultureInfo.InvariantCulture));
+                foreach (int a in args) cmd.Append(' ').Append(a.ToString(CultureInfo.InvariantCulture));
+                try { Pending.Add(it); w.WriteLine(cmd.ToString()); return it; }
+                catch (Exception ex) { Pending.Remove(it); TitanLaser.Log("Laser app: a switch couldn't be sent ahead: " + ex.Message); Drop(); nextTry = DateTime.Now.AddSeconds(10); return null; }
+            }
+        }
+        public static void Cancel(Item it, string why)
+        {
+            lock (gate)
+            {
+                if (it.Cancelled || it.Done) return;
+                it.Cancelled = true;
+                try { if (w != null) w.WriteLine("C " + it.Id.ToString(CultureInfo.InvariantCulture)); } catch (Exception) { }
+            }
+            TitanLaser.Log("switch " + it.Id + " (" + KindName(it.Kind, it.State) + " for frame " + it.Frame + ") cancelled: " + why);
+        }
+        public static void CancelAll(string why) { foreach (Item it in Snapshot()) Cancel(it, why); }
+        public static string KindName(int kind, bool state) { return kind == 0 ? (state ? "laser OFF" : "laser ON") : kind == 1 ? (state ? "DBLE OFF" : "DBLE on") : "?"; }
+    }
+
     static class TitanLaser
     {
         const string Dm = "xgimi.hardware.gmpf.IDisplayManager/default";   // DisplayManager 168 setScreenOnOffWithAction(bool, 1): the screen off
         static Process sh;
         static readonly System.Collections.Concurrent.BlockingCollection<string> lines = new System.Collections.Concurrent.BlockingCollection<string>();
         static string dev = "";
+        public static string Ip = "";   // 1.15.0: the projector's address (the laser app)
+        static string adbPath = "";
+        public static string AdbRun(string args, int ms) { return adbPath.Length == 0 || dev.Length == 0 ? "" : Run(adbPath, "-s " + dev + " " + args, ms); }   // 1.15.0: installs the laser app
         // 1.10.1: the Valerion (VisionMaster Max): its direct laser switch through its video service, setItem
         // {"video_item_value":{"id":86,"value":0/1}} = HisLaserCtrl::SetLaserScreenEnabler (5-8 ms in the projector;
         // 1.10.0's Audio Only took ~220 ms off with its own 200 ms wait and ~550 ms on, and switched VRR, motion
@@ -10036,6 +10529,7 @@ namespace ClipGuard
         public static string Open(string adb, string ip, bool valerion)
         {
             if (!File.Exists(adb)) return "adb.exe is missing";
+            adbPath = adb;
             string d = ip + ":5555";
             if (Alive() && dev == d && Valerion == valerion) return null;
             Valerion = valerion;
@@ -10052,7 +10546,7 @@ namespace ClipGuard
             sh.OutputDataReceived += (o, e) => { if (e.Data != null) lines.Add(e.Data); };
             sh.ErrorDataReceived += (o, e) => { if (e.Data != null) lines.Add(e.Data); };
             sh.BeginOutputReadLine(); sh.BeginErrorReadLine();
-            dev = d;
+            dev = d; Ip = ip;
             double ms;
             string ok = Exec("echo ready", 5000, out ms);
             if (ok == null || !ok.Contains("ready")) return "the adb shell did not answer";
@@ -10077,9 +10571,35 @@ namespace ClipGuard
         {
             if (Valerion) return false;
             double ms;
-            string r = Exec("service call " + Dm + " 172 i32 " + (off ? "0" : "1"), 2000, out ms);
-            Log(string.Format(CultureInfo.InvariantCulture, "DBLE {0} for frame {1}  -> {2}  {3:0} ms", off ? "OFF" : "on ", frame, r ?? "(no answer)", ms));
+            int[] rep;
+            string r = LaserApp.Call('d', 172, new[] { off ? 0 : 1 }, out ms, out rep);   // 1.15.0: the laser app, else ADB
+            bool app = r != null;
+            if (!app) r = Exec("service call " + Dm + " 172 i32 " + (off ? "0" : "1"), 2000, out ms);
+            Log(string.Format(CultureInfo.InvariantCulture, "DBLE {0} for frame {1}  -> {2}  {3:0} ms{4}", off ? "OFF" : "on ", frame, r ?? "(no answer)", ms, app ? " via app" : ""));
+            NotePath(app, ms);
             return r != null;
+        }
+
+        // 1.15.0: the Valerion's EBL (its video service's high_dynamic: 0 Off, 1 Low, 4 Medium, 2 High). Every level
+        // switches over adb and reaches the laser in about 0.1 s; the menu follows.
+        public static bool Ebl(int level, int frame)
+        {
+            if (!Valerion) return false;
+            double ms;
+            string r = Exec("service call " + Vs + " 2 s16 '{\"high_dynamic\":" + level.ToString(CultureInfo.InvariantCulture) + "}'", 2000, out ms);
+            Log(string.Format(CultureInfo.InvariantCulture, "EBL {0} for frame {1}  -> {2}  {3:0} ms", level == 0 ? "OFF" : "on (" + level + ")", frame, r ?? "(no answer)", ms));
+            return r != null;
+        }
+        public static int EblRead()
+        {
+            if (!Valerion) return -1;
+            double ms;
+            string r = Exec("service call " + Vs + " 1 s16 '{\"get_value\":\"high_dynamic\"}'", 2000, out ms);
+            if (r == null) return -1;
+            StringBuilder t = new StringBuilder();
+            foreach (Match m in Regex.Matches(r, "'([^']*)'")) t.Append(m.Groups[1].Value);
+            Match v = Regex.Match(t.ToString().Replace(".", ""), "high_dynamic\":(\\d+)");
+            int n; return v.Success && int.TryParse(v.Groups[1].Value, out n) ? n : -1;
         }
 
         public static string Exec(string cmd, int timeout, out double ms)
@@ -10109,12 +10629,22 @@ namespace ClipGuard
         // The switch the loop sends (DisplayManager 168), logged with the frame it was for. Auto keeps a
         // running average of the call times (start: on 650 ms, off 450 ms).
         public static double AvgOnMs = 650, AvgOffMs = 450;
+        // 1.15.0: the banner's line: how the last switch went (1 the laser app, 2 ADB: the app didn't answer, 3 ADB: no app)
+        // and its time (a switch sent ahead: LaserQueue.NetMs)
+        public static volatile int LastPath;
+        public static double LastMs;
+        public static volatile bool LastQueued;
+        static void NotePath(bool app, double ms) { LastPath = app ? 1 : (LaserApp.On ? 2 : 3); LastMs = ms; LastQueued = false; }
         public static bool Set(bool off, int frame, int peak)
         {
-            double ms;
-            string r = Exec(off ? OffCmd : OnCmd, 3000, out ms);   // 1.10.0: TITAN or Valerion
+            double ms = 0;
+            string r = null;
+            bool app = false;
+            if (!Valerion) { int[] rep; r = LaserApp.Call('d', 168, new[] { off ? 0 : 1, 1 }, out ms, out rep); app = r != null; }   // 1.15.0: the laser app, else ADB
+            if (!app) r = Exec(off ? OffCmd : OnCmd, 3000, out ms);   // 1.10.0: TITAN or Valerion
             if (r != null && ms > 50 && ms < 2000) { if (off) AvgOffMs = AvgOffMs * 0.7 + ms * 0.3; else AvgOnMs = AvgOnMs * 0.7 + ms * 0.3; }
-            Log(string.Format(CultureInfo.InvariantCulture, "{0} for frame {1} (peak {2})  -> {3}  {4:0} ms", off ? "OFF" : "ON ", frame, peak, r ?? "(no answer)", ms));
+            Log(string.Format(CultureInfo.InvariantCulture, "{0} for frame {1} (peak {2})  -> {3}  {4:0} ms{5}", off ? "OFF" : "ON ", frame, peak, r ?? "(no answer)", ms, app ? " via app" : ""));
+            if (!Valerion) NotePath(app, ms);
             if (Valerion && r != null)
             {
                 // 1.10.1: once more 300 ms later, unless another switch came first
