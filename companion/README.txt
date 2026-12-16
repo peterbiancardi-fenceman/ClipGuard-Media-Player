@@ -10,3 +10,7 @@ frame is shown, and the app makes the call then, so a slow moment on the network
 
 ClipGuardLaser.apk is the built app the installer ships. build.sh builds it from src with the Android SDK; the
 release is signed with ClipGuard's own key, which is not in this repository (sign a build of your own with yours).
+
+valerion\ValerionLaser.java: EBL+'s program for the Valerion VisionMaster Max (1.16.0, experimental). Not an app: nothing is installed.
+The player copies ClipGuardValerion.jar to /data/local/tmp and starts it with app_process over USB debugging, with a new key each time.
+valerion/build.sh builds the jar.

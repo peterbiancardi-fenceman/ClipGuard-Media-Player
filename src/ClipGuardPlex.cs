@@ -1,4 +1,4 @@
-﻿﻿// ClipGuard Media Player (2.52.0, ClipGuard Test package only).
+﻿// ClipGuard Media Player (2.52.0, ClipGuard Test package only).
 //
 // Browses the Plex libraries (all servers of the account, or one) and plays a
 // film in Unplugged (with ClipGuard) through the Plex server: direct play of the
@@ -43,6 +43,7 @@ namespace ClipGuard
     {
         public string Name = "", Id = "", Uri = "", Token = "";
         public bool Owned;
+        public bool Down;
     }
 
     // 2.55.0: one version of a film (Plex keeps each copy as its own Media).
@@ -988,6 +989,7 @@ namespace ClipGuard
         string LaserAppText()
         {
             if (laserAppBusy.Length > 0 && (laserAppRun || DateTime.Now < laserAppShown)) return laserAppBusy;
+            if (LaserDevice() == 1) return !EblPlusSet() ? "Valerion: starts by itself with EBL+" : LaserApp.Path_ == 1 ? "Valerion: working, " + LaserApp.LastMs.ToString("0", CultureInfo.InvariantCulture) + " ms" : "Valerion: not answering yet (Right: start it again)";
             if (Ini("LaserApp", "0") != "1") return "Not installed (Right: install)";
             if (LaserApp.Path_ == 1) return "Working";
             if (LaserApp.Path_ == 2) return "Installed, not answering: ADB in use";
@@ -996,7 +998,7 @@ namespace ClipGuard
         void LaserAppKey(int dir)
         {
             if (laserAppRun) return;
-            if (LaserDevice() != 0) { laserAppBusy = "The laser app is for the TITAN"; laserAppShown = DateTime.Now.AddSeconds(10); PjRepaint(); return; }
+            if (LaserDevice() != 0) { valAppUp = false; laserAppBusy = EblPlusSet() ? "Valerion: starting it again ..." : "Valerion: turn EBL+ on, it starts by itself"; laserAppShown = DateTime.Now.AddSeconds(5); PjRepaint(); return; }
             laserAppRun = true;
             laserAppBusy = dir > 0 ? "Installing ..." : "Removing ...";
             PjRepaint();
@@ -1014,21 +1016,37 @@ namespace ClipGuard
             t.IsBackground = true;
             t.Start();
         }
+        // the Valerion: our program (ClipGuardValerion.jar) is copied over and started through the debugging connection, with the
+        // rights that has (app_process): nothing is installed. Once for each connection, with a new key each time. Null when it answers.
+        volatile bool valAppUp;
+        string ValAppStart()
+        {
+            string jar = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ClipGuardValerion.jar");
+            if (!File.Exists(jar)) return "ClipGuardValerion.jar is missing from the player folder";
+            byte[] kb = new byte[16];
+            using (System.Security.Cryptography.RandomNumberGenerator rng = System.Security.Cryptography.RandomNumberGenerator.Create()) rng.GetBytes(kb);
+            string key = BitConverter.ToString(kb).Replace("-", "").ToLowerInvariant();
+            LaserApp.Close();
+            string r = TitanLaser.AdbRun("push \"" + jar + "\" /data/local/tmp/clipguard-valerion.jar", 15000);
+            if (r.IndexOf("pushed", StringComparison.OrdinalIgnoreCase) < 0) return "it couldn't be copied over: " + (r.Length > 0 ? r : "no answer");
+            TitanLaser.AdbRun("shell pkill -f '[V]alerionLaser'", 5000);   // on its own: it would match the next line's own shell
+            TitanLaser.AdbRun("shell \"CLASSPATH=/data/local/tmp/clipguard-valerion.jar nohup app_process /system/bin ValerionLaser --es key " + key + " </dev/null >/dev/null 2>&1 &\"", 8000);
+            SetIni("LaserAppKeyV", key);
+            LaserApp.Key = key;
+            string why = "no answer";
+            for (int i = 0; i < 12 && why != null && !closing; i++) { Thread.Sleep(250); LaserApp.Retry(); why = LaserApp.Ping(); }
+            return why;
+        }
         string LaserAppInstall()
         {
             TitanLaser.Log("Laser app: install started");
             if (!TitanLaser.Ready || TitanLaser.Valerion) return "Laser app: the TITAN isn't connected over ADB, so it can't be installed";
             string apk = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ClipGuardLaser.apk");
             if (!File.Exists(apk)) return "Laser app: ClipGuardLaser.apk is missing from the player folder";
-            string key = Ini("LaserAppKey", "");
-            if (key.Length < 16)
-            {
-                byte[] b = new byte[16];
-                using (System.Security.Cryptography.RandomNumberGenerator rng = System.Security.Cryptography.RandomNumberGenerator.Create()) rng.GetBytes(b);
-                key = BitConverter.ToString(b).Replace("-", "").ToLowerInvariant();
-                SetIni("LaserAppKey", key);
-                TitanLaser.Log("Laser app: new pairing key made");
-            }
+            // a new key at every install (the one before stops working); saved once the app has been started with it
+            byte[] kb = new byte[16];
+            using (System.Security.Cryptography.RandomNumberGenerator rng = System.Security.Cryptography.RandomNumberGenerator.Create()) rng.GetBytes(kb);
+            string key = BitConverter.ToString(kb).Replace("-", "").ToLowerInvariant();
             LaserApp.Close();
             string r = TitanLaser.AdbRun("install -r \"" + apk + "\"", 90000);
             if (r.IndexOf("Success", StringComparison.OrdinalIgnoreCase) < 0) return "Laser app: install failed: " + (r.Length > 0 ? r : "no answer");
@@ -1036,7 +1054,9 @@ namespace ClipGuard
             TitanLaser.AdbRun("shell dumpsys deviceidle whitelist +com.clipguard.laser", 8000);
             r = TitanLaser.AdbRun("shell am start-foreground-service -n com.clipguard.laser/.LaserService --es key " + key, 8000);
             if (r.IndexOf("Error", StringComparison.OrdinalIgnoreCase) >= 0) return "Laser app: installed, but it didn't start: " + r;
+            SetIni("LaserAppKey", key);
             SetIni("LaserApp", "1");
+            TitanLaser.Log("Laser app: paired with a new key");
             LaserApp.Key = key; LaserApp.On = true; LaserApp.Retry();
             Thread.Sleep(1500);
             // the check doesn't touch the projector: connect, ping, read the app's log
@@ -1092,6 +1112,18 @@ namespace ClipGuard
             t.IsBackground = true;
             t.Start();
         }
+        // 1.16.0: EBL+ (Valerion VisionMaster Max, experimental): the player sets the laser for every frame itself, through a small program on the
+        // projector (ClipGuardValerion.jar, companion\valerion), from the player's start to its end. Its own EBL is off for that time.
+        bool EblPlusSet() { return Ini("EblPlus", "0") == "1"; }
+        bool EblPlus() { return EblPlusSet() && LaserDevice() == 1; }
+        // while EBL+ is on, EBL off at cuts and EBL only in dark scenes are ignored, whatever their saved setting (it has its own rule for every scene)
+        bool EblCutUsed() { return EblCut() && LaserDevice() == 1 && !EblPlus(); }
+        bool EblDarkUsed() { return EblDark() && LaserDevice() == 1 && !EblPlus(); }
+        int DpLift() { return Ini("EblPlusLift", "0") == "1" ? 1 : 0; }   // 0 the whole picture, 1 per area
+        static readonly int[] DpDeeps = { 5, 8, 10, 12 };                 // the deepest dimming, x-times
+        int DpDeep() { int v; return int.TryParse(Ini("EblPlusDeep", "8"), out v) && Array.IndexOf(DpDeeps, v) >= 0 ? v : 8; }
+        static int DpShareMicro(int sh) { return Math.Max(1, Math.Min(1000000, (int)Math.Round(sh / 65535.0 * 1000000.0))); }   // a light share x 65535 (the renderer's plan) as the program takes it
+        const double DpAfterMs = -33;   // a level is due this long after its frame's refresh (measured: the light follows about that much later)
         void TitanSearchKey()
         {
             if (laserBusy) return;
@@ -1110,7 +1142,101 @@ namespace ClipGuard
 #if PLAYER
         Thread laserThread;
         volatile bool laserIsOff, laserGateOpen;
+        volatile bool lightDoubt;   // a light switch wasn't answered: "on" is sent until it is
+        volatile bool laserEnd;
         volatile bool dbleIsOff;   // 1.11.0: DBLE off at cuts: DBLE is switched off right now
+        volatile bool dpIsOn, dpTaking;
+        volatile bool dpStop;      // the player is closing: EBL+ lets go
+        // while Calibrate a projector runs, EBL+ lets go and the projector's own DBLE / EBL is off; the loop does both and puts it
+        // back as it was when the run closes. calWas: how it was (DBLE 0 / 1, EBL its level, -1 = nothing to put back), kept in clipguard.ini
+        // (CalDimWas, T or V before it) for a player that didn't get to it.
+        volatile bool pjUsed;   // the player is connected to a TITAN or Valerion, or a setting wants it to be: only then a calibration switches anything there
+        volatile bool calWant, calOff; volatile int calWas = -1; volatile bool calWasV; volatile string calWhy = "";
+        // Before it takes the laser: this projector's own laser numbers when a calibration measured them (else the ones in the program), then the
+        // temperature its white was set at
+        public static string UnitFile { get { return Path.Combine(CalDir, "valerion-laser.txt"); } }
+        static bool DpStart(int t)
+        {
+            string u = "";
+            try { if (File.Exists(UnitFile)) foreach (string l in File.ReadAllLines(UnitFile)) if (l.StartsWith("UNIT ")) u = l; } catch (Exception) { }
+            if (u.Length > 0)
+            {
+                string a = LaserApp.Line(u);
+                TitanLaser.Log("EBL+: this projector's own laser numbers " + (a == "OK" ? "in use" : "NOT taken: " + (a ?? "no answer")));
+            }
+            else LaserApp.Line("UNIT");   // the program's own again
+            return DpRefSend(t);
+        }
+        static bool DpRefSend(int t)
+        {
+            double ms; int[] rep;
+            string a = LaserApp.Call('p', 6, new[] { t }, out ms, out rep);
+            bool ok = a != null && a.StartsWith("OK");
+            TitanLaser.Log("EBL+: the white's temperature " + (t / 100.0).ToString("0.0", CultureInfo.InvariantCulture) + " C" + (ok ? "" : " NOT taken: " + (a ?? "no answer")));
+            return ok;
+        }
+        // The laser's temperature through a calibration on the Valerion (every 5 s), and its average into the new LUT's .txt: over the half hour
+        // before the .txt was written, so a check alone (it writes none) changes nothing
+        readonly List<KeyValuePair<DateTime, int>> calTemps = new List<KeyValuePair<DateTime, int>>();
+        void CalSaveTemp(string txt, DateTime start)
+        {
+            try
+            {
+                if (!File.Exists(txt) || File.GetLastWriteTime(txt) < start) return;
+                DateTime w = File.GetLastWriteTime(txt); double sum = 0; int n = 0;
+                lock (calTemps) foreach (KeyValuePair<DateTime, int> k in calTemps) if (k.Key >= start && k.Key >= w.AddMinutes(-30) && k.Key <= w) { sum += k.Value; n++; }
+                if (n < 12) { TitanLaser.Log("calibration: the laser's temperature was read " + n + " times: not saved with the LUT"); return; }
+                List<string> l = new List<string>(File.ReadAllLines(txt)); l.RemoveAll(x => x.StartsWith("laser_temp="));
+                l.Add("laser_temp=" + (sum / n).ToString("0.0", CultureInfo.InvariantCulture));
+                File.WriteAllText(txt, string.Join("\n", l) + "\n");
+                TitanLaser.Log("calibration: " + Path.GetFileName(txt) + ": " + l[l.Count - 1] + " (" + n + " readings)");
+            }
+            catch (Exception ex) { TitanLaser.Log("calibration: the laser's temperature wasn't saved with the LUT: " + ex.Message); }
+        }
+        // Off, and read back as off: null, else why not (the switching goes on in the background all the same)
+        string CalDimOff()
+        {
+            calWhy = "the projector isn't connected"; calOff = false; calWant = true;
+            if (laserThread == null) return calWhy;
+            lock (calTemps) calTemps.Clear();
+            for (int i = 0; i < 350 && !calOff && !closing; i++) Thread.Sleep(100);
+            TitanLaser.Log("calibration: " + (calOff ? "the laser dimming is off" : "the laser dimming is NOT known to be off: " + calWhy));
+            calLaserIp = "";
+            if (calOff && TitanLaser.Valerion)   // the Valerion's lasers are measured for EBL+ at the end of the run: the program has to be there
+            {
+                if (valMax == 0) valMax = TitanLaser.MaxTable();
+                if (valMax == 1)
+                {
+                    LaserApp.Key = Ini("LaserAppKeyV", "");
+                    string w = LaserApp.Key.Length > 0 && LaserApp.Ping() == null && LaserApp.Version >= 103 ? null : ValAppStart();
+                    valAppUp = w == null;
+                    if (w == null) calLaserIp = TitanLaser.Ip; else TitanLaser.Log("calibration: the lasers won't be measured: " + w);
+                }
+            }
+            return calOff ? null : calWhy;
+        }
+        volatile string calLaserIp = "";
+        volatile int valMax;   // 0 not looked at yet, 1 the projector has the VisionMaster Max's laser table, 2 another one: EBL+ stays off
+        // The program's "OK <late> <us until set> <r> <g> <b> <temperature x100> <corrected at x100>": currents and temperatures for the banner
+        static bool DpNow(string a, out int cur, out int temp)
+        {
+            cur = 0; temp = 0;
+            string[] q = (a ?? "").Split(' ');
+            int r, g, b, t, c;
+            if (q.Length < 8 || q[0] != "OK" || !int.TryParse(q[3], out r) || !int.TryParse(q[4], out g) || !int.TryParse(q[5], out b) || !int.TryParse(q[6], out t) || !int.TryParse(q[7], out c)) return false;
+            cur = ((r & 1023) << 20) | ((g & 1023) << 10) | (b & 1023); temp = ((t & 0x7FFF) << 16) | (c & 0xFFFF);
+            return true;
+        }
+        int dpChk;
+        void DpChecked(string a, bool taken)   // how often the projector had changed the currents since the start (the program sets ours again)
+        {
+            if (taken) dpChk = 0;
+            string[] q = (a ?? "").Split(' ');
+            int n;
+            if (q.Length < 12 || !int.TryParse(q[8], out n)) return;
+            if (n > dpChk) TitanLaser.Log("EBL+: the projector had changed the currents to " + q[9] + "/" + q[10] + "/" + q[11] + ": ours set again (" + n + " since the start)");
+            dpChk = Math.Max(dpChk, n);
+        }
         void LaserStart()
         {
             if (laserThread != null) return;
@@ -1133,30 +1259,47 @@ namespace ClipGuard
             int eblOn = 2;   // 1.15.0: the Valerion's EBL level that is "on" (read at connect: Low 1, High 2, Medium 4; else High)
             int lastPlanShown = -1, appPathSent = -1, appMsSent = -1;   // 1.15.0: switches sent ahead; the banner's laser line
             DateTime nextDble = DateTime.MinValue;   // after a call with no answer: not before this
+            DateTime nextLight = DateTime.MinValue, nextBeat = DateTime.MinValue;   // after a light switch with no answer; the next line that tells the app we are here
+            // EBL+: dpWhy why it doesn't hold (ViewShared.dpWhy), dpLevel the level set (share x 65535), dpQ each coming
+            // frame's level as queued, dpLive the renderer has given levels for this film, dpHeard the app's last answer,
+            // dpGone until then the app may still hold the laser after the connection was lost (DBLE isn't switched), dpNextLevel after a level that failed
+            bool dplus = false, dpLive = false; int dpWhy = 0, dpLevel = 65535, dpCur = 0, dpTemp = 0, dpStateSent = -1, dpWhySent = -1, dpCurSent = -1, dpTempSent = -1;
+            DateTime dpNextTry = DateTime.MinValue, dpNextAsk = DateTime.MinValue, dpHeard = DateTime.MinValue, dpGone = DateTime.MinValue, dpNextLevel = DateTime.MinValue; object dpFilm = null;
+            Dictionary<int, int> dpQ = new Dictionary<int, int>();
             int blackSinceTick = -1;
-            while (!closing)
+            int dpRef = -1; DateTime nextRef = DateTime.MinValue;
+            DateTime nextCal = DateTime.MinValue; bool calDev = false;
+            {   // left from a player that didn't get to put it back
+                string cw = Ini("CalDimWas", ""); int cv;
+                if (cw.Length > 1 && int.TryParse(cw.Substring(1), out cv) && cv > 0) { calWasV = cw[0] == 'V'; calWas = cv; TitanLaser.Log("calibration: the laser dimming wasn't put back last time (" + cw + "): it will be"); }
+            }
+            while (!closing && !laserEnd)
             {
                 try
                 {
-                    if (DateTime.Now >= nextIni) { nextIni = DateTime.Now.AddMilliseconds(500); titan = LaserMode() == 1 || LaserVp(); capF = CapFiles(); dble = LaserDevice() == 0 ? (DbleCut() || DbleDark()) : (EblCut() || EblDark()); LaserApp.On = Ini("LaserApp", "0") == "1"; LaserApp.Key = Ini("LaserAppKey", ""); eblCustom = LaserDevice() == 1 && EblCustom(); eblSig = EblValSig(); }   // 1.15.0: + the Valerion's EBL, the laser app   // 1.9.0: either switch
+                    if (DateTime.Now >= nextIni) { nextIni = DateTime.Now.AddMilliseconds(500); titan = LaserMode() == 1 || LaserVp(); capF = CapFiles(); bool vDev = LaserDevice() == 1; dplus = EblPlus(); calDev = vDev; dble = !vDev ? (DbleCut() || DbleDark()) : (EblCutUsed() || EblDarkUsed()); LaserApp.On = vDev ? dplus || dpIsOn || dpTaking : Ini("LaserApp", "0") == "1"; LaserApp.Key = Ini(vDev ? "LaserAppKeyV" : "LaserAppKey", ""); eblCustom = vDev && EblCustom() && !dplus; eblSig = EblValSig(); }   // 1.15.0: + the Valerion's EBL, the laser app   // 1.9.0: either switch
+                    pjUsed = titan || dble || eblCustom || dplus || TitanLaser.Ready;
+                    bool calNow = calWant || (calWas >= 0 && calWasV == calDev);   // 1.16.0: a calibration: nothing of ours dims or switches the laser
+                    if (calNow) { titan = dble = dplus = eblCustom = false; }
                     // the gate: a film playing, not paused, nothing over it
                     laserGateOpen = titan && ((playing != null && LaserMode() == 1) || (capturing && (capF ? LaserMode() == 1 : LaserVp()))) && !paused && !OverlayWanted();   // 1.14.0: This PC: the files' switch   // 1.9.0: + Video Processor, separate switches
-                    if ((titan || dble || eblCustom) && !TitanLaser.Ready && !laserBusy && DateTime.Now >= nextOpen)   // 1.11.0: + DBLE off at cuts
+                    if ((titan || dble || eblCustom || dplus || laserIsOff || lightDoubt || calNow) && !TitanLaser.Ready && !laserBusy && DateTime.Now >= nextOpen)   // 1.11.0: + DBLE off at cuts
                     {
-                        nextOpen = DateTime.Now.AddSeconds(30);
+                        nextOpen = DateTime.Now.AddSeconds(15);
                         laserBusy = true;
-                        try { string why = TitanEnsure(s2 => { }); TitanLaser.Log(why == null ? "connected" : "not connected: " + why); }
+                        try { string why = TitanEnsure(s2 => { }); TitanLaser.Log(why == null ? "connected" : "not connected: " + why); valAppUp = false; valMax = 0; if (why != null && dplus) dpWhy = 2; }
                         finally { laserBusy = false; }
                     }
                     if (acc == null && DateTime.Now >= nextMap)
                     {
                         nextMap = DateTime.Now.AddSeconds(2);
-                        try { map = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting("Local\\ClipGuard_laser_v1", System.IO.MemoryMappedFiles.MemoryMappedFileRights.Read); acc = map.CreateViewAccessor(0, 160, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read); }   // 1.15.0: 160 (the switch plan)
+                        try { map = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting("Local\\ClipGuard_laser_v1", System.IO.MemoryMappedFiles.MemoryMappedFileRights.Read); acc = map.CreateViewAccessor(0, 512, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read); }   // 1.16.0: 512 (the switch plan, EBL+'s levels)
                         catch (Exception) { acc = null; }
                     }
                     int frame = 0, peak = -1, rWant = -9, rAge = -1, rMagic = 0;
                     int rDble = 0;   // 1.11.0: the renderer's DBLE state for the shown frame (1 = off)
-                    long rQms = 0; int rFrUs = 0, rPlanShown = -1; int[] rPlan = new int[13];   // 1.15.0: the renderer's moment (QPC ms), frame length (us), shown frame, and its switch plan
+                    long rQms = 0; int rFrUs = 0, rPlanShown = -1; int[] rPlan = new int[23];   // 1.15.0: the renderer's moment (QPC ms), frame length (us), shown frame, and its switch plan
+                    int rAimUs = int.MinValue;   // from the renderer's moment to the refresh the shown frame comes up on (us; MinValue = not known)
                     if (acc != null)
                     {
                         rMagic = acc.ReadInt32(0);
@@ -1166,8 +1309,10 @@ namespace ClipGuard
                             rWant = acc.ReadInt32(4); rAge = unchecked(Environment.TickCount - tick);
                             frame = acc.ReadInt32(8); peak = acc.ReadInt32(16);
                             rDble = acc.ReadInt32(28);
-                            rQms = ((long)acc.ReadInt32(84) << 32) | (uint)acc.ReadInt32(80); rFrUs = acc.ReadInt32(88); rPlanShown = acc.ReadInt32(92);   // 1.15.0
-                            for (int j = 0; j < 13; j++) rPlan[j] = acc.ReadInt32(96 + 4 * j);
+                            rQms = ((long)acc.ReadInt32(104) << 32) | (uint)acc.ReadInt32(100); rFrUs = acc.ReadInt32(108);   // 1.16.0: the renderer's new places
+                            rAimUs = acc.ReadInt32(84) == 1 ? acc.ReadInt32(80) : int.MinValue;
+                            for (int j = 0; j < 23; j++) rPlan[j] = acc.ReadInt32(416 + 4 * j);
+                            rPlanShown = acc.ReadInt32(508);
                             // the renderer's real hold, ms; the sound follows it
                             int hold = acc.ReadInt32(24);
                             if (playing != null && rAge >= 0 && rAge < 2000 && hold >= 0 && hold <= 2000 && Math.Abs(hold - rendererHoldMs) >= 5)
@@ -1182,8 +1327,8 @@ namespace ClipGuard
                     if (!wantOff) blackSinceTick = -1;
                     else if (blackSinceTick == -1) blackSinceTick = Environment.TickCount;
                     // 1.11.0: DBLE off at cuts: followed while a film plays with nothing over it; on again for pause, menus and stop
-                    bool wantDbleOff = dble && (playing != null || (capturing && capF)) && !paused && !OverlayWanted() && rMagic == 0x4C415352 && rAge >= 0 && rAge < 500 && rDble == 1;
-                    if ((titan || dble || eblCustom) && (playing != null || capturing) && DateTime.Now >= nextState)
+                    bool wantDbleOff = dble && !dpIsOn && !dpTaking && (playing != null || (capturing && capF)) && !paused && !OverlayWanted() && rMagic == 0x4C415352 && rAge >= 0 && rAge < 500 && rDble == 1;
+                    if ((titan || dble || eblCustom || dplus) && (playing != null || capturing) && DateTime.Now >= nextState)
                     {
                         nextState = DateTime.Now.AddSeconds(1);
                         TitanLaser.Log(string.Format(CultureInfo.InvariantCulture,
@@ -1191,25 +1336,117 @@ namespace ClipGuard
                             laserGateOpen ? "open" : "closed", paused, OverlayWanted(), TitanLaser.Ready ? "ready" : "not ready",
                             acc == null ? "not found" : (rMagic == 0x4C415352 ? "ok" : "no data"), rWant, rAge, frame, peak,
                             blackSinceTick == -1 ? 0 : unchecked(Environment.TickCount - blackSinceTick), LaserOnFrames() + " / " + (capturing ? LaserOffVp() : LaserOffFramesMp()) + " frames", laserIsOff ? "OFF" : "on") + (capturing ? " (Video Processor)" : "")
-                            + (dble ? (TitanLaser.Valerion ? ", EBL " : ", DBLE ") + (dbleIsOff ? "OFF" : "on") + " (renderer wants " + (rDble == 1 ? "off" : "on") + ")" : ""));
+                            + (dble ? (TitanLaser.Valerion ? ", EBL " : ", DBLE ") + (dbleIsOff ? "OFF" : "on") + " (renderer wants " + (rDble == 1 ? "off" : "on") + ")" : "")
+                            + (dplus ? string.Format(CultureInfo.InvariantCulture, ", EBL+ {0}, laser {1:0.0}%, currents {2}/{3}/{4}, {5:0.00} C (corrected at {6:0.00} C)", dpIsOn ? "holds" : dpTaking ? "starting" : "doesn't hold (" + dpWhy + ")", dpLevel / 655.35, (dpCur >> 20) & 1023, (dpCur >> 10) & 1023, dpCur & 1023, (dpTemp >> 16) / 100.0, (dpTemp & 0xFFFF) / 100.0) : ""));
                     }
                     // 1.15.0: the switches sent ahead to the laser app (LaserQueue): while a film plays with nothing over it, laser
                     // off on black and DBLE follow the renderer's plan for the shown frame and the 12 after it; anything else
                     // (pause, menus, stop, the app not answering) goes the usual way below, at once
                     foreach (LaserQueue.Item it in LaserQueue.TakeResults())
                     {
+                        if (it.Kind >= 3)
+                        {
+                            int cur, temp;
+                            if (it.Ok)
+                            {
+                                dpHeard = DateTime.Now; TitanLaser.LastPath = 1; TitanLaser.LastQueued = true;
+                                if (DpNow(it.Answer, out cur, out temp))
+                                {
+                                    if ((temp & 0xFFFF) != (dpTemp & 0xFFFF) || it.Kind == 3) TitanLaser.Log(string.Format(CultureInfo.InvariantCulture, "EBL+: colours corrected at {0:0.00} C, currents {1}/{2}/{3}", (temp & 0xFFFF) / 100.0, (cur >> 20) & 1023, (cur >> 10) & 1023, cur & 1023));
+                                    dpCur = cur; dpTemp = temp;
+                                }
+                                DpChecked(it.Answer, it.Kind == 3);
+                                if (it.Kind == 4) dpLevel = it.Share;
+                                if (it.Kind == 3) { dpTaking = false; dpIsOn = true; dbleIsOff = true; eblSent = ""; dpWhy = 0; dpLevel = 65535; dpQ.Clear(); dpNextAsk = DateTime.MinValue; TitanLaser.Log("EBL+: holds the laser: " + it.Answer); }
+                                continue;
+                            }
+                            TitanLaser.Log(LaserQueue.KindName(it.Kind, it.State) + " NOT made: " + it.Answer);
+                            bool gone = it.Answer.StartsWith("ERR not holding") || it.Answer == "connection closed";
+                            if (it.Answer == "connection closed") valAppUp = false;
+                            if (it.Kind == 3) { dpTaking = false; dpWhy = it.Answer == "connection closed" ? 1 : it.Answer.IndexOf("not set") >= 0 ? 5 : it.Answer.IndexOf("too hot") >= 0 ? 6 : 4; dpNextTry = DateTime.Now.AddSeconds(10); dpGone = DateTime.Now.AddSeconds(it.Answer == "connection closed" ? 8 : 0); }
+                            else if (gone && dpIsOn) { dpIsOn = false; dpWhy = 1; dbleIsOff = false; dpNextTry = DateTime.Now.AddMilliseconds(300); dpGone = DateTime.Now.AddSeconds(6); }   // the app puts stock back by itself (5 s); asked again at once
+                            else if (it.Kind == 4) { LaserQueue.CancelAll(null, true); dpQ.Clear(); dpNextLevel = DateTime.Now.AddMilliseconds(200); }   // a level not set: sent again below
+                            continue;
+                        }
                         TitanLaser.Log(string.Format(CultureInfo.InvariantCulture, "{0} for frame {1} {2}: {3}", LaserQueue.KindName(it.Kind, it.State), it.Frame, it.Ok ? "made" : "NOT made", it.Answer));
-                        if (!it.Ok) continue;
-                        if (it.Kind == 0) laserIsOff = it.State; else dbleIsOff = it.State;
+                        if (!it.Ok) { if (it.Kind == 0) lightDoubt = true; continue; }   // it may have been made all the same
+                        if (it.Kind == 0) { laserIsOff = it.State; lightDoubt = false; } else dbleIsOff = it.State;
                     }
                     if (rPlanShown >= 0 && lastPlanShown >= 0 && (rPlanShown < lastPlanShown - 2 || rPlanShown > lastPlanShown + 240))
-                        LaserQueue.CancelAll("the renderer counts from a new frame (seek or new film)");
+                    {
+                        LaserQueue.CancelAll("the renderer counts from a new frame (seek or new film)", true);
+                        dpQ.Clear();
+                    }
                     if (rPlanShown >= 0) lastPlanShown = rPlanShown;
                     bool planBase = TitanLaser.Ready && !TitanLaser.Valerion && LaserApp.On && !paused && !OverlayWanted()
                         && rMagic == 0x4C415352 && rAge >= 0 && rAge < 500 && rPlanShown >= 0 && rFrUs > 0 && rQms > 0 && LaserQueue.Usable;
                     double planNow = 0;
                     if (planBase && !LaserApp.AppNow(out planNow)) planBase = false;
-                    bool planLight = planBase && laserGateOpen, planDble = planBase && dble && dbleSynced && (playing != null || (capturing && capF));
+                    bool planLight = planBase && laserGateOpen, planDble = planBase && dble && dbleSynced && !dpIsOn && !dpTaking && DateTime.Now >= dpGone && (playing != null || (capturing && capF));
+                    // EBL+: the program takes the laser as soon as it answers, and keeps it: menus, pause and stops
+                    // included. Once a second its state is asked for (it gives the laser back by itself after 5 s without a word)
+                    bool dpWant = dplus && !dpStop && TitanLaser.Valerion;
+                    double dpNowMs = 0;
+                    if (dpWant && valMax == 2) dpWhy = 3;   // not a VisionMaster Max
+                    else if (dpWant && !dpIsOn && !dpTaking && TitanLaser.Ready && DateTime.Now >= dpNextTry)
+                    {
+                        dpNextTry = DateTime.Now.AddSeconds(2);
+                        if (valMax == 0) { valMax = TitanLaser.MaxTable(); if (valMax == 0) { dpWhy = 4; dpNextTry = DateTime.Now.AddSeconds(15); } }
+                        if (valMax != 1) { }
+                        else {
+                        if (!valAppUp && LaserApp.Ping() != null)
+                        {
+                            string vw = ValAppStart();
+                            TitanLaser.Log("EBL+: our program on the Valerion: " + (vw == null ? "started" : "didn't start: " + vw));
+                            if (vw != null) { dpWhy = 1; dpNextTry = DateTime.Now.AddSeconds(15); }
+                            else valAppUp = true;
+                        }
+                        else valAppUp = true;
+                        if (!valAppUp) { }
+                        else if (!LaserApp.AppNow(out dpNowMs)) { dpWhy = 1; valAppUp = false; }
+                        else if (LaserApp.Version < 103) { dpWhy = 1; LaserApp.Quit(); valAppUp = false; }
+                        else if (!DpStart(dpRef = lutTemp)) { dpWhy = 1; dpRef = -1; }
+                        else if (LaserQueue.Send(3, -1, true, dpNowMs, 'p', 1, new int[0]) != null) { dpTaking = true; dpWhy = 0; dpHeard = DateTime.Now; TitanLaser.Log("EBL+: the program was asked to take the laser"); }
+                        else dpWhy = 1;
+                        }
+                    }
+                    else if (!dpWant && dpIsOn)
+                    {
+                        LaserQueue.CancelAll("EBL+ lets go", true);
+                        double cms; int[] crep;
+                        string a = LaserApp.Call('p', 0, new int[0], out cms, out crep);
+                        TitanLaser.Log("EBL+: the laser given back: " + (a ?? "the program didn't answer; it does it by itself after 5 s"));
+                        if (a == null) dpGone = DateTime.Now.AddSeconds(6);
+                        dpIsOn = false; dbleIsOff = false; dbleSynced = false; dpQ.Clear();
+                    }
+                    if (dpIsOn && dpRef != lutTemp && DateTime.Now >= nextRef) { nextRef = DateTime.Now.AddSeconds(2); int rt = lutTemp; if (DpRefSend(rt)) dpRef = rt; }   // another LUT
+                    if (!dpWant) dpWhy = 0;
+                    if (dpIsOn && (DateTime.Now - dpHeard).TotalSeconds > 4)   // nothing back for 4 s: the connection is dead
+                    {
+                        TitanLaser.Log("EBL+: no answer from the program for 4 s");
+                        LaserQueue.CloseNow(); dpIsOn = false; dpWhy = 1; dbleIsOff = false; dpNextTry = DateTime.Now.AddMilliseconds(300); dpGone = DateTime.Now.AddSeconds(6);
+                    }
+                    else if (dpTaking && (DateTime.Now - dpHeard).TotalSeconds > 16)
+                    {
+                        TitanLaser.Log("EBL+: no answer to taking the laser for 16 s");
+                        LaserQueue.CloseNow(); dpTaking = false; dpWhy = 1; dpNextTry = DateTime.Now.AddSeconds(10); dpGone = DateTime.Now.AddSeconds(8);
+                    }
+                    if (dpIsOn && DateTime.Now >= dpNextAsk && LaserApp.AppNow(out dpNowMs)) { dpNextAsk = DateTime.Now.AddSeconds(1); LaserQueue.Send(5, -1, true, dpNowMs, 'p', 2, new int[0]); }
+                    {   // ViewShared.dpOn / dpWhy / dpTemp / dpCur for the renderer
+                        bool held = playing != null && paused;
+                        int st = (dpIsOn ? (PanelUp() ? 2 : 1) : dpTaking ? 3 : 0) | (held ? 16 : 0), why = dpIsOn || dpTaking ? 0 : dpWhy;
+                        if (viewAcc != null && (st != dpStateSent || why != dpWhySent || dpCur != dpCurSent || dpTemp != dpTempSent))
+                        {
+                            try
+                            {
+                                bool redraw = held && (st & 15) != (dpStateSent & 15);
+                                viewAcc.Write(596, why); viewAcc.Write(600, dpTemp); viewAcc.Write(604, dpCur); viewAcc.Write(592, st);
+                                dpStateSent = st; dpWhySent = why; dpCurSent = dpCur; dpTempSent = dpTemp;
+                                if (redraw && IsHandleCreated) BeginInvoke(new Action(() => UnpluggedSettings.Redraw()));   // paused: the picture's lift follows at once
+                            }
+                            catch (Exception) { }
+                        }
+                    }
                     foreach (LaserQueue.Item it in LaserQueue.Snapshot())
                         if (!it.Cancelled && ((it.Kind == 0 && !planLight) || (it.Kind == 1 && !planDble))) LaserQueue.Cancel(it, paused || OverlayWanted() ? "paused or a menu is up" : "not sent ahead now");
                     if (planBase)
@@ -1218,16 +1455,17 @@ namespace ClipGuard
                         for (int k = 0; k < 2; k++)
                         {
                             if ((k == 0 && !planLight) || (k == 1 && !planDble)) continue;
+                            int wantBit = 1 << k, knownBit = 8 << k;
                             bool conf = k == 0 ? laserIsOff : dbleIsOff;
                             List<LaserQueue.Item> pend = new List<LaserQueue.Item>();
                             foreach (LaserQueue.Item it in LaserQueue.Snapshot()) if (it.Kind == k && !it.Cancelled) pend.Add(it);
                             pend.Sort((a, b) => a.Frame.CompareTo(b.Frame));
                             Func<int, bool> expected = f => { bool st = conf; foreach (LaserQueue.Item it in pend) if (it.Frame <= f) st = it.State; return st; };
-                            for (int j = 0; j < 13; j++)
+                            for (int j = 0; j < 23; j++)
                             {
                                 int bits = rPlan[j];
-                                if ((bits & (8 << k)) == 0) break;   // not known that far
-                                bool want = (bits & (1 << k)) != 0;
+                                if ((bits & knownBit) == 0) break;   // not known that far
+                                bool want = (bits & wantBit) != 0;
                                 int f = rPlanShown + j;
                                 if (want == expected(f)) continue;
                                 if (j == 0) { bool running = false; foreach (LaserQueue.Item it in pend) if (it.Frame <= f) running = true; if (running) break; }   // one already being made
@@ -1235,11 +1473,11 @@ namespace ClipGuard
                                 pend.RemoveAll(it => it.Cancelled);
                                 bool cur = expected(f - 1);
                                 bool failed = false;
-                                for (int jj = j; jj < 13; jj++)
+                                for (int jj = j; jj < 23; jj++)
                                 {
                                     int b2 = rPlan[jj];
-                                    if ((b2 & (8 << k)) == 0) break;
-                                    bool w2 = (b2 & (1 << k)) != 0;
+                                    if ((b2 & knownBit) == 0) break;
+                                    bool w2 = (b2 & wantBit) != 0;
                                     if (w2 == cur) continue;
                                     int ff = rPlanShown + jj;
                                     double due = jj == 0 ? planNow : planNow + (rQms + (ff - rPlanShown) * frMs - qNow);
@@ -1255,24 +1493,133 @@ namespace ClipGuard
                             }
                         }
                     }
+                    // EBL+'s levels. While a film runs each frame's light share (EBL+'s rule, down to Deepest dimming) goes to the
+                    // app ahead, due at the frame's refresh + DpAfterMs, when it differs by 0.5% or more from the one before; a frame the
+                    // renderer changes after it was queued is queued again with the frames after it. Paused: the shown frame's own
+                    // level. No film, or the renderer hasn't started on it: full.
+                    if (playing == null && !capturing) { dpLive = false; dpFilm = null; }
+                    else if (!ReferenceEquals(playing, dpFilm)) { dpLive = false; dpFilm = playing; }
+                    if (rMagic == 0x4C415352 && rAge >= 0 && rAge < 500 && (playing != null || capturing)) dpLive = true;
+                    if (dpIsOn && DateTime.Now >= dpNextLevel && LaserApp.AppNow(out dpNowMs))
+                    {
+                        Func<int, int> shareOf = bits => (bits & 192) == 192 ? Math.Max(1, (bits >> 8) & 0xFFFF) : 65535;
+                        Func<int, int, bool> same = (a, b) => a == b || (a != 65535 && Math.Abs(Math.Log((double)a / b)) < 0.005);
+                        int last = dpLevel; long lastId = -1;   // the newest level on its way, else the one set
+                        foreach (LaserQueue.Item it in LaserQueue.Snapshot()) if (it.Kind == 4 && !it.Cancelled && it.Id > lastId) { lastId = it.Id; last = it.Share; }
+                        bool runs = dpLive && rAge < 500 && !(playing != null && paused) && rPlanShown >= 0 && rFrUs > 0 && rQms > 0
+                            && LaserQueue.QpcNow() - rQms < rFrUs * 3 / 1000.0;   // its moment is this frame's: not just after a pause or while the picture stands still
+                        if (!runs)
+                        {
+                            int sh = dpLive ? shareOf(rPlan[0]) : 65535;
+                            if (dpQ.Count > 0 || !same(sh, last))
+                            {
+                                foreach (LaserQueue.Item it in LaserQueue.Snapshot()) if (it.Kind == 4 && !it.Cancelled) LaserQueue.Cancel(it, null);
+                                dpQ.Clear();
+                                LaserQueue.Send(4, rPlanShown, true, dpNowMs, 'p', 5, new[] { DpShareMicro(sh) }, sh);
+                            }
+                        }
+                        else
+                        {
+                            double qNow = LaserQueue.QpcNow(), frMs = rFrUs / 1000.0;
+                            List<int> oldF = new List<int>();
+                            foreach (int f in dpQ.Keys) if (f < rPlanShown - 4) oldF.Add(f);
+                            foreach (int f in oldF) dpQ.Remove(f);
+                            for (int j = 0; j < 23; j++)
+                            {
+                                if ((rPlan[j] & 128) == 0 && j > 0) break;   // not known that far
+                                int ff = rPlanShown + j, sh = shareOf(rPlan[j]), had; bool changed = false;
+                                if (dpQ.TryGetValue(ff, out had))
+                                {
+                                    if (same(sh, had)) continue;
+                                    foreach (LaserQueue.Item it in LaserQueue.Snapshot()) if (it.Kind == 4 && !it.Cancelled && it.Frame >= ff) LaserQueue.Cancel(it, null);
+                                    List<int> later = new List<int>();
+                                    foreach (int f in dpQ.Keys) if (f >= ff) later.Add(f);
+                                    foreach (int f in later) dpQ.Remove(f);
+                                    changed = true;
+                                }
+                                if (j > 0 && dpQ.TryGetValue(ff - 1, out had) && same(sh, had)) { dpQ[ff] = had; continue; }
+                                if (j == 0 && !changed && same(sh, last)) { dpQ[ff] = last; continue; }
+                                // from the refresh the frame really comes up on (frame lock, RIFE's wait in it), not from when it was
+                                // drawn. Not known: 20 ms after drawn.
+                                bool aim = rAimUs != int.MinValue && rAimUs > -100000 && rAimUs < 250000;
+                                double due = aim ? dpNowMs + (rQms + rAimUs / 1000.0 + j * frMs - qNow) + DpAfterMs : j == 0 ? dpNowMs : dpNowMs + (rQms + j * frMs - qNow) + 20;
+                                if (LaserQueue.Send(4, ff, true, due, 'p', 5, new[] { DpShareMicro(sh) }, sh) == null) break;
+                                dpQ[ff] = sh;
+                            }
+                        }
+                    }
+                    else dpQ.Clear();
                     {   // 1.15.0: the banner's line: how the switches go and the last one's time
-                        int path = TitanLaser.Valerion || !(titan || dble) ? 0 : TitanLaser.LastPath;
+                        int path = (TitanLaser.Valerion && !dplus) || !(titan || dble || dplus) ? 0 : TitanLaser.LastPath;
                         double ms = path == 1 && LaserQueue.NetMs >= 0 && TitanLaser.LastQueued ? LaserQueue.NetMs : TitanLaser.LastMs;
                         int ms10 = (int)Math.Round(Math.Max(0, ms) * 10);
                         if ((path != appPathSent || Math.Abs(ms10 - appMsSent) >= 5) && viewAcc != null) { try { viewAcc.Write(584, path); viewAcc.Write(588, ms10); appPathSent = path; appMsSent = ms10; } catch (Exception) { } }
                     }
-                    if (!planLight && wantOff != laserIsOff && TitanLaser.Ready)
+                    // "on" counts only once it is answered; without an answer it is sent again a second later, after a new
+                    // connection too (before: it was taken as done, and the light could stay off)
+                    if ((!planLight || lightDoubt) && (wantOff != laserIsOff || (!wantOff && lightDoubt)) && DateTime.Now >= nextLight
+                        && (TitanLaser.Ready || (!wantOff && LaserApp.On && !TitanLaser.Valerion)))
                     {
-                        if (TitanLaser.Set(wantOff, frame, peak)) laserIsOff = wantOff;
-                        else if (!wantOff) laserIsOff = false;   // the shell died: the next connect starts with it on
+                        if (TitanLaser.Set(wantOff, frame, peak)) { laserIsOff = wantOff; lightDoubt = false; }
+                        else { lightDoubt = true; nextLight = DateTime.Now.AddSeconds(1); }
                         if (LaserOnSet() < 0 && IsHandleCreated) { try { BeginInvoke(new Action(PublishView)); } catch (Exception) { } }   // Auto follows the measured times
                     }
-                    else if (!TitanLaser.Ready && laserIsOff) laserIsOff = false;
+                    // while the light or DBLE is off, the app hears from us every second: after 5 s of
+                    // silence (the player crashed, the network is gone) it puts them back by itself. EBL+ asks every second anyway.
+                    if ((laserIsOff || lightDoubt || dbleIsOff || dpTaking) && !dpIsOn && LaserApp.On && !TitanLaser.Valerion && DateTime.Now >= nextBeat)
+                    {
+                        nextBeat = DateTime.Now.AddSeconds(1);
+                        if (!LaserQueue.Beat()) LaserApp.Beat();
+                    }
                     // 1.11.0: DBLE off at cuts, after the laser's own switch. A new connection starts by switching
                     // DBLE on once (it stays as it was left if the player closed with it off); a call with no answer
                     // is tried again a second later, so DBLE is never left off.
-                    if (!TitanLaser.Ready) { dbleSynced = false; eblSent = ""; }
-                    else if (TitanLaser.Valerion && DateTime.Now >= nextDble)
+                    if (calNow)
+                    {
+                        // a calibration: DBLE / EBL off, read every 5 s (something else may put it on); afterwards as it was. Nothing is switched while EBL+ is still letting go.
+                        bool cV = TitanLaser.Valerion;
+                        if (!TitanLaser.Ready) { calOff = false; if (calWant) calWhy = "the projector isn't connected"; }
+                        else if (DateTime.Now >= nextCal && !dpIsOn && !dpTaking && DateTime.Now >= dpGone && cV == calDev)
+                        {
+                            if (calWant)
+                            {
+                                int st = cV ? TitanLaser.EblRead() : TitanLaser.DbleRead();
+                                if (st < 0) { calOff = false; calWhy = (cV ? "EBL" : "DBLE") + " couldn't be read"; nextCal = DateTime.Now.AddSeconds(1); }
+                                else
+                                {
+                                    if (calWas < 0 || calWasV != cV)
+                                    {
+                                        int was = st > 0 ? st : dbleIsOff ? (cV ? eblOn : 1) : 0;   // off by us just now (at a cut): on
+                                        calWasV = cV; calWas = was;
+                                        if (was > 0) SetIni("CalDimWas", (cV ? "V" : "T") + was.ToString(CultureInfo.InvariantCulture));
+                                        TitanLaser.Log("calibration: " + (cV ? "EBL" : "DBLE") + " was " + was);
+                                    }
+                                    if (st == 0)
+                                    {
+                                        calOff = true; nextCal = DateTime.Now.AddSeconds(5);
+                                        int lt = cV ? TitanLaser.LaserTempRead() : -1;
+                                        if (lt > 0) lock (calTemps) calTemps.Add(new KeyValuePair<DateTime, int>(DateTime.Now, lt));
+                                    }
+                                    else
+                                    {
+                                        if (calOff) TitanLaser.Log("calibration: " + (cV ? "EBL" : "DBLE") + " was on again: off");
+                                        calOff = false; calWhy = (cV ? "EBL" : "DBLE") + " didn't go off";
+                                        if (cV) TitanLaser.Ebl(0, -1);
+                                        else if (TitanLaser.Dble(true, -1)) dbleIsOff = true;   // the app hears from us every second above, else it puts DBLE on
+                                        nextCal = DateTime.Now.AddMilliseconds(400);   // read back
+                                    }
+                                }
+                            }
+                            else if (calWas == 0 || (cV ? TitanLaser.Ebl(calWas, -1) : TitanLaser.Dble(false, -1)))
+                            {
+                                TitanLaser.Log("calibration over: " + (cV ? "EBL" : "DBLE") + " as it was (" + calWas + ")");
+                                SetIni("CalDimWas", ""); dbleIsOff = false; dbleSynced = false; eblSent = ""; calOff = false; calWas = -1;
+                            }
+                            else nextCal = DateTime.Now.AddSeconds(1);
+                        }
+                    }
+                    else if (!TitanLaser.Ready) { dbleSynced = false; eblSent = ""; }
+                    else if (TitanLaser.Valerion && DateTime.Now >= nextDble && !dpIsOn && !dpTaking && DateTime.Now >= dpGone)
                     {
                         // 1.15.0: the Valerion's EBL: off = high_dynamic 0, on = the level read at connect. After every
                         // switch on, and every 5 s while it is on, Custom EBL sends its values again (the projector puts
@@ -1304,7 +1651,7 @@ namespace ClipGuard
                             else nextDble = DateTime.Now.AddSeconds(1);
                         }
                     }
-                    else if (!TitanLaser.Valerion && DateTime.Now >= nextDble)
+                    else if (!TitanLaser.Valerion && DateTime.Now >= nextDble && !dpIsOn && !dpTaking && DateTime.Now >= dpGone)
                     {
                         if (dble && !dbleSynced)
                         {
@@ -1322,26 +1669,55 @@ namespace ClipGuard
                 Thread.Sleep(2);
             }
         }
-        // On close: always back on (waits up to 3 s), and keep what Auto learned for next time
+        // On close, once, from Quit: the windows are hidden, then the loop stops, then everything we switched goes back.
+        // before, this ran only when the window itself closed, which Quit's exit never let happen, and the loop could still
+        // switch the light off after it.
+        int laserHanded;
         void LaserOnAtExit()
         {
-            try { LaserQueue.CancelAll("the player is closing"); } catch (Exception) { }   // 1.15.0
-            try { if (laserIsOff && TitanLaser.Ready) { TitanLaser.Set(false, -1, -1); laserIsOff = false; } } catch (Exception) { }
-            try { if (dbleIsOff && TitanLaser.Ready && !TitanLaser.Valerion) { TitanLaser.Dble(false, -1); dbleIsOff = false; } } catch (Exception) { }   // 1.11.0: DBLE back on too
-            try { if (TitanLaser.Ready && TitanLaser.Valerion && (dbleIsOff || EblCustom())) { int lv = TitanLaser.EblRead(); TitanLaser.Ebl(lv == 1 || lv == 4 ? lv : 2, -1); dbleIsOff = false; } } catch (Exception) { }   // 1.15.0: EBL back on
+            if (Interlocked.Exchange(ref laserHanded, 1) != 0) return;
+            dpStop = true;
+            laserEnd = true;
+            Thread lt = laserThread;
+            if (lt == null) return;
+            if (!lt.Join(1500)) TitanLaser.Log("the player is closing: the laser loop is still busy after 1.5 s");
             try
             {
-                if (laserThread != null)
+                LaserQueue.CancelAll("the player is closing", true);
+                // what was sent ahead and isn't known to be undone counts as made
+                List<LaserQueue.Item> sent = LaserQueue.TakeResults();
+                sent.AddRange(LaserQueue.Snapshot());
+                foreach (LaserQueue.Item it in sent)
                 {
-                    SetIni("LaserAutoOnMs", Math.Round(TitanLaser.AvgOnMs).ToString(CultureInfo.InvariantCulture));
-                    SetIni("LaserAutoOffMs", Math.Round(TitanLaser.AvgOffMs).ToString(CultureInfo.InvariantCulture));
+                    if (it.Kind == 3) dpTaking = true;
+                    if (it.Kind > 2 || (!it.State && !(it.Done && it.Ok))) continue;
+                    if (it.Kind == 1) dbleIsOff = it.State;
                 }
+            }
+            catch (Exception) { }
+            bool pj = TitanLaser.Ready || (LaserApp.On && !TitanLaser.Valerion);
+            TitanLaser.Log("the player is closing: light " + (laserIsOff ? "OFF" : "on") + (TitanLaser.LightUsed ? "" : " (never switched)") + ", DBLE " + (dbleIsOff ? "OFF" : "on") + ", EBL+ " + (dpIsOn || dpTaking ? "holds" : "doesn't hold"));
+            // EBL+ lets go: the projector's own currents and its EBL back (the program does both)
+            try { if (dpIsOn || dpTaking) { double cms; int[] crep; string a = LaserApp.Call('p', 0, new int[0], out cms, out crep); TitanLaser.Log("EBL+: the laser given back (the player is closing): " + (a ?? "the program didn't answer; it does it by itself after 5 s")); dpIsOn = dpTaking = false; if (a != null) dbleIsOff = false; } } catch (Exception) { }
+            try { if (TitanLaser.Valerion && valAppUp) LaserApp.Quit(); } catch (Exception) { }
+            try { if (TitanLaser.LightUsed && pj) { bool on = TitanLaser.Set(false, -1, -1); if (!on) { LaserApp.Retry(); on = TitanLaser.Set(false, -1, -1); } if (on) laserIsOff = false; } } catch (Exception) { }
+            try
+            {
+                if (calWas >= 0 && calWasV == TitanLaser.Valerion && TitanLaser.Ready
+                    && (calWas == 0 || (calWasV ? TitanLaser.Ebl(calWas, -1) : TitanLaser.Dble(false, -1)))) { calWas = -1; SetIni("CalDimWas", ""); dbleIsOff = false; }
+            }
+            catch (Exception) { }
+            try { if (dbleIsOff && pj && !TitanLaser.Valerion && TitanLaser.Dble(false, -1)) dbleIsOff = false; } catch (Exception) { }   // 2.169.0: DBLE back on too
+            try { if (TitanLaser.Ready && TitanLaser.Valerion && (dbleIsOff || (EblCustom() && !EblPlus()))) { int lv = TitanLaser.EblRead(); TitanLaser.Ebl(lv == 1 || lv == 4 ? lv : 2, -1); dbleIsOff = false; } } catch (Exception) { }
+            try   // 2.166.1: keep what Auto learned for next time
+            {
+                SetIni("LaserAutoOnMs", Math.Round(TitanLaser.AvgOnMs).ToString(CultureInfo.InvariantCulture));
+                SetIni("LaserAutoOffMs", Math.Round(TitanLaser.AvgOffMs).ToString(CultureInfo.InvariantCulture));
             }
             catch (Exception) { }
         }
 #else
         void LaserStart() { }
-        void LaserOnAtExit() { }
 #endif
 
         static System.Windows.Forms.Screen UnpluggedScreen()
@@ -1565,6 +1941,10 @@ namespace ClipGuard
         // 1.3.0: gamut mapping to the projector's measured primaries: only for a LUT built
         // without the edge fade (its .txt says edge=map) for BT.2020. The renderer also needs
         // BT.2020 output and the LUT in Full 3D.
+        // the Valerion's currents don't say what temperature its white was
+        // set at. A calibration saves the laser's temperature with the LUT (laser_temp= in its .txt) and EBL+ keeps the white as it is there.
+        // x100; 41 C without a LUT or for one without it.
+        volatile int lutTemp = LutGamut.NoTemp;
         string gmKey;
         LutGamut.Prims gmPrims;
         double[,] gmM, gmI; double[] gmY;
@@ -1577,6 +1957,7 @@ namespace ClipGuard
             {
                 gmKey = key;
                 gmPrims = LutGamut.Read(f);
+                lutTemp = LutGamut.LaserTemp(t);
                 gmM = gmI = null; gmY = null;
                 if (gmPrims != null && gmPrims.EdgeByMap)   // 1.3.0: BT.709 too
                 {
@@ -1594,7 +1975,7 @@ namespace ClipGuard
                     a.Write(236 + (i * 3 + j) * 4, on ? (float)gmI[i, j] : 0f);
                 }
             for (int i = 0; i < 3; i++) a.Write(272 + i * 4, on ? (float)gmY[i] : 0f);
-            a.Write(284, on ? (float)gmPrims.Gamma : 0f);
+            a.Write(284, gmPrims != null ? (float)gmPrims.Gamma : 0f);   // 1.16.0: for every LUT that says its gamma
             a.Write(288, gmPrims != null && !gmPrims.Space2020 ? 0 : 1);
             // 1.5.0: lens colour fringe: caOn 292, the 60 zone values from 296. Negated: the
             // renderer's offset is where it reads from, so + moves the colour right / down.
@@ -1645,11 +2026,15 @@ namespace ClipGuard
                 viewAcc.Write(556, LaserShort());
                 viewAcc.Write(560, LaserOffVp());
                 bool vEbl = LaserDevice() == 1;   // 1.15.0: the Valerion: EBL's own rows (dbleCut 2, dbleDark 1000 + level)
-                viewAcc.Write(564, vEbl ? (EblCut() ? 2 : 0) : (DbleCut() && LaserDevice() == 0 ? 1 : 0));   // 1.11.0: ViewShared.dbleCut, dbleLead, dbleBack
+                viewAcc.Write(564, vEbl ? (EblCutUsed() ? 2 : 0) : (DbleCut() && LaserDevice() == 0 ? 1 : 0));   // 1.11.0: ViewShared.dbleCut, dbleLead, dbleBack
                 viewAcc.Write(568, vEbl ? EblCutLead() : DbleCutLead());
                 viewAcc.Write(572, vEbl ? EblCutBack() : DbleCutBack());
-                viewAcc.Write(576, vEbl ? (EblDark() ? 1000 + EblDarkBelow() : 0) : (DbleDark() && LaserDevice() == 0 ? DbleDarkBelow() : 0));   // 1.12.0: ViewShared.dbleDark
+                viewAcc.Write(576, vEbl ? (EblDarkUsed() ? 1000 + EblDarkBelow() : 0) : (DbleDark() && LaserDevice() == 0 ? DbleDarkBelow() : 0));   // 1.12.0: ViewShared.dbleDark
                 viewAcc.Write(580, CapFiles() ? 1 : 0);   // 1.14.0: ViewShared.capFiles
+                // 592-604: ViewShared.dpOn, dpWhy, dpTemp, dpCur: from the laser loop
+                viewAcc.Write(608, DpLift());   // 1.16.0: ViewShared.dpLift, dpDeep, dpProj (EBL+)
+                viewAcc.Write(612, DpDeep());
+                viewAcc.Write(616, EblPlus() ? 1 : 0);
                 LaserStart();   // 1.8.0: always (it also reads the renderer's hold for the sound); the TITAN only when laser off on black is on
                 viewAcc.Write(192, RifeUp());   // 1.3.0: the made frame's upscale: 0 Lanczos, 1 RAVU-Zoom-AR
                 WriteGamut(viewAcc);   // 1.3.0
@@ -2230,32 +2615,46 @@ namespace ClipGuard
         }
 
         // Each remembered server is asked once (4 s); if one doesn't answer, the full
-        // search through plex.tv runs, as before.
+        // search through plex.tv runs, as before. Not for one that didn't answer last time either (LibraryWatchTick
+        // keeps trying it); one that answers again is used again.
         void CheckServersThenRefresh()
         {
             bool showing = scr == Screen2.Home || scr == Screen2.Movies;
             if (!showing) Busy("Connecting to your Plex servers...");
             List<Server> use = new List<Server>(servers);
-            bool allOk = true;
-            Bg2(delegate
+            List<Server> ok = null;
+            Bg2(delegate { ok = AskKnown(use); }, delegate
             {
-                List<Thread> ts = new List<Thread>();
-                foreach (Server sv0 in use)
+                bool search = ok.Count == 0;
+                foreach (Server sv in use)
                 {
-                    Server sv = sv0;
-                    Thread th = new Thread(delegate()
-                    {
-                        try { Plex.Http("GET", sv.Uri + "/identity", sv.Token, 4000); }
-                        catch (Exception) { allOk = false; }
-                    });
-                    th.IsBackground = true; th.Start(); ts.Add(th);
+                    bool down = !ok.Contains(sv);
+                    if (down && !sv.Down) search = true;
+                    sv.Down = down;
                 }
-                foreach (Thread th in ts) th.Join(6000);
-            }, delegate
-            {
-                if (!allOk) { if (showing) FindServersQuiet(); else FindServers(); return; }
+                if (search) { if (showing) FindServersQuiet(); else FindServers(); return; }
+                SaveServerCache();
                 LoadLibrary(showing);
             });
+        }
+
+        // the ones of these servers that answer at the address we know (4 s)
+        List<Server> AskKnown(List<Server> use)
+        {
+            List<Server> ok = new List<Server>();
+            List<Thread> ts = new List<Thread>();
+            foreach (Server sv0 in use)
+            {
+                Server sv = sv0;
+                Thread th = new Thread(delegate()
+                {
+                    try { Plex.Http("GET", sv.Uri + "/identity", sv.Token, 4000); lock (ok) ok.Add(sv); }
+                    catch (Exception) { }
+                });
+                th.IsBackground = true; th.Start(); ts.Add(th);
+            }
+            foreach (Thread th in ts) th.Join(6000);
+            lock (ok) return new List<Server>(ok);
         }
 
         void FindServersQuiet()
@@ -2273,7 +2672,7 @@ namespace ClipGuard
             {
                 Server sv = servers[i];
                 SetIni("PlexSrv" + i.ToString(CultureInfo.InvariantCulture), string.Join("|", new[] {
-                    Uri.EscapeDataString(sv.Id), Uri.EscapeDataString(sv.Name), Uri.EscapeDataString(sv.Uri), Uri.EscapeDataString(sv.Token), sv.Owned ? "1" : "0" }));
+                    Uri.EscapeDataString(sv.Id), Uri.EscapeDataString(sv.Name), Uri.EscapeDataString(sv.Uri), Uri.EscapeDataString(sv.Token), sv.Owned ? "1" : "0", sv.Down ? "1" : "0" }));
             }
         }
 
@@ -2290,7 +2689,7 @@ namespace ClipGuard
                 if (f.Length < 5) continue;
                 Server sv = new Server();
                 sv.Id = Uri.UnescapeDataString(f[0]); sv.Name = Uri.UnescapeDataString(f[1]); sv.Uri = Uri.UnescapeDataString(f[2]);
-                sv.Token = Uri.UnescapeDataString(f[3]); sv.Owned = f[4] == "1";
+                sv.Token = Uri.UnescapeDataString(f[3]); sv.Owned = f[4] == "1"; sv.Down = f.Length > 5 && f[5] == "1";
                 if (sv.Id.Length > 0 && sv.Uri.Length > 0) l.Add(sv);
             }
             return l;
@@ -2479,52 +2878,8 @@ namespace ClipGuard
         void FindServers()
         {
             Busy("Looking for your Plex servers...");
-            List<Server> found = new List<Server>();
-            Bg2(delegate
-            {
-                object res = Plex.Json(Plex.Http("GET", "https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=0", token, 15000));
-                object[] list = res as object[];
-                if (list == null && res is System.Collections.ArrayList) list = ((System.Collections.ArrayList)res).ToArray();
-                if (list == null) list = new object[0];
-                List<Thread> ts = new List<Thread>();
-                foreach (object r0 in list)
-                {
-                    object r = r0;
-                    if (!Plex.Str(r, "provides").Contains("server")) continue;
-                    Thread th = new Thread(delegate()
-                    {
-                        string tk = Plex.Str(r, "accessToken");
-                        if (tk.Length == 0) tk = token;
-                        List<string> tries = new List<string>();
-                        foreach (object c in Plex.Arr(r, "connections"))
-                            if (Plex.Bool(c, "local"))
-                            {
-                                tries.Add("http://" + Plex.Str(c, "address") + ":" + Plex.Str(c, "port"));
-                                tries.Add(Plex.Str(c, "uri"));
-                            }
-                        foreach (object c in Plex.Arr(r, "connections"))
-                            if (!Plex.Bool(c, "local") && !Plex.Bool(c, "relay")) tries.Add(Plex.Str(c, "uri"));
-                        foreach (string u in tries)
-                        {
-                            try
-                            {
-                                Plex.Http("GET", u + "/identity", tk, 4000);
-                                Server sv = new Server();
-                                sv.Name = Plex.Str(r, "name"); sv.Id = Plex.Str(r, "clientIdentifier"); sv.Uri = u; sv.Token = tk; sv.Owned = Plex.Bool(r, "owned");
-                                lock (found) found.Add(sv);
-                                return;
-                            }
-                            catch (Exception) { }
-                        }
-                    });
-                    th.IsBackground = true;
-                    th.Start();
-                    ts.Add(th);
-                }
-                foreach (Thread th in ts) th.Join(30000);
-                if (found.Count == 0) throw new Exception("No Plex server answered. Check that your Plex PC is on, then choose Plex server in Settings and press Enter to look again.");
-                found.Sort(delegate(Server x, Server y) { return x.Owned != y.Owned ? (x.Owned ? -1 : 1) : string.Compare(x.Name, y.Name, StringComparison.OrdinalIgnoreCase); });
-            }, delegate
+            List<Server> found = null, were = new List<Server>(servers);
+            Bg2(delegate { found = AskPlexTv(were); }, delegate
             {
                 servers = found;
                 if (choice != "all" && servers.Find(delegate(Server x) { return x.Id == choice; }) == null) choice = "all";
@@ -2533,10 +2888,80 @@ namespace ClipGuard
             });
         }
 
+        // The account's servers, each at the first address that answers. The ones that don't answer too, marked Down, at the
+        // address they had; none answers: an error.
+        List<Server> AskPlexTv(List<Server> were)
+        {
+            List<Server> found = new List<Server>();
+            List<object> all = new List<object>();
+            object res = Plex.Json(Plex.Http("GET", "https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=0", token, 15000));
+            object[] list = res as object[];
+            if (list == null && res is System.Collections.ArrayList) list = ((System.Collections.ArrayList)res).ToArray();
+            if (list == null) list = new object[0];
+            List<Thread> ts = new List<Thread>();
+            foreach (object r0 in list)
+            {
+                object r = r0;
+                if (!Plex.Str(r, "provides").Contains("server")) continue;
+                all.Add(r);
+                Thread th = new Thread(delegate()
+                {
+                    string tk = Plex.Str(r, "accessToken");
+                    if (tk.Length == 0) tk = token;
+                    List<string> tries = new List<string>();
+                    foreach (object c in Plex.Arr(r, "connections"))
+                        if (Plex.Bool(c, "local"))
+                        {
+                            tries.Add("http://" + Plex.Str(c, "address") + ":" + Plex.Str(c, "port"));
+                            tries.Add(Plex.Str(c, "uri"));
+                        }
+                    foreach (object c in Plex.Arr(r, "connections"))
+                        if (!Plex.Bool(c, "local") && !Plex.Bool(c, "relay")) tries.Add(Plex.Str(c, "uri"));
+                    foreach (string u in tries)
+                    {
+                        try
+                        {
+                            Plex.Http("GET", u + "/identity", tk, 4000);
+                            Server sv = new Server();
+                            sv.Name = Plex.Str(r, "name"); sv.Id = Plex.Str(r, "clientIdentifier"); sv.Uri = u; sv.Token = tk; sv.Owned = Plex.Bool(r, "owned");
+                            lock (found) found.Add(sv);
+                            return;
+                        }
+                        catch (Exception) { }
+                    }
+                });
+                th.IsBackground = true;
+                th.Start();
+                ts.Add(th);
+            }
+            foreach (Thread th in ts) th.Join(30000);
+            List<Server> o;
+            lock (found) o = new List<Server>(found);
+            if (o.Count == 0) throw new Exception("No Plex server answered. Check that your Plex PC is on, then choose Plex server in Settings and press Enter to look again.");
+            foreach (object r in all)
+            {
+                string id = Plex.Str(r, "clientIdentifier");
+                if (o.Exists(delegate(Server x) { return x.Id == id; })) continue;
+                Server sv = new Server();
+                sv.Down = true;
+                sv.Name = Plex.Str(r, "name"); sv.Id = id; sv.Owned = Plex.Bool(r, "owned");
+                sv.Token = Plex.Str(r, "accessToken"); if (sv.Token.Length == 0) sv.Token = token;
+                Server was = were.Find(delegate(Server x) { return x.Id == id; });
+                if (was != null) sv.Uri = was.Uri;
+                else foreach (object c in Plex.Arr(r, "connections")) if (!Plex.Bool(c, "relay")) { sv.Uri = Plex.Str(c, "uri"); if (Plex.Bool(c, "local")) break; }
+                if (sv.Id.Length > 0 && sv.Uri.Length > 0) o.Add(sv);
+            }
+            o.Sort(delegate(Server x, Server y) { return x.Owned != y.Owned ? (x.Owned ? -1 : 1) : string.Compare(x.Name, y.Name, StringComparison.OrdinalIgnoreCase); });
+            return o;
+        }
+
         List<Server> Chosen()
         {
-            if (choice == "all") return new List<Server>(servers);
-            return servers.FindAll(delegate(Server x) { return x.Id == choice; });
+            // the ones that answer; the chosen one doesn't: all the others, until it does again
+            List<Server> up = servers.FindAll(delegate(Server x) { return !x.Down; });
+            if (up.Count == 0) up = new List<Server>(servers);
+            List<Server> one = up.FindAll(delegate(Server x) { return x.Id == choice; });
+            return one.Count > 0 ? one : up;
         }
 
         static string Url(Server s, string path) { return s.Uri + path; }
@@ -2571,6 +2996,36 @@ namespace ClipGuard
             libNextCheck = DateTime.Now.AddMinutes(2);
             List<Server> use = Chosen();
             string sig = null;
+            // a server that didn't answer is tried again: at its address, then at every address plex.tv has for it
+            List<Server> were = new List<Server>(servers), gone = were.FindAll(delegate(Server x) { return x.Down; });
+            if (gone.Count > 0)
+            {
+                List<Server> back = null, now = null;
+                Bg2(delegate
+                {
+                    back = AskKnown(gone);
+                    if (back.Count == 0) now = AskPlexTv(were);
+                }, delegate
+                {
+                    libChecking = false;
+                    if (servers.Count != were.Count || !servers.TrueForAll(delegate(Server x) { return were.Contains(x); })) return;   // looked for, or signed out, meanwhile
+                    if (now != null)
+                    {
+                        if (!now.Exists(delegate(Server x) { return !x.Down && gone.Exists(delegate(Server y) { return y.Id == x.Id; }); })) { LibraryCheck(use, sig); return; }
+                        servers = now;
+                    }
+                    else foreach (Server sv in back) sv.Down = false;
+                    SaveServerCache();
+                    if (player == null && !CapNow) LoadLibrary(true); else libSig = "";   // "": the next look loads them
+                }, delegate(Exception ex) { LibraryCheck(use, sig); });
+                return;
+            }
+            LibraryCheck(use, sig);
+        }
+
+        void LibraryCheck(List<Server> use, string sig)
+        {
+            libChecking = true;
             Bg2(delegate
             {
                 StringBuilder sb = new StringBuilder();
@@ -3850,14 +4305,14 @@ namespace ClipGuard
 #endif
             string srv = "All servers (" + servers.Count.ToString(CultureInfo.InvariantCulture) + ")";
             Server one = servers.Find(delegate(Server x) { return x.Id == choice; });
-            if (one != null) srv = one.Name + (one.Owned ? "" : " (shared with you)");
+            if (one != null) srv = one.Name + (one.Owned ? "" : " (shared with you)") + (one.Down ? " (not answering)" : "");
             return new[] {
 #if PLAYER
                 // 2.71.0: one row, the delay you get (the look-ahead is inside it and followed).
                 "Audio delay\t" + TotalDelay().ToString(CultureInfo.InvariantCulture) + " ms   (Left / Right; [ and ] while a film plays)",
 #else
                 "Unplugged delay\t" + unpluggedDelay.ToString(CultureInfo.InvariantCulture) + " ms   (Left / Right)",
-                "Audio delay now\t" + TotalDelay().ToString(CultureInfo.InvariantCulture) + " ms   (" + (fr >= 12 ? "High Performance" : fr.ToString(CultureInfo.InvariantCulture) + " frames") + " look-ahead + " + unpluggedDelay.ToString(CultureInfo.InvariantCulture) + " ms)",
+                "Audio delay now\t" + TotalDelay().ToString(CultureInfo.InvariantCulture) + " ms   (" + (fr >= 48 ? "48 frames" : fr >= 24 ? "Ultra High Performance" : fr >= 12 ? "High Performance" : fr.ToString(CultureInfo.InvariantCulture) + " frames") + " look-ahead + " + unpluggedDelay.ToString(CultureInfo.InvariantCulture) + " ms)",
 #endif
                 "Lip sync test\tPress Enter",
                 "Plex server\t" + srv + "   (Left / Right: choose, Enter: look again)",
@@ -4510,6 +4965,8 @@ namespace ClipGuard
         {
             ViewForFilm(null);   // 0.9.5: capture: the frame's own shape (or the override)
             if (player != null || capturing || quitting) return;   // (also from Start in, while the library still loads)
+            if (scr == Screen2.Starting) CancelStarting();
+            nextAt = DateTime.MaxValue;   // a film still opening, or the next episode, would start over it
             capDevice = CaptureDevice();
             capturing = true;
             playing = null;
@@ -4620,7 +5077,7 @@ namespace ClipGuard
             int ms = sNum > 0 && sDen > 0 ? (int)Math.Round(la * 1000.0 * sDen / sNum) : 0;
             string gt = GpuTemp.Text();
             if (gt.Length > 0) r.Add(new[] { "GPU", gt });   // 1.1.0
-            r.Add(new[] { "Look-ahead", la <= 0 ? "Off" : (la >= 12 ? "High Performance" : la.ToString(CultureInfo.InvariantCulture) + " frames" + (ms > 0 ? " (" + ms.ToString(CultureInfo.InvariantCulture) + " ms)" : "")) });
+            r.Add(new[] { "Look-ahead", la <= 0 ? "Off" : (la >= 48 ? "48 frames" : la >= 24 ? "Ultra High Performance" : la >= 12 ? "High Performance" : la.ToString(CultureInfo.InvariantCulture) + " frames" + (ms > 0 ? " (" + ms.ToString(CultureInfo.InvariantCulture) + " ms)" : "")) });
             return r.ToArray();
         }
 
@@ -5051,6 +5508,9 @@ namespace ClipGuard
                 else if (key == "!laserapp") LaserAppKey(dir);   // 1.15.0
                 else if (key == "!dbledark") { SetIni("DbleDark", DbleDark() ? "0" : "1"); PublishView(); }   // 2.171.0
                 else if (key == "!dbledarkbelow") { SetIni("DbleDarkBelow", Math.Max(5, Math.Min(250, DbleDarkBelow() + (dir < 0 ? -5 : 5))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.171.0
+                else if (key == "!eblplus") { SetIni("EblPlus", EblPlusSet() ? "0" : "1"); PublishView(); }   // 1.16.0
+                else if (key == "!ebllift") { SetIni("EblPlusLift", DpLift() == 1 ? "0" : "1"); PublishView(); }
+                else if (key == "!ebldeep") { SetIni("EblPlusDeep", DpDeeps[Math.Max(0, Math.Min(DpDeeps.Length - 1, Array.IndexOf(DpDeeps, DpDeep()) + (dir < 0 ? -1 : 1)))].ToString(CultureInfo.InvariantCulture)); PublishView(); }
                 else if (key == "!laserlead") { SetIni(LK("LaserOnFrames"), Math.Max(0, Math.Min(23, LaserOnFrames() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0: frames
                 else if (key == "!lasermin") { SetIni(LK("LaserOffFramesMp"), Math.Max(-12, Math.Min(24, LaserOffFramesMp() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0: frames
                 else if (key == "!lasershort") { int[] st = { 0, 200, 300, 400, 500, 600 }; int i = Array.IndexOf(st, LaserShort()); if (i < 0) i = 2; i = (i + (dir < 0 ? st.Length - 1 : 1)) % st.Length; SetIni("LaserShort", st[i].ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0
@@ -5135,6 +5595,10 @@ namespace ClipGuard
             if (key == "!laserlead") return LaserOnFrames() + (LaserOnFrames() == 1 ? " frame" : " frames") + "  (" + Math.Round(LaserOnFrames() * 1000 / 23.976).ToString(CultureInfo.InvariantCulture) + " ms at 24p)";   // 1.9.0
             if (key == "!lasermin") return LaserFramesText(LaserOffFramesMp());   // 1.9.0
             if (key == "!lasershort") return LaserShort() == 0 ? "Auto (long enough for the light to be back)" : (LaserShort() / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + " s";   // 1.9.0
+            if ((key == "!eblcut" || key == "!ebldark" || key == "!eblcustom") && EblPlusSet()) return "Off (EBL+ is on)";   // 1.16.0
+            if (key == "!eblplus") return !EblPlusSet() ? "Off" : (LaserDevice() == 1 ? "On" : "On (needs Laser projector Valerion)");
+            if (key == "!ebllift") return (DpLift() == 1 ? "Per area" : "Whole picture") + (EblPlusSet() ? "" : " (needs EBL+ on)");
+            if (key == "!ebldeep") return DpDeep() + "x" + (EblPlusSet() ? "" : " (needs EBL+ on)");
             if (key == "!dblecut") return !DbleCut() ? "Off" : (LaserDevice() == 0 ? "On" : "On (needs Laser projector TITAN)");   // 1.11.0
             if (key == "!dblecutlead") return FramesMs(DbleCutLead());
             if (key == "!dblecutback") return FramesMs(DbleCutBack());
@@ -5305,6 +5769,7 @@ namespace ClipGuard
         bool frmDone;          // a film: matched once
         DateTime frmResumeAt = DateTime.MaxValue;
         long frmResumePos = -1;
+        bool frmPause;
         double capFpsLast;
 
         bool FrmOn() { return Ini("MatchFrameRate", "1") != "0"; }
@@ -5470,7 +5935,7 @@ namespace ClipGuard
                     frmResumeAt = DateTime.MaxValue;
                     RateCard(false);   // 2.106.1
                     if (frmResumePos >= 0) Engine.Cmd("{\"a\":\"seek\",\"pos\":" + (frmResumePos * 10000L).ToString(CultureInfo.InvariantCulture) + "}");
-                    Engine.Cmd("{\"a\":\"play\"}");
+                    if (!frmPause) Engine.Cmd("{\"a\":\"play\"}");
                 }
                 return;
             }
@@ -5551,8 +6016,10 @@ namespace ClipGuard
             return '\0';
         }
 
+        bool calStarting;
         void CalBegin()
         {
+            if (calStarting) return;
             try { Directory.CreateDirectory(CalDir); } catch (Exception) { }
             calState = 1;
             Invalidate();
@@ -5601,15 +6068,50 @@ namespace ClipGuard
             if (!File.Exists(exe)) { message = "The calibration program (ClipGuardMeter.exe) is not in the Player folder."; Invalidate(); return; }
             if (!File.Exists(Path.Combine(PlayerDir, "spotread.exe"))) { message = "ArgyllCMS (spotread.exe) is not in the Player folder, so the calibration can't run."; Invalidate(); return; }
             string ccssArg = CalCcssChoice();
+#if PLAYER
+            // EBL+ and the projector's own DBLE / EBL off first, then the run (it says what was switched off, or why not)
+            if (!pjUsed) { CalLaunch2(exe, ccssArg, UnpluggedScreen().DeviceName, ""); return; }
+            string scr = UnpluggedScreen().DeviceName, pj = LaserDevice() == 1 ? "EBL+ and EBL" : "DBLE", on = LaserDevice() == 1 ? "Valerion" : "TITAN";
+            calStarting = true;
+            message = "Switching " + pj + " off on the " + on + " for the calibration..."; Invalidate();
+            Thread ct = new Thread(delegate()
+            {
+                string why;
+                try { why = CalDimOff(); } catch (Exception ex) { why = ex.Message; }
+                try { BeginInvoke((MethodInvoker)delegate { calStarting = false; CalLaunch2(exe, ccssArg, scr, " --dimmed \"" + (why == null ? "1" : "0") + "\" --dimtext \"" + (why == null ? pj + (LaserDevice() == 1 ? " are" : " is") + " off on the " + on : pj + " on the " + on + ": " + why).Replace("\"", "") + "\"" + (calLaserIp.Length > 0 ? " --laser \"" + calLaserIp + "\"" : "")); }); }
+                catch (Exception) { calStarting = false; calWant = false; }
+            });
+            ct.IsBackground = true;
+            ct.Start();
+#else
+            CalLaunch2(exe, ccssArg, UnpluggedScreen().DeviceName, "");
+#endif
+        }
+
+        void CalLaunch2(string exe, string ccssArg, string screen, string dim)
+        {
             string args = "--cal \"" + calName.Replace("\"", "") + "\" --ccss \"" + (ccssArg.Length > 0 ? ccssArg : "none")
-                + "\" --out \"" + CalDir + "\" --argyll \"" + PlayerDir + "\" --screen \"" + UnpluggedScreen().DeviceName + "\"";
+                + "\" --out \"" + CalDir + "\" --argyll \"" + PlayerDir + "\" --screen \"" + screen + "\"" + dim;
             Process p;
-            try { p = Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, WorkingDirectory = PlayerDir }); }
-            catch (Exception ex) { message = "The calibration could not start: " + ex.Message; Invalidate(); return; }
+            ProcessStartInfo psi = new ProcessStartInfo(exe, args) { UseShellExecute = false, WorkingDirectory = PlayerDir };
+            if (dim.IndexOf("--laser ") >= 0) psi.EnvironmentVariables["CG_LASER_KEY"] = Ini("LaserAppKeyV", "");   // 1.16.0: not on the command line
+            try { p = Process.Start(psi); }
+            catch (Exception ex)
+            {
+#if PLAYER
+                calWant = false;
+#endif
+                message = "The calibration could not start: " + ex.Message; Invalidate(); return;
+            }
             Hide();
+            string calTxt = Path.Combine(CalDir, SafeName(calName) + ".txt"); DateTime calFrom = DateTime.Now;
             Thread t = new Thread(delegate()
             {
                 try { p.WaitForExit(); } catch (Exception) { }
+#if PLAYER
+                CalSaveTemp(calTxt, calFrom);
+                calWant = false;
+#endif
                 BeginInvoke((MethodInvoker)delegate
                 {
                     Show();
@@ -5967,7 +6469,7 @@ namespace ClipGuard
                 }
             }, delegate
             {
-                if (found == null || scr != Screen2.Details || det != m) return;
+                if (found == null || scr != Screen2.Details || det != m || CapNow) return;
                 OpenDetails(found, detailsFrom);
                 nextEp = found;
                 nextAt = DateTime.Now.AddSeconds(10);
@@ -6018,7 +6520,7 @@ namespace ClipGuard
             logoImg = null;
             barUntil = DateTime.MinValue; msgUntil = DateTime.MinValue;
             capturing = false;
-            frmDone = false; rateUntil = DateTime.MinValue; frmResumeAt = DateTime.MaxValue; frmResumePos = -1; lutCompareOff = false;
+            frmDone = false; rateUntil = DateTime.MinValue; frmResumeAt = DateTime.MaxValue; frmResumePos = -1; frmPause = false; lutCompareOff = false;
             if (PHost != null) PHost.SetPlayerSource(1);   // 2.64.1: the Media Player's look-ahead
             EnsureVideo();
             Hide();
@@ -6492,6 +6994,8 @@ namespace ClipGuard
 
         bool PreviewOn() { return seekTarget >= 0 && DateTime.Now < seekHold; }
         bool BarOn() { return !lipSync && playing != null && (DateTime.Now < barUntil || PreviewOn()); }   // 0.9.4: not held up while paused
+        // 1.16.0: a menu, panel or the playback bar is up (EBL+: full laser, no lift). Short messages don't count
+        bool PanelUp() { return player != null && (caEdit || (depthOpen && DateTime.Now < depthUntil) || (rifeOpen && DateTime.Now < rifeUntil) || (eblOpen && DateTime.Now < eblUntil) || BarOn() || menuOpen || (capturing && DateTime.Now < capUntil)); }
         bool OverlayWanted() { return player != null && (caEdit || (depthOpen && DateTime.Now < depthUntil) || (rifeOpen && DateTime.Now < rifeUntil) || (eblOpen && DateTime.Now < eblUntil) || DateTime.Now < msgUntil || DateTime.Now < rateUntil || BarOn() || menuOpen || (capturing && DateTime.Now < capUntil)); }
 
         long PosMs() { return PreviewOn() ? seekTarget / 10000 : Math.Max(0, lastPos); }
@@ -6627,10 +7131,13 @@ namespace ClipGuard
             return false;
         }
 
-        void TogglePause() { Play(paused); }
+        void TogglePause() { Play(FrmHolds() ? frmPause : paused); }
+        bool FrmHolds() { return frmResumeAt != DateTime.MaxValue; }   // the film is held while the refresh rate changes
 
         void Play(bool play)
         {
+            frmPause = !play;
+            if (FrmHolds()) { ShowBar(3000); return; }
             Engine.Cmd(play ? "{\"a\":\"play\"}" : "{\"a\":\"pause\"}");
             paused = !play;
             ShowBar(3000);   // 0.9.4: paused, the bar goes after 3 s too
@@ -6667,6 +7174,7 @@ namespace ClipGuard
                     if (player == null || seekTarget < 0) return;
                     Engine.Cmd("{\"a\":\"seek\",\"pos\":" + seekTarget.ToString(CultureInfo.InvariantCulture) + "}");
                     lastPos = seekTarget / 10000;
+                    if (FrmHolds()) frmResumePos = lastPos;
                     lastMove = DateTime.Now;
                     seekHold = DateTime.Now.AddMilliseconds(1500);
                     Kick();
@@ -6694,6 +7202,7 @@ namespace ClipGuard
             if (m == null || m.Chapters.Count < 2)
             {
                 Engine.Cmd("{\"a\":\"chapter\",\"dir\":" + dir.ToString(CultureInfo.InvariantCulture) + "}");
+                if (FrmHolds()) frmResumePos = -1;
                 Say(dir > 0 ? "Next chapter" : "Chapter back", 1500);
                 ShowBar(4000);
                 return;
@@ -7452,6 +7961,9 @@ namespace ClipGuard
             Thread dog2 = new Thread(delegate() { Thread.Sleep(9000); try { Process.GetCurrentProcess().Kill(); } catch (Exception) { } });
             dog2.IsBackground = true;
             dog2.Start();
+#if PLAYER
+            LaserOnAtExit();   // 1.8.0: the light back on, Auto's timing kept
+#endif
             // 2.55.0: tell Plex where you stopped (and watched at 90%).
             Movie m = playing;
             if (m != null && !lipSync && lastPos >= 0)
@@ -7878,6 +8390,9 @@ namespace ClipGuard
                 new PRow(S_EBL, "!eblcutback", "EBL back on after", null, 0, "", "EBL off at cuts: how many frames into the brighter shot EBL is switched back on (0 to 72). Starts at your DBLE value."),
                 new PRow(S_EBL, "!ebldark", "EBL only in dark scenes (Valerion)", null, 0, "", "Test. The same as DBLE only in dark scenes, for the Valerion's EBL: EBL is kept on only while the scene's level (the brightest 0.05% of the picture, the banner's DBLE level) stays under Dark scene below, and switched off everywhere else."),
                 new PRow(S_EBL, "!ebldarkbelow", "Dark scene below", null, 0, "", "EBL only in dark scenes: the level under which a scene counts as dark (5 to 250 in steps of 5). Starts at your DBLE value."),
+                new PRow(S_EBL, "!eblplus", "EBL+ (experimental)", null, 0, "", "EXPERIMENTAL. USE AT YOUR OWN RISK. For the Valerion VisionMaster Max. On: the player sets the laser for every frame itself, from when it opens until it closes; the projector's own EBL is off for that time and goes back to what it was. The look-ahead works out the laser each frame needs, down to Deepest dimming, and brings it up before a bright shot needs it; from one frame to the next it changes by at most 10%. The picture is lifted to match and its highlights roll off instead of clipping. Every level has its own red, green and blue so the colour of white stays the same, and they follow the laser's temperature. Nothing is installed on the projector: the player starts a small program there each time it connects, over USB debugging, which has to stay on. The laser goes back to the projector by itself if the player is gone for 5 seconds, or at 53 C. Measured on one VisionMaster Max, at laser level 10: on another one dark scenes can lean slightly to a colour. Calibrate a projector measures yours at its end. Other models are refused. Needs Laser projector Valerion and Look-ahead over 12 frames. While it is on, EBL off at cuts, EBL only in dark scenes and Custom EBL are off."),   // 1.16.0
+                new PRow(S_EBL, "!ebldeep", "Deepest dimming", null, 0, "", "EBL+: how far the laser may go down in dark scenes: 5x, 8x (default), 10x or 12x. Deeper gives darker blacks, but the picture is lifted more to make up for it, and the laser takes a little longer back up after a cut. A change shows within a few seconds."),
+                new PRow(S_EBL, "!ebllift", "Lift", null, 0, "", "How EBL+ lifts the picture while the laser is down. Whole picture (default): everything gets the same lift. Per area: the scene's darkest content gets no lift, everything from its average light up gets all of it, and what is between rises evenly. Either way pure black stays black and highlights roll off instead of clipping. Per area uses about 150 MB more video memory."),
                 new PRow(S_EBL, "!eblcustom", "Custom EBL (experimental)", null, 0, "", "EXPERIMENTAL. USE AT YOUR OWN RISK. On: EBL is set to High and the player sends the values below to the Valerion's laser board instead of High's own, at start, on every change and again every 5 seconds (the projector puts its own back whenever it applies EBL itself). Off, or closing the player: EBL High again, which puts the projector's own values back. Not known: whether the values stay after the projector is powered off if the player could not put them back first (a crash, for example). While watching, E opens the EBL bar to change them live. Needs Laser projector Valerion and its connection."),
                 new PRow(S_EBL, "!eblv0", "ClipPixel", null, 0, "", "Custom EBL (experimental): ClipPixel (0 to 30000, steps of 500). Starts at 5000. High 10000, Low and Medium 2000."),
                 new PRow(S_EBL, "!eblv1", "Aperture 1", null, 0, "", "Custom EBL (experimental): the first Aperture number (0 to 254, steps of 4). Starts at 16. High and Low 32, Medium 64."),
@@ -8679,7 +9194,6 @@ namespace ClipGuard
         // Leave the host's way (F7 Source row, ClipGuard closing).
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
-            LaserOnAtExit();   // 1.8.0: the light back on, Auto's timing kept
             closing = true;
 #if PLAYER
             try { if (backdrop != null) { backdrop.Close(); backdrop = null; } } catch (Exception) { }
@@ -9783,7 +10297,7 @@ namespace ClipGuard
 #if PLAYER
             int fr = host.LookAheadFrames();
             return "How far the sound is held back, so it matches the picture. It includes the look-ahead ("
-                + (fr <= 0 ? "Off" : (fr >= 12 ? "High Performance" : fr.ToString(CultureInfo.InvariantCulture) + " frames")) + ", "
+                + (fr <= 0 ? "Off" : (fr >= 48 ? "48 frames" : fr >= 24 ? "Ultra High Performance" : fr >= 12 ? "High Performance" : fr.ToString(CultureInfo.InvariantCulture) + " frames")) + ", "
                 + LookAheadMs().ToString(CultureInfo.InvariantCulture) + " ms) and follows it when the look-ahead is changed. Lip sync test sets it for you.";
 #else
             return "";
@@ -9943,6 +10457,22 @@ namespace ClipGuard
             return p;
         }
 
+        // laser_temp= (the Valerion's laser, C) x100
+        public const int NoTemp = 4100;
+        public static int LaserTemp(string txt)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(txt) && File.Exists(txt))
+                    foreach (string l in File.ReadAllLines(txt))
+                    {
+                        double v;
+                        if (l.StartsWith("laser_temp=") && double.TryParse(l.Substring(11).Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out v) && v >= 30 && v <= 50) return (int)Math.Round(v * 100);
+                    }
+            }
+            catch (Exception) { }
+            return NoTemp;
+        }
         // The .txt lines (space: 0 BT.709, 1 BT.2020; gamma the LUT reads its input with).
         public static string Lines(Prims p, bool space2020, double gamma, bool edgeByMap)
         {
@@ -10355,7 +10885,7 @@ namespace ClipGuard
         public static string Call(char svc, int code, int[] args, out double ms, out int[] reply, double dueApp = -1.0)
         {
             ms = 0; reply = null;
-            if (!On || TitanLaser.Valerion) return null;
+            if (!On) return null;
             lock (gate)
             {
                 if (Connect() != null) return null;
@@ -10396,13 +10926,24 @@ namespace ClipGuard
         public static bool AppNow(out double ms)
         {
             ms = 0;
-            if (!On || TitanLaser.Valerion) return false;
+            if (!On) return false;
             lock (gate)
             {
                 if (Connect() != null || Version < 7) return false;
                 if ((!synced || DateTime.Now >= nextSync) && !Sync()) return false;
                 ms = clock.Elapsed.TotalMilliseconds + offset;
                 return true;
+            }
+        }
+
+        // a line that says the player is still there (the queue's connection is the usual one: LaserQueue.Beat)
+        public static void Beat()
+        {
+            lock (gate)
+            {
+                if (Connect() != null) return;
+                try { wr.WriteLine("PING"); if (rd.ReadLine() == null) throw new Exception("closed"); }
+                catch (Exception ex) { TitanLaser.Log("Laser app: no answer while something is switched off: " + ex.Message); Close(); }
             }
         }
 
@@ -10423,6 +10964,22 @@ namespace ClipGuard
                 }
                 catch (Exception ex) { Close(); return ex.Message; }
             }
+        }
+
+        // 1.16.0: one line to the program on the Valerion, its answer (null: none)
+        public static string Line(string line)
+        {
+            lock (gate)
+            {
+                if (Connect() != null) return null;
+                try { c.ReceiveTimeout = 12000; wr.WriteLine(line); string a = rd.ReadLine(); c.ReceiveTimeout = 3000; return a; }
+                catch (Exception) { Close(); return null; }
+            }
+        }
+        // ends our program on the Valerion (the laser was given back before)
+        public static void Quit()
+        {
+            lock (gate) { try { PullLog("at the end"); if (wr != null) { wr.WriteLine("QUIT"); rd.ReadLine(); } } catch (Exception) { } Close(); }
         }
 
         // The app's own log (kept in its memory) into laser.log
@@ -10446,7 +11003,7 @@ namespace ClipGuard
     // no longer has, or everything on pause, seek and stop, is cancelled. One connection: Q <id> <due> ..., C <id>.
     static class LaserQueue
     {
-        public sealed class Item { public long Id; public int Kind; public int Frame; public bool State; public double Due; public long Sent; public bool Cancelled, Done, Ok; public string Answer = ""; }
+        public sealed class Item { public long Id; public int Kind; public int Frame; public bool State; public double Due; public long Sent; public int Share; public bool Cancelled, Done, Ok; public string Answer = ""; }
         static System.Net.Sockets.TcpClient c;
         static StreamWriter w;
         static DateTime nextTry = DateTime.MinValue, offUntil = DateTime.MinValue;
@@ -10458,7 +11015,7 @@ namespace ClipGuard
         public static double QpcNow() { return Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency; }
         public static bool Usable { get { lock (gate) return LaserApp.On && !TitanLaser.Valerion && DateTime.Now >= offUntil && (c != null || DateTime.Now >= nextTry); } }
         static void Drop() { try { if (c != null) c.Close(); } catch (Exception) { } c = null; w = null; }
-        public static List<Item> TakeResults() { lock (gate) { List<Item> r = new List<Item>(results); results.Clear(); return r; } }
+        public static List<Item> TakeResults() { lock (gate) { List<Item> r = new List<Item>(results); results.Clear(); foreach (Item i in r) Pending.Remove(i); return r; } }
         public static List<Item> Snapshot() { lock (gate) return new List<Item>(Pending); }
         static bool Open()
         {
@@ -10495,6 +11052,8 @@ namespace ClipGuard
                 return false;
             }
         }
+        // not answered: counted as not made (the loop's state stays as it was)
+        static void FailPending() { foreach (Item it in Pending) { if (it.Done) continue; it.Done = true; it.Ok = false; it.Answer = "connection closed"; results.Add(it); } Pending.Clear(); }
         static Item Find(string id) { long n; if (!long.TryParse(id, out n)) return null; foreach (Item i in Pending) if (i.Id == n) return i; return null; }
         static void Reader(StreamReader r, System.Net.Sockets.TcpClient mine)
         {
@@ -10510,7 +11069,7 @@ namespace ClipGuard
                         Item it = Find(q[1]);
                         if (it == null) continue;
                         if (q[0] == "R") NetMs = (Stopwatch.GetTimestamp() - it.Sent) * 1000.0 / Stopwatch.Frequency;
-                        else if (q[0] == "Q") { it.Done = true; it.Ok = q.Length > 2 && q[2] == "OK"; it.Answer = string.Join(" ", q, 2, q.Length - 2); Pending.Remove(it); results.Add(it); if (!it.Ok) offUntil = DateTime.Now.AddSeconds(10); }
+                        else if (q[0] == "Q") { if (it.Done) continue; it.Done = true; it.Ok = q.Length > 2 && q[2] == "OK"; it.Answer = string.Join(" ", q, 2, q.Length - 2); results.Add(it); if (!it.Ok && it.Kind < 3) offUntil = DateTime.Now.AddSeconds(10); }
                         else if (q[0] == "C" && q.Length > 2 && q[2] == "1") Pending.Remove(it);   // cancelled before it was made
                     }
                 }
@@ -10520,25 +11079,24 @@ namespace ClipGuard
             {
                 if (c == mine)
                 {
-                    c = null; w = null; nextTry = DateTime.Now.AddSeconds(10);
-                    // not answered: counted as not made (the loop's state stays as it was)
-                    foreach (Item it in Pending) { it.Done = true; it.Ok = false; it.Answer = "connection closed"; results.Add(it); }
-                    Pending.Clear();
+                    c = null; w = null; nextTry = DateTime.MinValue;
+                    FailPending();
                     TitanLaser.Log("Laser app: the connection for switches sent ahead closed");
                 }
             }
         }
         // The id, or -1 when it couldn't be sent (then the caller sends it at once, the usual way)
-        public static Item Send(int kind, int frame, bool state, double dueApp, char svc, int code, int[] args)
+        public static Item Send(int kind, int frame, bool state, double dueApp, char svc, int code, int[] args, int share = 0)
         {
             lock (gate)
             {
-                if (!LaserApp.On || TitanLaser.Valerion || DateTime.Now < offUntil || !Open()) return null;
-                Item it = new Item { Id = nextId++, Kind = kind, Frame = frame, State = state, Due = dueApp, Sent = Stopwatch.GetTimestamp() };
+                if (!LaserApp.On || (TitanLaser.Valerion && kind < 3) || (kind < 3 && DateTime.Now < offUntil) || !Open()) return null;
+                Item it = new Item { Id = nextId++, Kind = kind, Frame = frame, State = state, Share = share, Due = dueApp, Sent = Stopwatch.GetTimestamp() };
                 StringBuilder cmd = new StringBuilder("Q " + it.Id.ToString(CultureInfo.InvariantCulture) + " " + ((long)Math.Round(dueApp)).ToString(CultureInfo.InvariantCulture) + " " + svc + " " + code.ToString(CultureInfo.InvariantCulture));
                 foreach (int a in args) cmd.Append(' ').Append(a.ToString(CultureInfo.InvariantCulture));
+                if (kind == 0) TitanLaser.LightUsed = true;
                 try { Pending.Add(it); w.WriteLine(cmd.ToString()); return it; }
-                catch (Exception ex) { Pending.Remove(it); TitanLaser.Log("Laser app: a switch couldn't be sent ahead: " + ex.Message); Drop(); nextTry = DateTime.Now.AddSeconds(10); return null; }
+                catch (Exception ex) { Pending.Remove(it); TitanLaser.Log("Laser app: a switch couldn't be sent ahead: " + ex.Message); Drop(); FailPending(); nextTry = DateTime.Now.AddSeconds(10); return null; }
             }
         }
         public static void Cancel(Item it, string why)
@@ -10549,10 +11107,14 @@ namespace ClipGuard
                 it.Cancelled = true;
                 try { if (w != null) w.WriteLine("C " + it.Id.ToString(CultureInfo.InvariantCulture)); } catch (Exception) { }
             }
-            TitanLaser.Log("switch " + it.Id + " (" + KindName(it.Kind, it.State) + " for frame " + it.Frame + ") cancelled: " + why);
+            if (why != null) TitanLaser.Log("switch " + it.Id + " (" + KindName(it.Kind, it.State) + " for frame " + it.Frame + ") cancelled: " + why);
         }
-        public static void CancelAll(string why) { foreach (Item it in Snapshot()) Cancel(it, why); }
-        public static string KindName(int kind, bool state) { return kind == 0 ? (state ? "laser OFF" : "laser ON") : kind == 1 ? (state ? "DBLE OFF" : "DBLE on") : "?"; }
+        // the switches; levels: EBL+'s levels too (its take and its state are never cancelled)
+        public static void CancelAll(string why, bool levels = false) { foreach (Item it in Snapshot()) if (it.Kind < 3) { if (why != null) Cancel(it, why); } else if (it.Kind == 4 && levels) Cancel(it, null); }
+        // the app's answer ("OK", no number) is passed over by Reader
+        public static bool Beat() { lock (gate) { if (w == null) return false; try { w.WriteLine("PING"); return true; } catch (Exception) { return false; } } }
+        public static void CloseNow() { lock (gate) { try { if (c != null) c.Close(); } catch (Exception) { } } }
+        public static string KindName(int kind, bool state) { return kind == 0 ? (state ? "laser OFF" : "laser ON") : kind == 1 ? (state ? "DBLE OFF" : "DBLE on") : kind == 3 ? "EBL+: taking the laser" : kind == 4 ? "EBL+: a laser level" : "EBL+: the program's state"; }
     }
 
     static class TitanLaser
@@ -10580,6 +11142,7 @@ namespace ClipGuard
         static readonly object logGate = new object(), execGate = new object();
         public static void Log(string line)
         {
+            line = Regex.Replace(line, @"--es key \S+", "--es key (hidden)");
             try
             {
                 lock (logGate)
@@ -10636,7 +11199,7 @@ namespace ClipGuard
             sh.OutputDataReceived += (o, e) => { if (e.Data != null) lines.Add(e.Data); };
             sh.ErrorDataReceived += (o, e) => { if (e.Data != null) lines.Add(e.Data); };
             sh.BeginOutputReadLine(); sh.BeginErrorReadLine();
-            dev = d; Ip = ip;
+            dev = d; if (Ip != ip) { LaserApp.Retry(); LaserQueue.CloseNow(); } Ip = ip;
             double ms;
             string ok = Exec("echo ready", 5000, out ms);
             if (ok == null || !ok.Contains("ready")) return "the adb shell did not answer";
@@ -10744,8 +11307,10 @@ namespace ClipGuard
         public static double LastMs;
         public static volatile bool LastQueued;
         static void NotePath(bool app, double ms) { LastPath = app ? 1 : (LaserApp.On ? 2 : 3); LastMs = ms; LastQueued = false; }
+        public static volatile bool LightUsed;   // the light was switched since the player started: "on" is sent when it closes
         public static bool Set(bool off, int frame, int peak)
         {
+            LightUsed = true;
             double ms = 0;
             string r = null;
             bool app = false;
@@ -10771,6 +11336,45 @@ namespace ClipGuard
             return r != null;
         }
 
+        // 1.16.0: the Valerion's laser temperature from its log (it writes it about once a second), whole C; -1 = not read
+        public static int LaserTempRead()
+        {
+            if (!Valerion) return -1;
+            double ms;
+            string r = Exec("logcat -d -t 3000 | grep 'getLaserTemperature.*index=2,' | tail -n 1", 3000, out ms);
+            Match m = r == null ? Match.Empty : Regex.Match(r, @"index=2,value=(\d+)");
+            int v; return m.Success && int.TryParse(m.Groups[1].Value, out v) && v > 5 && v < 90 ? v : -1;
+        }
+        // DBLE on (1) / off (0), read (IDisplayManager 174); -1 = not read
+        public static int DbleRead()
+        {
+            if (Valerion) return -1;
+            double ms;
+            string r = Exec("service call " + Dm + " 174", 2000, out ms);
+            Match m = r == null ? Match.Empty : Regex.Match(r, @"Parcel\(\s*00000000\s+0000000([01])\b");
+            Log("DBLE read  -> " + (m.Success ? m.Groups[1].Value : "not known") + "  (" + (r ?? "no answer") + ")  " + ms.ToString("0", CultureInfo.InvariantCulture) + " ms");
+            return m.Success ? int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) : -1;
+        }
+        // Is it a VisionMaster Max? EBL+'s numbers were measured on one, so it only runs on a projector with the same laser table (the currents in its
+        // DLP_SSI.ini, only read). 1 yes, 2 no, 0 not read
+        const string MaxPrint = "a1f1e9d5905624451f6531ed2a63afbfba9c3b4c";
+        public static int MaxTable()
+        {
+            if (!Valerion) return 2;
+            double ms;
+            string r = Exec("cat /vendor/tvconfig/laser_config/DLP_SSI.ini", 5000, out ms);
+            if (r == null || r.Length == 0) return 0;
+            int a = r.IndexOf("[Overlap]"), b = r.IndexOf("[Drop_SSI]");
+            string print = "no table";
+            if (a >= 0 && b > a)
+            {
+                StringBuilder s = new StringBuilder();
+                foreach (Match m in Regex.Matches(r.Substring(a, b - a), "0x([0-9a-fA-F]{2})")) s.Append(m.Groups[1].Value.ToLowerInvariant());
+                using (System.Security.Cryptography.SHA1 h = System.Security.Cryptography.SHA1.Create()) print = BitConverter.ToString(h.ComputeHash(Encoding.ASCII.GetBytes(s.ToString()))).Replace("-", "").ToLowerInvariant();
+            }
+            Log("EBL+: the projector's laser table: " + (print == MaxPrint ? "the VisionMaster Max's" : "not the one EBL+ was measured with (" + print + "): EBL+ stays off"));
+            return print == MaxPrint ? 1 : 2;
+        }
         // The test row: off for 2 seconds, then on (the shell must be open)
         public static string Test(Action<string> state)
         {

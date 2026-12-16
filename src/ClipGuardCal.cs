@@ -308,6 +308,8 @@ namespace ClipGuard
     {
         public static bool On;
         public static string Name = "", Ccss = "", OutDir = "", ArgyllBin = "", Screen = "";
+        public static string LaserIp = "";   // 1.16.0: the Valerion's address: its lasers are measured for EBL+ at the end (the key is in CG_LASER_KEY)
+        public static bool Dimmed; public static string DimText = "";   // 1.16.0: the player switched the laser dimming off (Dimmed), or why it couldn't
         public static string File { get { return Safe(Name); } }
         public static string Safe(string n)
         {
@@ -326,6 +328,9 @@ namespace ClipGuard
                 else if (a == "--out") { OutDir = v; i++; }
                 else if (a == "--argyll") { ArgyllBin = v; i++; }
                 else if (a == "--screen") { Screen = v; i++; }
+                else if (a == "--dimmed") { Dimmed = v == "1"; i++; }
+                else if (a == "--dimtext") { DimText = v; i++; }
+                else if (a == "--laser") { LaserIp = v; i++; }
             }
         }
     }
@@ -382,7 +387,8 @@ namespace ClipGuard
             if (CalApp.On) b.Append(CalApp.Ccss.Length > 0 ? "Uses " + Path.GetFileName(CalApp.Ccss) : "No .ccss correction: accuracy depends on how well the meter matches this projector's light")
                 .Append(". Saves " + CalApp.File + ".cube and the report in " + CalApp.OutDir + ".\n");
             else b.Append("Uses " + CalProjFiles[calProj] + ".ccss next to ClipGuardMeter.exe and saves " + CalProjFiles[calProj] + ".cube.\n");
-            b.Append("Turn the projector's laser dimming (DBLE / EBL) OFF before starting.\n");
+            if (CalApp.Dimmed) b.Append("Laser dimming: " + CalApp.DimText + " (they come back when calibration closes).\n");
+            else b.Append("Turn the projector's laser dimming (DBLE / EBL) OFF before starting." + (CalApp.DimText.Length > 0 ? " The player couldn't (" + CalApp.DimText + ")." : "") + "\n");
             b.Append("Meter: on the tripod pointing at the screen, no diffuser (auto-cal starts with its own aiming).");
             return b.ToString();
         }
@@ -750,6 +756,180 @@ namespace ClipGuard
             return "Colorimeter";
         }
 
+        // a check read again (a setting was changed on the projector): white and black first, and the run goes on with those
+        void CalWhiteBlackAgain(ref MReading w, ref MReading bk, double[] W, ref double yBlack, string check)
+        {
+            Status("Reading your white and black again...");
+            MReading w2 = CalRead("white_again", 255, 255, 255, 1.0, 3);
+            if (!w2.Ok) throw new CalStop("Stopped: the meter gave no reading on white (" + w2.Error + ").");
+            MReading bk2 = CalRead("black_again", 0, 0, 0, 1.5, 2);
+            w = w2; bk = bk2;
+            W[0] = w.X; W[1] = w.Y; W[2] = w.Z;
+            yBlack = bk.Ok ? Math.Max(0, bk.Y / w.Y) : 0;
+            csv.AppendFormat(CultureInfo.InvariantCulture, "# {0} check read again: white {1:0.00} nits, black {2:0.000}\n", check, w.Y, bk.Ok ? bk.Y : -1);
+        }
+
+        // ---- 1.16.0: the Valerion's own lasers, for EBL+ ------------------------------------------------------
+        // At the end of a full calibration, the LUT already saved. The program on the projector takes the laser and goes through the levels, full to 12x;
+        // the meter reads white at each. With the red, green and blue read at the start, a reading of white says how much light each laser gives there
+        // (as a share of its full light, so the screen's own tint and the meter's position don't matter). From that come this projector's own numbers,
+        // set and checked by reading the levels again. Saved (valerion-laser.txt) only when they are better than the ones in the program.
+        double[,] calPrimXyz;
+        static readonly double[] LaserShares = { 1, 0.85, 0.71, 0.60, 0.50, 0.41, 0.33, 0.25, 0.205, 0.165, 0.125, 0.104, 1.0 / 12 };
+        // the temperature's part of the light, as in the program: light(I, T) = base(I - KB (T - 42)) (1 + KA (T - 42)); the laser itself is LAG x (share - 1) from the sensor
+        static readonly double[] LaserKA = { -0.0175, -0.0015, -0.0025 }, LaserKB = { 2.0, 0.8, 0.8 };
+        const double LaserLag = 3.0;
+
+        static double[] LaserState(string a)   // { r, g, b, temperature } from an answer, null = it isn't one
+        {
+            string[] q = (a ?? "").Split(' '); double[] o = new double[4];
+            if (q.Length < 8 || q[0] != "OK") return null;
+            for (int i = 0; i < 4; i++) if (!double.TryParse(q[3 + i], NumberStyles.Float, CultureInfo.InvariantCulture, out o[i])) return null;
+            o[3] /= 100;
+            return o;
+        }
+        static string LaserX(int code, int arg) { return LaserApp.Line("X 0 p " + code.ToString(CultureInfo.InvariantCulture) + (arg >= 0 ? " " + arg.ToString(CultureInfo.InvariantCulture) : "")); }
+        static double[] LaserUv(double[] v) { double d = v[0] + 15 * v[1] + 3 * v[2]; return new double[] { 4 * v[0] / d, 9 * v[1] / d }; }
+        // the level set, then the meter: XYZ (the mean), and the currents and temperature it was read at
+        double[] LaserRead(double share, int reads, out double[] state)
+        {
+            state = LaserState(LaserX(5, (int)Math.Round(share * 1000000)));
+            if (state == null) throw new CalStop("the projector's program didn't set the laser");
+            for (int i = 0; i < 12; i++) { if (cancel) throw new OperationCanceledException(); Thread.Sleep(100); }
+            double X = 0, Y = 0, Z = 0; int n = 0; MScene sc = Full("laser_" + (share * 100).ToString("0.0", CultureInfo.InvariantCulture), 255, 255, 255, null);
+            for (int i = 0; i < reads; i++)
+            {
+                if (cancel) throw new OperationCanceledException();
+                MReading m = Reader.Read(60000);
+                Row("LS", sc, i, -1, m);
+                if (m.Ok) { X += m.X; Y += m.Y; Z += m.Z; n++; }
+            }
+            if (n == 0) throw new CalStop("the meter gave no reading at " + (share * 100).ToString("0", CultureInfo.InvariantCulture) + "% laser");
+            return new double[] { X / n, Y / n, Z / n };
+        }
+        // every level read, full white again after every third: light per laser (share of full), colour off (u'v') and light against the white around it
+        void LaserPass(double[] shares, string what, double[][] lights, double[][] states, double[] duv, double[] lum)
+        {
+            double[,] inv = Cal.Inv(calPrimXyz);
+            double[] st, w0 = null; int from = 0; double[][] raw = new double[shares.Length][];
+            for (int i = 0; i < shares.Length; i++)
+            {
+                Status(what + ": level " + (i + 1) + " of " + shares.Length + "   (" + (1 / shares[i]).ToString("0.0", CultureInfo.InvariantCulture) + "x dimmer)");
+                if (w0 == null) w0 = LaserRead(1, 5, out st);
+                raw[i] = LaserRead(shares[i], shares[i] > 0.4 ? 3 : shares[i] > 0.15 ? 5 : 7, out st); states[i] = st;
+                if (i - from < 2 && i < shares.Length - 1) continue;
+                double[] w1 = LaserRead(1, 5, out st);
+                for (int j = from; j <= i; j++)
+                {
+                    double f = (j - from + 1.0) / (i - from + 2.0); double[] w = new double[3];
+                    for (int k = 0; k < 3; k++) w[k] = w0[k] + (w1[k] - w0[k]) * f;
+                    double[] a = Cal.Mul(inv, raw[j]), b = Cal.Mul(inv, w), u = LaserUv(raw[j]), v = LaserUv(w);
+                    lights[j] = new double[] { a[0] / b[0], a[1] / b[1], a[2] / b[2] };
+                    duv[j] = Math.Sqrt((u[0] - v[0]) * (u[0] - v[0]) + (u[1] - v[1]) * (u[1] - v[1])); lum[j] = raw[j][1] / w[1];
+                }
+                w0 = w1; from = i + 1;
+            }
+        }
+        // The meter's noise out: how much more or less light than asked for each laser gave, as a smooth curve over the levels (third degree in the level's log,
+        // the dimmer levels counting less), instead of the single readings
+        static void LaserSmooth(double[][] lights, double[] shares)
+        {
+            const int D = 4; int n = shares.Length;
+            for (int c = 0; c < 3; c++)
+            {
+                double[,] A = new double[D, D + 1];
+                for (int j = 0; j < n; j++)
+                {
+                    double x = Math.Log(shares[j]), y = lights[j][c] / shares[j], w = shares[j] > 0.2 ? 1 : 0.6; double[] f = { 1, x, x * x, x * x * x };
+                    for (int a = 0; a < D; a++) { for (int b = 0; b < D; b++) A[a, b] += w * f[a] * f[b]; A[a, D] += w * f[a] * y; }
+                }
+                for (int a = 0; a < D; a++)
+                {
+                    int m = a; for (int r = a + 1; r < D; r++) if (Math.Abs(A[r, a]) > Math.Abs(A[m, a])) m = r;
+                    for (int q = a; q <= D; q++) { double z = A[a, q]; A[a, q] = A[m, q]; A[m, q] = z; }
+                    for (int r = 0; r < D; r++) if (r != a) { double z = A[r, a] / A[a, a]; for (int q = a; q <= D; q++) A[r, q] -= z * A[a, q]; }
+                }
+                for (int j = 0; j < n; j++) { double x = Math.Log(shares[j]), y = 0, e = 1; for (int a = 0; a < D; a++) { y += A[a, D] / A[a, a] * e; e *= x; } lights[j][c] = shares[j] * y; }
+            }
+        }
+        static string LaserUnit(double[][] lights, double[][] states, double[] shares, out string bad)
+        {
+            StringBuilder b = new StringBuilder("UNIT "); bad = null;
+            for (int c = 0; c < 3; c++)
+            {
+                double li = double.MaxValue, ll = double.MaxValue; int n = 0;
+                for (int j = 0; j < shares.Length; j++)
+                {
+                    double dT = states[j][3] + LaserLag * (shares[j] - 1) - 42, x = states[j][c] - LaserKB[c] * dT, l = lights[j][c] / (1 + LaserKA[c] * dT);
+                    if (!(l > 0)) { bad = "a reading gives no light"; return null; }
+                    if (!(x < li - 0.5) || !(l < ll)) continue;   // not under the one before (two near levels, the meter's noise): left out
+                    if (n++ > 0) b.Append(',');
+                    b.Append(x.ToString("0.00", CultureInfo.InvariantCulture)).Append(':').Append(l.ToString("0.00000", CultureInfo.InvariantCulture)); li = x; ll = l;
+                }
+                if (n < 10) { bad = "the readings don't fall evenly (" + n + " of " + shares.Length + " usable)"; return null; }
+                if (c < 2) b.Append(';');
+            }
+            return b.ToString();
+        }
+        void CalLaser(List<string> report)
+        {
+            bool held = false; volatileLaser = true;
+            Thread beat = null;
+            try
+            {
+                Status("Measuring the laser for EBL+...");
+                TitanLaser.Ip = CalApp.LaserIp; LaserApp.Key = Environment.GetEnvironmentVariable("CG_LASER_KEY") ?? ""; LaserApp.On = true; LaserApp.Retry();
+                string ping = LaserApp.Ping();
+                if (ping != null || LaserApp.Version < 103) throw new CalStop("the projector's program didn't answer" + (ping != null ? " (" + ping + ")" : ""));
+                beat = new Thread(delegate () { while (volatileLaser) { try { LaserApp.Line("PING"); } catch (Exception) { } Thread.Sleep(1000); } });   // it gives the laser back after 5 s without a word
+                beat.IsBackground = true; beat.Start();
+                Show(Full("laser", 255, 255, 255, null));
+                if (LaserApp.Line("UNIT") != "OK") throw new CalStop("the projector's program didn't take its own numbers");
+                double[] st = LaserState(LaserX(1, -1));
+                if (st == null) throw new CalStop("the projector's program couldn't take the laser");
+                held = true;
+                // the white's own temperature = now: the full level is then the projector's own white
+                LaserX(6, (int)Math.Round(Math.Max(30, Math.Min(50, st[3])) * 100)); Thread.Sleep(2500);
+                int n = LaserShares.Length; double[][] li = new double[n][], ss = new double[n][]; double[] d0 = new double[n], l0 = new double[n];
+                LaserPass(LaserShares, "Measuring the laser for EBL+", li, ss, d0, l0);
+                LaserSmooth(li, LaserShares);
+                string bad, unit = LaserUnit(li, ss, LaserShares, out bad);
+                if (unit == null) throw new CalStop(bad);
+                LaserX(0, -1); held = false;
+                string ok = LaserApp.Line(unit);
+                if (ok != "OK") throw new CalStop("the numbers were refused: " + (ok ?? "no answer"));
+                if (LaserState(LaserX(1, -1)) == null) throw new CalStop("the projector's program couldn't take the laser again");
+                held = true; Thread.Sleep(2500);
+                double[] cs = { 0.5, 0.25, 0.125, 1.0 / 12 }, d1 = new double[4], l1 = new double[4]; double[][] a = new double[4][], b = new double[4][];
+                LaserPass(cs, "Checking EBL+'s levels", a, b, d1, l1);
+                double was = 0, now = 0, lo = 0; StringBuilder t = new StringBuilder();
+                for (int i = 0; i < 4; i++)
+                {
+                    int k = 0; for (int j = 1; j < n; j++) if (Math.Abs(LaserShares[j] - cs[i]) < Math.Abs(LaserShares[k] - cs[i])) k = j;
+                    was += d0[k] / 4; now += d1[i] / 4; lo = Math.Max(lo, Math.Abs(l1[i] / cs[i] - 1));
+                    t.AppendFormat(CultureInfo.InvariantCulture, "{0}{1:0}x: {2:0.0000} (was {3:0.0000})", i > 0 ? ",  " : "", 1 / cs[i], d1[i], d0[k]);
+                }
+                csv.AppendFormat(CultureInfo.InvariantCulture, "# EBL+ lasers: {0}; colour off u'v' {1}; light off at most {2:0.0}%\n", unit, t, lo * 100);
+                if (now >= was)
+                {
+                    if (was > 0.006) throw new CalStop(string.Format(CultureInfo.InvariantCulture, "the levels came out no better (colour off {0:0.0000}, {1:0.0000} with the numbers in the player)", now, was));
+                    report.Add(string.Format(CultureInfo.InvariantCulture, "EBL+: measured; the numbers in the player already fit this projector (colour off {0:0.0000} u'v' on average, under 0.004 is hard to see).", was));
+                    return;
+                }
+                File.WriteAllText(Path.Combine(CalApp.OutDir, "valerion-laser.txt"), "EBL+: this projector's own lasers, " + DateTime.Now.ToString("d MMM yyyy HH:mm", CultureInfo.InvariantCulture) + ", colour off (u'v') " + t + "\n" + unit + "\n");
+                report.Add("EBL+: this projector's lasers are measured and saved. Colour off at each level (u'v', under 0.004 is hard to see): " + t + ".");
+            }
+            catch (OperationCanceledException) { report.Add("EBL+: the laser wasn't measured (stopped). EBL+ goes on with the numbers it had; the LUT is saved."); }
+            catch (Exception ex) { report.Add("EBL+: the laser wasn't measured: " + ex.Message + ". EBL+ goes on with the numbers it had; the LUT is saved."); csv.Append("# EBL+ lasers: not done: ").Append(ex.Message).Append('\n'); }
+            finally
+            {
+                try { if (held) LaserX(0, -1); } catch (Exception) { }
+                volatileLaser = false;
+                try { LaserApp.Close(); } catch (Exception) { }
+            }
+        }
+        volatile bool volatileLaser;
+
         MReading CalRead(string id, int r, int g, int b, double waitSec, int reads)
         {
             MScene sc = Full(id, r, g, b, null);
@@ -1016,7 +1196,8 @@ namespace ClipGuard
                 if (calEsc) throw new OperationCanceledException();
 
                 // 1. dimming off, then white by eye
-                if (!CalWait(Full("dimming", 40, 40, 40, "Turn the projector's laser dimming (DBLE / EBL) OFF, then press Enter.   Esc = stop"))) throw new OperationCanceledException();
+                if (!CalWait(Full("dimming", 40, 40, 40, CalApp.Dimmed ? "Laser dimming: " + CalApp.DimText + ". Press Enter.   Esc = stop"
+                    : (CalApp.DimText.Length > 0 ? "The player couldn't switch it off (" + CalApp.DimText + "). " : "") + "Turn the projector's laser dimming (DBLE / EBL) OFF, then press Enter.   Esc = stop"))) throw new OperationCanceledException();
                 if (calMode == 0)   // 1.6.0: a check or a fix leaves the projector as it was for that LUT
                 {
                     CalLevelChecks();   // 2.88.6: black and white level checks, with instructions
@@ -1034,8 +1215,9 @@ namespace ClipGuard
                 // 1.3.0: the primaries check: full red, green and blue read first, shown as x, y and
                 // the coverage of BT.2020 / DCI-P3 / BT.709, so a wrong mode or setting shows before
                 // the long run. Enter goes on, Esc stops.
-                while (calMode == 0)
+                for (int pass = 0; calMode == 0; pass++)
                 {
+                    if (pass > 0) CalWhiteBlackAgain(ref w, ref bk, W, ref yBlack, "primaries");   // 1.16.0: white and black again too
                     Status("Reading red, green and blue...");
                     MReading[] pm = { CalRead("prim_r", 255, 0, 0, 1.0, 2), CalRead("prim_g", 0, 255, 0, 1.0, 2), CalRead("prim_b", 0, 0, 255, 1.0, 2) };
                     LutGamut.Prims pc = new LutGamut.Prims();
@@ -1048,12 +1230,14 @@ namespace ClipGuard
                         pc.P[c] = new double[] { X / sum, Y / sum, Y / w.Y };
                     }
                     if (bad != null) throw new CalStop("Stopped at the primaries check: " + bad + ".");
+                    calPrimXyz = new double[3, 3];
+                    for (int q = 0; q < 3; q++) { calPrimXyz[0, q] = pm[q].X - (bk.Ok ? bk.X : 0); calPrimXyz[1, q] = pm[q].Y - (bk.Ok ? bk.Y : 0); calPrimXyz[2, q] = pm[q].Z - (bk.Ok ? bk.Z : 0); }
                     double ws = w.X + w.Y + w.Z; pc.White = new double[] { w.X / ws, w.Y / ws };
                     double c2020 = LutGamut.Coverage(pc, LutGamut.B2020) * 100, cP3 = LutGamut.Coverage(pc, LutGamut.DciP3) * 100, c709 = LutGamut.Coverage(pc, LutGamut.B709) * 100;
                     csv.AppendFormat(CultureInfo.InvariantCulture, "# primaries check: R {0:0.0000},{1:0.0000} G {2:0.0000},{3:0.0000} B {4:0.0000},{5:0.0000}; coverage xy BT.2020 {6:0.0}% DCI-P3 {7:0.0}% BT.709 {8:0.0}%\n",
                         pc.P[0][0], pc.P[0][1], pc.P[1][0], pc.P[1][1], pc.P[2][0], pc.P[2][1], c2020, cP3, c709);
                     MScene sc = Full("prim_check", 0, 0, 0, string.Format(CultureInfo.InvariantCulture,
-                        "Primaries check: BT.2020 {0:0.0}%, DCI-P3 {1:0.0}%, BT.709 {2:0.0}% (xy).   Enter = start the full run   R / Left = read again   Esc = stop", c2020, cP3, c709));
+                        "Primaries check: BT.2020 {0:0.0}%, DCI-P3 {1:0.0}%, BT.709 {2:0.0}% (xy).   Enter = start the full run   R / Left = read white, black and colours again   Esc = stop", c2020, cP3, c709));
                     sc.Gamut = pc;
                     sc.Window = 0;
                     calAgain = false;
@@ -1342,7 +1526,8 @@ namespace ClipGuard
                 report.Add(string.Format(CultureInfo.InvariantCulture, "Average error: {0:0.0} before, {1:0.0} after. Worst: {2:0.0} before, {3:0.0} after.", avgB, avgA, maxB, maxA));
                 if (calWhite == 2) report.Add(string.Format(CultureInfo.InvariantCulture, "White set by the LUT to x {0:0.0000} y {1:0.0000}: {2:0.0} nits ({3:0}% of the projector's own white).", PerceptualX, PerceptualY, W[1], (1 - whiteCost) * 100));
                 report.Add("Report: " + pdfPath);
-                report.Add("Turn the laser dimming back on for watching.");
+                if (CalApp.LaserIp.Length > 0 && calMode == 0 && calPrimXyz != null) CalLaser(report);   // 1.16.0
+                report.Add(CalApp.Dimmed ? "The player turns the laser dimming back on when calibration closes." : "Turn the laser dimming back on for watching.");
                 done = true;
             }
             catch (CalStop ex) { report.Add(ex.Message); }

@@ -300,6 +300,34 @@ Capture cards can't take Dolby or DTS bitstream, so with **This PC** your source
 - Keep the projector's own menus closed while checking: any on-screen display on the TITAN turns DBLE off by itself.
 - Tested on a TITAN Noir Max on Lumen OS with DBLE High, by eye, at 24p, Media Player. Not for the Video Processor or the Valerion.
 
+## EBL+ (experimental) — Valerion VisionMaster Max
+
+> **EBL+ is experimental and has not been deeply tested. Use at your own risk.** It was built and tried on one projector for a short time, and it takes direct control of the projector's laser. It's off unless you turn it on. If anything looks wrong, turn it off; closing the player also gives the laser back.
+
+The player sets the Valerion's laser for every frame itself, instead of the projector's own EBL.
+
+**What it does.** The look-ahead works out how much laser each frame needs and has it there before a bright shot needs it. Dark scenes go down to 8x (or 5x, 10x, 12x). The picture is lifted to match, and highlights roll off instead of clipping. Every level has its own red, green and blue, so white keeps its colour as the laser dims and as it warms up.
+
+**Tested:** one VisionMaster Max, laser level 10, at 24p with a 47.952 Hz signal. **Not tested:** other units, other laser levels, other refresh rates, the projector's Game mode (the timing was measured with it off), and the laser measurement at the end of a calibration with a real meter (only in a simulation). Other Valerion models are refused: EBL+ only starts when the projector has the VisionMaster Max's laser table.
+
+### Set it up
+1. Connect the player to the Valerion as for laser off on black (above, steps 1 and 2: USB debugging on, Laser projector: Valerion). **Leave USB debugging on.**
+2. **Settings › ClipGuard**: set **Look-ahead (Media Player)** to **Ultra High Performance** or **48 frames**.
+3. **Settings › EBL (Valerion)**: **EBL+ (experimental) = On**. F6 shows EBL+, the laser level and the lift, or why it isn't holding the laser.
+
+### The settings
+- **Deepest dimming:** 5x, 8x (default), 10x or 12x. Deeper gives darker blacks, but the picture is lifted more to make up for it.
+- **Lift:** **Whole picture** (default) lifts everything the same. **Per area** leaves the darkest parts of the scene down.
+
+### Colours made for your projector
+EBL+'s colours were measured on one projector, so on yours dark scenes can lean slightly to a colour. With a meter, turn EBL+ on and run **Calibrate a projector** (Full calibration): at the end it also measures your lasers, from full to 12x, and EBL+ uses them from then on if they come out better. The last screen shows how far off each level is. To go back to the built-in numbers, delete `valerion-laser.txt` in the Calibration folder.
+
+### Good to know
+- Nothing is installed on the projector. The player starts a small program there each time it connects.
+- The projector's own EBL is off while EBL+ holds the laser, and goes back to what it was.
+- The laser goes back to the projector when the player closes, if the player is gone for 5 seconds, or at 53 °C.
+- While EBL+ is on, EBL off at cuts, EBL only in dark scenes and Custom EBL are off. Your settings come back when you turn it off.
+
 ## Finding your way around (1.13.0)
 
 - **Home, Movies and TV Shows:** a panel at the top stays in place and shows the chosen title (its backdrop, title, year, running time, time left, resolution and video type, and summary). Only the covers under it move. On Home, Down and Up change the row.

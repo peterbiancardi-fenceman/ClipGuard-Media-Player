@@ -984,11 +984,11 @@ namespace ClipGuard
         }
 
         // 0, 2, 4 or 6 frames (1 = "on" from 2.12.0 = 2).
-        public static int NormLookAhead(int v) { return v <= 0 ? 0 : (v <= 2 ? 2 : (v <= 4 ? 4 : (v <= 6 ? 6 : (v <= 12 ? 12 : 24)))); }   // 12 = High Performance, 24 = Ultra High Performance (1.8.0)
+        public static int NormLookAhead(int v) { return v <= 0 ? 0 : (v <= 2 ? 2 : (v <= 4 ? 4 : (v <= 6 ? 6 : (v <= 12 ? 12 : (v <= 24 ? 24 : 48))))); }   // 12 = High Performance, 24 = Ultra High Performance (1.8.0)
         // 1.8.0: Off, 2, 4, 6, 12 (High Performance), 24 (Ultra High Performance), stopping at the ends
         public static int LaStep(int v, int dir, int max)
         {
-            int[] steps = { 0, 2, 4, 6, 12, 24 };
+            int[] steps = { 0, 2, 4, 6, 12, 24, 48 };
             int i = Array.IndexOf(steps, NormLookAhead(Math.Min(v, max))); if (i < 0) i = 0;
             int n = Math.Max(0, Math.Min(steps.Length - 1, i + (dir > 0 ? 1 : -1)));
             return Math.Min(steps[n], max);
@@ -1499,7 +1499,7 @@ namespace ClipGuard
                 case 13: s.Grid = 1 - s.Grid; break;
                 case 14:
                     if (s.PlayerSource == 2 && !s.CapFiles) { s.VpLookAhead = Settings.LaStep(s.VpLookAhead, dir, 12); break; }
-                    s.LookAhead = Settings.LaStep(s.LookAhead, dir, 24);   // 1.8.0: Off, 2, 4, 6, High Performance, Ultra High Performance
+                    s.LookAhead = Settings.LaStep(s.LookAhead, dir, 48);   // 1.8.0: Off, 2, 4, 6, High Performance, Ultra High Performance
                     break;
                 case 15: if (Edition.Plus) s.Upscaler = (s.Upscaler + (dir < 0 ? 2 : 1)) % 3; break;   // 2.85.0: Normal, FSRCNNX, ArtCNN
                 case 16: s.Dither = 1 - s.Dither; break;
@@ -1608,7 +1608,7 @@ namespace ClipGuard
         public int TabRowCount() { return TabRows.Length; }
         public string TabRowName(int i) { return TabRowNames[i]; }
 
-        static string LaText(int v) { return v >= 24 ? "Ultra High Performance" : (v >= 12 ? "High Performance" : (v > 0 ? v.ToString(CultureInfo.InvariantCulture) + " frames" : "Off")); }
+        static string LaText(int v) { return v >= 48 ? "48 frames" : v >= 24 ? "Ultra High Performance" : (v >= 12 ? "High Performance" : (v > 0 ? v.ToString(CultureInfo.InvariantCulture) + " frames" : "Off")); }
 
         public string TabRowValue(int i)
         {
@@ -1640,7 +1640,7 @@ namespace ClipGuard
         public void TabRowStep(int i, int dir)
         {
             int r = TabRows[i];
-            if (r == -1) s.LookAhead = Settings.LaStep(s.LookAhead, dir, 24);   // 1.8.0
+            if (r == -1) s.LookAhead = Settings.LaStep(s.LookAhead, dir, 48);   // 1.8.0
             else if (r == -2) s.VpLookAhead = Settings.LaStep(s.VpLookAhead, dir, 12);
             else
             {

@@ -1,51 +1,35 @@
-**ClipGuard Media Player 1.15.0.** Download **ClipGuard Media Player Setup 1.15.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.16.0.** Download **ClipGuard Media Player Setup 1.16.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
 
-## New in 1.15.0
+## New in 1.16.0
 
-### TITAN: a more accurate predictive model
+### Valerion VisionMaster Max: EBL+ (EXPERIMENTAL, use at your own risk)
 
-The **Titan Noir Max DBLE High (Predictive)** model is now based on confirmed DBLE behaviour, not only on meter readings:
+> **EBL+ is experimental and has not been deeply tested.** It was built and tried on one projector for a short time. It takes direct control of the projector's laser. Expect rough edges, and turn it off if anything looks wrong. It's off unless you turn it on.
 
-- **Lowest DBLE level 20%** (was 23%).
-- **Small lights handled the way DBLE does it.** Tiny lights (under about 0.05% of the screen) don't move DBLE at all; a light around 0.1% of the screen pulls it most of the way up; 1% or more pulls it all the way.
-- **Rise speed depends on how big the bright area is.** Half the screen or more: at once. About 10% of the screen: about 0.6 s. 1% or less: about 2.5 s.
-- **Falls take 2.5 s.**
-- **The first frame of a rise is protected** (DBLE is assumed to act a frame late, the safe side).
+The player sets the laser for every frame itself, instead of the projector's own EBL. The look-ahead works out how much laser each frame needs and has it there before a bright shot needs it.
 
-DBLE Low (Predictive) is unchanged.
+- **Dims to 5x, 8x (default), 10x or 12x**, and lifts the picture to match. Highlights roll off instead of clipping.
+- **White keeps its colour.** Every level has its own red, green and blue, and they follow the laser's temperature.
+- **Nothing is installed on the projector.** The player starts a small program there over USB debugging, which has to stay on.
+- **Off by default.** Settings › EBL (Valerion) › **EBL+ (experimental)**. It needs Laser projector Valerion and a look-ahead over 12 frames. F6 shows what it's doing.
+- **Colours made for your own projector:** with a meter, turn EBL+ on and run a full calibration. At the end it also measures your lasers, and EBL+ uses the result if it's better than the built-in numbers.
+- **Good to know:** it was built and measured on one VisionMaster Max, at laser level 10. On another one, dark scenes can lean slightly to a colour until you calibrate. The timing was measured with the projector's Game mode off. The laser measurement at the end of a calibration has only been tested in a simulation, never with a real meter. This public version itself has not been run on a projector yet; the private version it comes from has. Other Valerion models are refused.
+- The laser goes back to the projector when the player closes, if the player is gone for 5 seconds, or at 53 °C.
 
-### TITAN: the laser app (new, optional)
+How to set it up: README, "EBL+ (experimental)".
 
-A small app that ClipGuard installs on the TITAN, so the player's projector commands no longer go over ADB.
+### Picture
+- **HDR films with a calibration LUT had shadows that were too dark.** The tone mapping writes a gamma 2.2 picture, and nothing turned it into the gamma the LUT was made for. With a 2.4 LUT, a 10% grey was shown as 8.1%. It's now converted. SDR films don't change. It needs a LUT made by this player's calibration in 1.3.0 or later.
+- **RIFE 48p:** a 24.000 fps film on a 47.952 Hz screen lost a whole film frame about every 40 seconds. One frame is now shown a little shorter about every 20 seconds instead, and almost none are lost (in simulation: from 35 to 0.5 in 20 minutes).
+- **Look-ahead: 48 frames** (about 2 seconds at 24p), after Ultra High Performance. It uses more video memory. The sound follows by itself.
+- The first picture of a film stays still until the look-ahead is full, then plays on. Before, it ran and jumped back to the start.
 
-**What it does.** It takes the player's two TITAN switches over your home network: the light off / on for **Laser off on black**, and DBLE off / on for **DBLE off at cuts** and **DBLE only in dark scenes**. Nothing else is accepted, and it only answers the PC it was paired with (a key made when you install it).
+### Calibration
+- **Laser dimming goes off by itself.** When the player is connected to a TITAN or Valerion, a calibration switches DBLE or EBL (and EBL+) off first, checks that it's off, and puts it back when you close it.
+- **Read again** at the primaries check now reads white and black again too.
 
-**Why.** Over ADB, every command is sent at the moment it's needed and has to cross the network before the projector acts. Wi-Fi isn't steady: a command that usually takes a few milliseconds sometimes takes a few hundred, and the switch lands late. With the app, the player and the projector keep their clocks in step, and each switch is sent **about half a second ahead**, together with the exact moment its frame is shown. The app holds it and makes the call at that moment. A slow moment on the network no longer makes a switch late.
+### Also
+- Closing the player always gives the projector's laser, DBLE and EBL back, and a "light on" that gets no answer is sent again until it does.
+- A Plex server that doesn't answer is marked "not answering" and tried again by itself. Its films come back with it.
+- Pausing or skipping during the refresh rate change at a film's start is kept.
 
-**How the player decides.** Nothing about the decisions changes: the look-ahead works out exactly the same switches with your same settings, only further ahead (the next 12 frames). If the plan changes (a cut, more frames measured), a switch already sent is cancelled and replaced. Pause, menus, seeking and stopping cancel everything queued, and the player then works as before.
-
-**If the app doesn't answer,** the player uses ADB, as before. Nothing breaks.
-
-**To install:** with the TITAN connected (Laser projector TITAN, ADB over network on), go to **Settings › Laser off on black › Laser app on the projector** and press **Right**. Left removes it. ADB is only needed for the install.
-
-**On the banner (F6):** `Laser via app, N ms` (the time for the last switch to reach the app) or `Laser via ADB, N ms` when the app isn't in use. Every switch is in laser.log.
-
-**After installing:** switches can land a little earlier than over ADB. Watch one fade to black and adjust **Laser off timing** if needed.
-
-### Valerion: EBL off at cuts and EBL only in dark scenes (test)
-
-New section **Settings › EBL (Valerion)**, the Valerion's own copy of the TITAN's DBLE switches, with its own values (taken from your DBLE rows the first time):
-
-- **EBL off at cuts (Valerion)**, with **EBL off early by** and **EBL back on after**. EBL is switched off just before a brighter shot that the dimming isn't ready for, which fixes clipping like the Tron headlight, then back on once the shot is running.
-- **EBL only in dark scenes (Valerion)**, with **Dark scene below**.
-
-EBL off is the projector's own Off; back on is the EBL level the projector had when the player connected (Low, Medium or High). Needs Laser projector Valerion with ADB on. The banner shows EBL off (cut), EBL off (not dark) or EBL on, and the EBL level.
-
-### Valerion: Custom EBL and the EBL bar (EXPERIMENTAL, use at your own risk)
-
-New rows under **EBL (Valerion)**: **Custom EBL (experimental)**, with **ClipPixel**, **Aperture 1**, **Aperture 3** and **Speed**.
-
-- **On:** EBL is set to High, and the player sends these values to the Valerion's laser board in place of High's own: at start, on every change, and again every 5 seconds (the projector puts its own back whenever it applies EBL itself). Starting values: ClipPixel 5000, Aperture 1 16, Aperture 3 126, Speed 16 (High's own: 10000, 32, 254, 4).
-- **Off, or closing the player:** EBL High is sent again, which puts the projector's own values back.
-- **The EBL bar:** while watching, press **E**. Up / Down pick a value, Left / Right change it (sent at once), OK turns Custom EBL on or off, E or Back closes it.
-- **Not known:** whether the values stay after the projector is powered off if the player could not put them back first (a crash, for example). **Use at your own risk.**
