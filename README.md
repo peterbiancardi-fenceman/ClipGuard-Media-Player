@@ -317,7 +317,8 @@ The player sets the Valerion's laser for every frame itself, instead of the proj
 
 ### The settings
 - **Deepest dimming:** 5x, 8x (default), 10x or 12x. Deeper gives darker blacks, but the picture is lifted more to make up for it.
-- **Lift:** **Whole picture** (default) lifts everything the same. **Per area** leaves the darkest parts of the scene down.
+- **Lift:** **Whole picture** (default) lifts everything the same. **Per area** leaves the darkest parts of the scene down. **AI per area** (new in 1.16.2, experimental) is Per area, and faces it finds keep all of the lift, and the detail in dark areas is made stronger so it doesn't sink into the dimmed laser. It looks for faces on the processor, in every second frame.
+- **Highlights:** the roll-off starts where it keeps the most detail in each picture (1.16.2). A bright face or white clothes just under what the laser can show are left alone; the brightest small spots in a bright scene are squeezed a little more.
 
 ### Colours made for your projector
 EBL+'s colours were measured on one projector, so on yours dark scenes can lean slightly to a colour. With a meter, turn EBL+ on and run **Calibrate a projector** (Full calibration): at the end it also measures your lasers, from full to 12x, and EBL+ uses them from then on if they come out better. The last screen shows how far off each level is. To go back to the built-in numbers, delete `valerion-laser.txt` in the Calibration folder.
@@ -412,6 +413,7 @@ It also uses:
 - MPC-BE's MPC Audio Renderer (GPL v3)
 - ArgyllCMS (AGPL v3)
 - ONNX Runtime (MIT)
+- YuNet face detection model from OpenCV Zoo (MIT), for EBL+'s AI per area
 - FSRCNNX (LGPL)
 - RAVU-Zoom-AR by bjin (LGPL v3)
 - SSimDownscaler by igv (LGPL v3)

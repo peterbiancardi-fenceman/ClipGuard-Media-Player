@@ -1,4 +1,20 @@
-**ClipGuard Media Player 1.16.1.** Download **ClipGuard Media Player Setup 1.16.1.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.16.2.** Download **ClipGuard Media Player Setup 1.16.2.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.16.2
+
+### EBL+ (Valerion VisionMaster Max, experimental)
+
+> **Still experimental and not deeply tested.** AI per area and the new roll-off have not been tried on a Valerion yet: they were tested on film frames on a PC. Turn them off if anything looks wrong.
+
+- **Lift: AI per area** (new, a third choice next to Whole picture and Per area). As Per area, and:
+  - **faces keep all of the lift.** It looks for faces on the processor in every second frame, and follows them through the shot.
+  - **the detail in dark areas is made stronger**, so it doesn't sink into the dimmed laser. Pure black stays black, film grain is left alone, and nothing gets more than the full lift.
+  - It uses about 30 MB more video memory than Per area. Settings › EBL (Valerion) › **Lift**.
+- **Highlights keep more detail.** The roll-off used to start at the same point in every picture. Now it starts where it keeps the most detail in each one. A bright face or white clothes that fit under the laser are no longer squeezed to make room for one tiny glint. In a test on 11,242 film frames at 12x: more detail in the bright areas (92% to 97%), the brightest small spots in a bright scene lose a little.
+
+## Fixed in 1.16.2
+
+- **Capture card sound about 2 seconds ahead of the picture** with **Look-ahead (Media Player)** on **48 frames** and a 23.976 fps source. Same cause as the film fix in 1.16.1, in the capture card's sound.
 
 ## Fixed in 1.16.1
 

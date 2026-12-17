@@ -48,6 +48,11 @@ Bundled components, each under its own licence:
   ONNX Runtime (filters\onnxruntime.dll)
       MIT licence. Copyright (c) Microsoft Corporation.
 
+  YuNet face detection model (built into the renderer, for EBL+'s Lift: AI per area)
+      MIT licence. Copyright (c) 2020 Shiqi Yu. From OpenCV Zoo:
+      https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet
+      The licence text is in YuNet-LICENSE.txt.
+
   ByteTrack-Eigen (compiled into the renderer)
       MIT licence. https://github.com/cj-mills/byte-track-eigen
   Eigen (compiled into the renderer)
