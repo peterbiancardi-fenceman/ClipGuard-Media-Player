@@ -359,10 +359,12 @@ or Fire TV remote, usually don't send their buttons to Windows.) To set it up:
    Play / Pause, Stop, Next chapter, Previous chapter, Skip forward, Skip back, Menu,
    Video Processor, Media Player and Banner. Press that button on your remote.
 3. If your remote doesn't have a button, wait 8 seconds and the player moves on (a
-   button you skip keeps what it had).
+   button you skip keeps what it had). To clear a button instead, press Delete on the
+   keyboard while it is asked for.
 
 The row shows how many buttons have been learned. Run it again at any time to change
-them. The keyboard keys keep working alongside the remote. While watching, Menu opens
+them. **Settings > Clear learned buttons** (Enter, then Enter again) clears them all, back
+to no learned remote. The keyboard keys keep working alongside the remote. While watching, Menu opens
 the sound and subtitle menu (Up from its first line reaches the Sound / Subtitles tabs).
 A remote's Home button shows or hides ClipGuard's banner, like F6, while the player is
 in front.

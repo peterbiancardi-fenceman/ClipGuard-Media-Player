@@ -3319,6 +3319,7 @@ namespace ClipGuard
         {
             Keys kc = k & Keys.KeyCode;
             if (kc == Keys.ControlKey || kc == Keys.ShiftKey || kc == Keys.Menu || kc == Keys.LWin || kc == Keys.RWin || kc == Keys.None) return;
+            if (kc == Keys.Delete && (k & Keys.Modifiers) == 0) { learnMap[learnIdx] = ""; LearnNext(); return; }   // 1.16.3: Delete on the keyboard: no button for this one (clears what it had)
             int used = Remote.Find(learnMap, code);
             if (used >= 0)
             {
@@ -3365,7 +3366,7 @@ namespace ClipGuard
             TextBox(g, Remote.Names[Math.Min(learnIdx, Remote.Names.Length - 1)], 48, true, Yellow, new RectangleF(r.X + 40, r.Y + 140, r.Width - 80, 80));
             if (learnNote.Length > 0) TextBox(g, learnNote, 22, false, Color.White, new RectangleF(r.X + 40, r.Y + 240, r.Width - 80, 70));
             int left = Math.Max(0, (int)Math.Ceiling((learnDeadline - DateTime.Now).TotalSeconds));
-            Txt(g, "No such button? Wait " + left.ToString(CultureInfo.InvariantCulture) + " s to skip it.", 22, false, Grey, r.X + 40, r.Bottom - 60);
+            Txt(g, "No such button? Wait " + left.ToString(CultureInfo.InvariantCulture) + " s to keep what it had.   Delete on the keyboard: clear it.", 22, false, Grey, r.X + 40, r.Bottom - 60);
         }
 
         bool OnKey(Keys k)
@@ -4333,9 +4334,11 @@ namespace ClipGuard
                 , "Windowed\t" + (Windowed() ? "On" : "Off") + "   (a normal window you can move and resize; Left / Right)"   // 1.4.0
                 , "About\tVersion, build and this PC   (Enter)"   // 2.89.1
                 , "Capture sound\t" + (CapFiles() ? "This PC" : "Receiver") + "   (" + (CapFiles() ? "source straight into the capture card, sending PCM" : "the capture card after your receiver") + "; Left / Right)"   // 1.14.0
+                , "Clear learned buttons\tPress Enter   (" + LearnedCount().ToString(CultureInfo.InvariantCulture) + " learned)"   // 1.16.3
                 };
 #else
-                "Back to Video Processor\tPress Enter   (F4)" };
+                "Back to Video Processor\tPress Enter   (F4)",
+                "Clear learned buttons\tPress Enter   (" + LearnedCount().ToString(CultureInfo.InvariantCulture) + " learned)" };   // 1.16.3
 #endif
         }
 
@@ -4475,12 +4478,38 @@ namespace ClipGuard
             return n;
         }
 
+        // 1.16.3: Clear learned buttons (Settings, Remote): Enter, then Enter again within 5 s, clears every learned button.
+        DateTime remoteClearAsk = DateTime.MinValue;
+        bool RemoteClearRow()
+        {
+            string[] r = SettingsRows();
+            return setIdx >= 0 && setIdx < r.Length && r[setIdx].StartsWith("Clear learned buttons\t", StringComparison.Ordinal);
+        }
+        void RemoteClear()
+        {
+            int n = LearnedCount();
+            if (n == 0) { remoteClearAsk = DateTime.MinValue; message = "No buttons are learned."; return; }
+            if (DateTime.Now > remoteClearAsk)
+            {
+                remoteClearAsk = DateTime.Now.AddSeconds(5);
+                message = "Press Enter again to clear all " + n.ToString(CultureInfo.InvariantCulture) + " learned button" + (n == 1 ? "" : "s") + ".";
+                return;
+            }
+            remoteClearAsk = DateTime.MinValue;
+            string[] none = new string[Remote.Actions.Length];
+            for (int i = 0; i < none.Length; i++) none[i] = "";
+            Remote.Save(seedIni, none);
+            remote = none;
+            message = "Learned buttons cleared. The keyboard keys work as before. ClipGuard's own menu goes back to its keys from its next start.";
+        }
+
         bool SettingsKey(Keys k)
         {
             int n = SettingsRows().Length;
             if (k == Keys.Up) { if (setIdx == 0) navFocus = true; else setIdx--; }
             else if (k == Keys.Down) setIdx = Math.Min(n - 1, setIdx + 1);
             else if (k == Keys.Enter && IsAboutRow()) AboutOpen();   // 2.89.1
+            else if (k == Keys.Enter && RemoteClearRow()) RemoteClear();   // 1.16.3
 #if PLAYER
             else if ((k == Keys.Left || k == Keys.Right) && IsRowNamed("Capture sound"))   // 1.14.0
             {
@@ -5367,7 +5396,7 @@ namespace ClipGuard
         {
             if (sec == SecSound) return new[] { "Audio delay", "Lip sync test", "Game audio delay", "Menu sounds" };
             if (sec == SecPlex) return new[] { "Plex server", "Sign out of Plex", "Next episode" };
-            if (sec == SecRemote) return new[] { "Learn remote" };
+            if (sec == SecRemote) return new[] { "Learn remote", "Clear learned buttons" };
             if (sec == SecPlayer) return new[] { "Start with Windows", "Windowed", "Theme", "About" };
             if (sec == SecVpSet) return new[] { "Capture sound", "Low latency" };   // 1.14.0: + Capture sound
             if (sec >= 0 && sec == SecMotion) return new[] { "48 Hz for films", "Frame lock" };
@@ -10355,7 +10384,7 @@ namespace ClipGuard
                     : "Receiver: the capture card is after your receiver, which plays the sound (bitstream and Atmos included). The Video Processor keeps its own look-ahead (at most 12 frames, as your receiver's lip-sync delay has to cover it) and its own laser off on black switch. Choose This PC when your source goes straight into the capture card and sends PCM.")
 #endif
                 : IsLowLatencyRow() ? "Video Processor shows each captured frame as soon as it is ready instead of on a schedule set when the capture starts, so the picture is less behind the sound (about 35 ms in the PC instead of about 150). No frame is dropped. The banner's Latency line shows the time. Off: as before. Works at once (the picture may pause for a moment when it changes)."
-                : IsAboutRow() ? "The player's version and build, this PC and its connections. Enter shows them; Copy puts them on the clipboard for a GitHub issue." : SetRow() == 0 ? HelpDelay() : SetRow() == 2
+                : RemoteClearRow() ? "Clears every button Learn remote stored, so the remote is back to not learned. Press Enter, then Enter again to confirm. To clear only some, run Learn remote and press Delete on the keyboard at those buttons." : IsAboutRow() ? "The player's version and build, this PC and its connections. Enter shows them; Copy puts them on the clipboard for a GitHub issue." : SetRow() == 0 ? HelpDelay() : SetRow() == 2
                 ? "Plays a flash with a beep. Left / Right moves the sound 10 ms; Enter keeps it, Esc cancels. Do it once with look-ahead Off (F7 menu)."
                 : (SetRow() == 3 ? "All servers shows the movies of every server together; or choose one."
                 : (SetRow() == 5 ? "Asks for each button in turn (arrows, OK, Back, Play/Pause, Stop, chapters, skip, Menu) and stores what your remote sends. Wait 8 s to skip a button it doesn't have."

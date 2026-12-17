@@ -1,4 +1,8 @@
-**ClipGuard Media Player 1.16.2.** Download **ClipGuard Media Player Setup 1.16.2.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.16.3.** Download **ClipGuard Media Player Setup 1.16.3.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.16.3
+
+- **Clear learned remote buttons** (suggested on AVS). **Settings › Clear learned buttons**: Enter, then Enter again, clears every learned button, back to no learned remote. To clear only some, run **Learn remote** and press **Delete** on the keyboard when it asks for those buttons. Waiting still keeps what a button had.
 
 ## New in 1.16.2
 
