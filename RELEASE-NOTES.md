@@ -1,4 +1,9 @@
-**ClipGuard Media Player 1.16.0.** Download **ClipGuard Media Player Setup 1.16.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.16.1.** Download **ClipGuard Media Player Setup 1.16.1.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## Fixed in 1.16.1
+
+- **Sound about 2 seconds ahead of the picture** with **Look-ahead (Media Player)** on **48 frames** and films at 23.976 fps. The player could miss how long the picture is held back, and then the sound stayed early until the player was restarted. If you use 48 frames, please update.
+- The log now shows how long the picture and the sound are held back.
 
 ## New in 1.16.0
 

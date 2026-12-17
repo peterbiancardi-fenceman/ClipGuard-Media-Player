@@ -1315,7 +1315,7 @@ namespace ClipGuard
                             rPlanShown = acc.ReadInt32(508);
                             // the renderer's real hold, ms; the sound follows it
                             int hold = acc.ReadInt32(24);
-                            if (playing != null && rAge >= 0 && rAge < 2000 && hold >= 0 && hold <= 2000 && Math.Abs(hold - rendererHoldMs) >= 5)
+                            if (playing != null && rAge >= 0 && rAge < 2000 && hold >= 0 && hold <= 5000 && Math.Abs(hold - rendererHoldMs) >= 5)   // 1.16.1: was 2000: 48 frames at 23.976 fps are 2002 ms, so after a 0 the sound stayed 2 s early
                             {
                                 rendererHoldMs = hold;
                                 TitanLaser.Log("renderer hold now " + hold + " ms: the sound follows");
@@ -1332,7 +1332,7 @@ namespace ClipGuard
                     {
                         nextState = DateTime.Now.AddSeconds(1);
                         TitanLaser.Log(string.Format(CultureInfo.InvariantCulture,
-                            "loop: gate {0} (paused {1}, overlay {2}), adb {3}, renderer {4}, want {5}, age {6} ms, frame {7}, peak {8}, off wanted for {9} ms, on / off early {10}, light {11}",
+                            "loop: sound " + (sentDelay == int.MinValue ? "-" : sentDelay.ToString(CultureInfo.InvariantCulture)) + " ms for a picture held " + rendererHoldMs + " ms, gate {0} (paused {1}, overlay {2}), adb {3}, renderer {4}, want {5}, age {6} ms, frame {7}, peak {8}, off wanted for {9} ms, on / off early {10}, light {11}",
                             laserGateOpen ? "open" : "closed", paused, OverlayWanted(), TitanLaser.Ready ? "ready" : "not ready",
                             acc == null ? "not found" : (rMagic == 0x4C415352 ? "ok" : "no data"), rWant, rAge, frame, peak,
                             blackSinceTick == -1 ? 0 : unchecked(Environment.TickCount - blackSinceTick), LaserOnFrames() + " / " + (capturing ? LaserOffVp() : LaserOffFramesMp()) + " frames", laserIsOff ? "OFF" : "on") + (capturing ? " (Video Processor)" : "")
@@ -6768,6 +6768,7 @@ namespace ClipGuard
             int d = TotalDelay() + rifeDelay + (lipSync ? lipDelta : 0);   // 1.2.3: + RIFE 48p's
             if (d == sentDelay) return;
             sentDelay = d;
+            TitanLaser.Log("sound: held back " + d + " ms (picture held " + LookAheadMs() + (rendererHoldMs < 0 ? " worked out" : "") + ", Audio delay " + unpluggedDelay + ", RIFE " + rifeDelay + (lipSync ? ", lip sync test " + lipDelta : "") + ")");   // 1.16.1
             Engine.Cmd("{\"a\":\"set\",\"sets\":\"audio.delay=" + d.ToString(CultureInfo.InvariantCulture) + "\"}");
         }
 
