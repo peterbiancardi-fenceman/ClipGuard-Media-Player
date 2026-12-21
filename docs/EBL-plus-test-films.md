@@ -1,0 +1,762 @@
+# EBL+ 1.17.0: the films and sections the lift was tested on (18-19 Dec 2026)
+
+Each line: film, the time in the film where the test section starts, and the copy's format. Frames were taken from these sections and run through the player's own code on a PC.
+
+## Tuning set: 107 sections from 93 films (the lift rules were tuned on these)
+
+- 1917  1:07:00  DV7
+- 1917  1:43:38  DV7
+- A Quiet Place  0:58:27  DV7
+- A Quiet Place  1:10:02  DV7
+- A Star Is Born  1:14:38  DV7
+- A Star Is Born  1:27:47  DV7
+- Alien  1:41:07  HDR10
+- Alien Romulus  0:12:53  DV7
+- Alien Romulus  0:49:17  DV7
+- Alita Battle Angel  1:04:55  DV7
+- Alita Battle Angel  1:47:07  DV7
+- American History X  1:08:42  SDR
+- Apocalypse Now  0:57:00  DV7
+- Apocalypse Now  1:16:15  DV7
+- Atomic Blonde  1:20:33  DV7
+- Avengers Endgame  1:47:25  HDR10
+- Ballerina  1:24:39  DV7
+- Batman v Superman Dawn of Justice  0:59:10  HDR10
+- Black Panther Wakanda Forever  0:36:43  HDR10
+- Blade  0:49:18  HDR10
+- Blade Runner  0:33:59  HDR10
+- Blade Runner 2049  1:11:27  HDR10
+- Blade Runner 2049  1:28:34  HDR10
+- Boyz n the Hood  1:03:42  HDR10
+- Casino Royale  1:27:01  DV7
+- Close Encounters of the Third Kind  1:35:55  HDR10
+- Creed II  0:55:34  DV7
+- Creed III  0:14:10  DV7
+- Django  1:15:12  DV7
+- Dunkirk  0:31:13  HDR10
+- Dunkirk  0:31:21  HDR10
+- E.T.  1:16:16  HDR10
+- Enter the Dragon  1:04:53  HDR10
+- F1 The Movie  2:08:38  DV7
+- Finding Nemo  0:33:47  HDR10
+- Ford v Ferrari  1:53:37  HDR10
+- Frankenstein  1:35:06  DV8
+- Frozen  0:41:56  HDR10
+- Ghost in the Shell  1:34:23  HDR10
+- Gladiator  1:43:06  DV7
+- Godzilla  0:23:01  HDR10
+- GoodFellas  0:59:23  DV8
+- Guardians of the Galaxy Vol. 3  1:35:24  HDR10
+- Halloween  1:21:34  DV7
+- Heat  1:45:17  HDR10
+- Incredibles 2  1:42:57  HDR10
+- Insidious The Last Key  1:00:37  HDR10
+- Interstellar  0:15:23  HDR10
+- Interstellar  1:01:39  HDR10
+- It Follows  1:04:11  DV7
+- Jaws  1:36:19  DV7
+- John Wick  0:27:01  HDR10
+- John Wick Chapter 4  1:26:55  DV7
+- Jurassic Park  0:18:24  HDR10
+- Logan  1:53:53  HDR10
+- Lucy  1:16:46  HDR10
+- Mad Max Fury Road  0:15:32  HDR10
+- Mad Max Fury Road  1:20:42  HDR10
+- Mean Streets  1:08:09  DV7
+- Men  0:15:08  DV7
+- Menace II Society  0:29:27  DV7
+- Night of the Living Dead  1:22:02  SDR
+- No Time to Die  1:16:10  DV7
+- Nope  1:25:13  HDR10
+- Oblivion  0:41:09  HDR10
+- Oblivion  0:53:52  HDR10
+- Oblivion  1:17:19  HDR10
+- Once Upon a Time in... Hollywood  0:34:59  HDR10
+- Poltergeist  0:46:34  HDR10
+- Presence  0:28:16  HDR10
+- Prometheus  1:47:38  HDR10
+- Psycho  1:00:27  HDR10
+- Ready Player One  0:54:49  DV7
+- Scott Pilgrim vs. the World  1:10:01  DV7
+- Seven  0:29:01  SDR
+- Sleepy Hollow  0:22:04  SDR
+- Spider-Man Across the Spider-Verse  1:25:49  DV7
+- Star Trek The Motion Picture  0:44:52  DV7
+- Straight Outta Compton  2:24:30  HDR10
+- Suspiria  0:57:22  SDR
+- Tenet  2:04:33  HDR10
+- The Birds  1:21:30  HDR10
+- The Conjuring Last Rites  0:45:06  DV7
+- The Dark Knight  0:25:42  HDR10
+- The Empty Man  1:30:58  HDR10
+- The Evil Dead  0:18:15  DV7
+- The Exorcist  1:42:42  HDR10
+- The Fifth Element  1:20:50  SDR
+- The Greatest Showman  0:58:52  HDR10
+- The Hobbit The Desolation of Smaug  0:53:14  DV7
+- The Lord of the Rings The Two Towers  1:27:05  DV7
+- The Martian  0:35:51  HDR10
+- The Martian  1:03:25  HDR10
+- The Matrix  1:39:04  DV7
+- The Revenant  0:19:26  HDR10
+- The Revenant  1:22:21  HDR10
+- The Silence of the Lambs  0:52:49  SDR
+- The Sixth Sense  0:48:33  HDR10
+- The Ten Commandments  0:24:49  DV7
+- The Thing  0:57:25  HDR10
+- The Wolf of Wall Street  2:32:46  DV7
+- Titanic  0:56:46  DV7
+- Top Gun Maverick  1:46:15  DV7
+- Tron Ares  1:09:33  DV7
+- Tron Legacy  0:34:48  DV7
+- Vertigo  1:36:50  HDR10
+- Zack Snyders Justice League  0:11:38  HDR10
+
+## Exam set: 343 sections, one each from 343 other films (never used for tuning)
+
+- 10 Cloverfield Lane  1:06:12  DV8
+- 10 Things I Hate About You  0:06:48  DV8
+- 2 Fast 2 Furious  0:56:58  HDR10
+- 21 Jump Street  0:42:27  HDR10
+- 3 from Hell  1:20:55  HDR10
+- 310 to Yuma  1:32:52  HDR10
+- 48 Hrs.  0:31:10  DV7
+- 54  1:05:24  DV8
+- 65  0:58:38  DV7
+- A Christmas Story  1:13:17  HDR10
+- A Good Day to Die Hard  0:10:57  DV8
+- A Quiet Place Part II  0:08:06  DV7
+- Aeon Flux  0:16:26  HDR10
+- Alien Covenant  1:38:05  HDR10
+- American Made  0:51:44  HDR10
+- Angel Has Fallen  1:09:00  DV7
+- Anna  1:35:52  DV7
+- Annabelle  0:31:26  HDR10
+- Annabelle Creation  0:21:54  DV8
+- Anora  1:52:11  HDR10
+- Ant-Man  1:13:37  HDR10
+- Ant-Man and the Wasp  0:39:25  HDR10
+- Ant-Man and the Wasp Quantumania  0:58:33  HDR10
+- Aquaman  0:39:22  DV7
+- Army of Darkness  0:08:42  DV7
+- Avengers Age of Ultron  1:44:38  HDR10
+- Avengers Infinity War  0:36:14  HDR10
+- Baby Driver  1:40:48  DV8
+- Back to the Future  1:03:49  DV7
+- Back to the Future Part II  0:31:45  DV7
+- Back to the Future Part III  0:20:57  DV7
+- Bad Times at the El Royale  1:26:25  HDR10
+- Basic Instinct  1:18:12  DV7
+- Batman  0:08:58  HDR10
+- Batman and Harley Quinn  0:29:13  HDR10
+- Batman Begins  0:33:10  HDR10
+- Batman Knightfall - Part 1 Knightfall  0:24:39  DV8
+- Batman Mask of the Phantasm  0:20:06  HDR10
+- Batman Returns  0:41:28  HDR10
+- Beetlejuice  0:23:46  HDR10
+- Beverly Hills Cop  0:09:10  DV7
+- Birds of Prey  1:10:11  DV7
+- Black Panther  0:09:18  DV7
+- Black Widow  1:16:21  HDR10
+- Bloodshot  1:29:27  HDR10
+- Bohemian Rhapsody  1:44:35  HDR10
+- Braveheart  1:25:16  DV7
+- Captain America Civil War  1:53:28  HDR10
+- Captain America The First Avenger  1:15:31  HDR10
+- Captain America The Winter Soldier  0:16:16  HDR10
+- Captain Marvel  1:22:48  HDR10
+- Carlitos Way  2:07:22  HDR10
+- Casino  1:59:50  HDR10
+- Catwoman Hunted  0:20:47  DV8
+- Christine  1:21:01  HDR10
+- Christmas Vacation  0:47:00  HDR10
+- Clash of the Titans  0:45:48  DV8
+- Clayface  1:11:38  DV8
+- Clerks III  0:10:32  HDR10
+- Cliffhanger  0:56:47  DV8
+- Cloverfield  1:03:32  HDR10
+- Cobra  0:59:29  DV7
+- Cold Storage  1:08:51  DV8
+- Companion  1:20:36  HDR10
+- Creepshow  0:36:46  DV8
+- Crocodile Dundee  0:58:25  DV8
+- D.A.R.Y.L.  0:12:16  HDR10
+- Daddys Home  0:12:52  DV7
+- Daddys Home 2  0:28:11  DV7
+- Damsel  0:39:06  DV8
+- Dawn of the Dead  0:26:25  DV7
+- Dawn of the Planet of the Apes  0:35:07  HDR10
+- Day of the Dead  1:18:56  DV7
+- Dazed and Confused  1:07:25  DV7
+- Deadpool 2  1:10:36  HDR10
+- Deep Impact  1:42:35  DV8
+- Demons  0:11:29  DV7
+- Demons 2  0:17:03  DV7
+- Die Hard  1:39:24  HDR10
+- Die Hard with a Vengeance  0:59:50  HDR10
+- Divergent  1:28:37  HDR10
+- Doctor Strange  1:21:35  HDR10
+- Doctor Strange in the Multiverse of Madness  1:10:59  HDR10
+- Drag Me to Hell  0:44:57  DV8
+- DreamQuil  0:47:51  HDR10
+- Easy Rider  1:12:22  HDR10
+- Escape from New York  0:20:59  DV7
+- Eternals  0:25:45  HDR10
+- Evil Dead  0:13:17  DV7
+- Evil Dead Burn  0:31:24  DV8
+- Evil Dead II  0:47:42  DV7
+- Evil Dead Rise  1:06:48  DV8
+- Expend4bles  1:23:49  DV8
+- F9 The Fast Saga  0:21:19  DV7
+- Fast  Furious  0:29:52  HDR10
+- Fast  Furious 6  1:24:21  HDR10
+- Fast  Furious Presents Hobbs  Shaw  1:23:27  DV7
+- Fast Five  1:18:16  HDR10
+- Fast X  2:04:43  DV7
+- Field of Dreams  0:44:28  HDR10
+- First Blood  0:52:06  HDR10
+- Flashdance  0:12:28  DV7
+- Flatliners  1:41:40  DV7
+- Fright Night  1:00:28  DV7
+- From Dusk Till Dawn  0:57:17  HDR10
+- Furious 7  1:32:39  HDR10
+- Ghostbusters  1:30:47  HDR10
+- Ghostbusters Frozen Empire  0:17:57  HDR10
+- Ghostbusters II  1:25:38  HDR10
+- Ghoulies  0:19:17  DV8
+- Godzilla x Kong The New Empire  1:12:00  HDR10
+- Good Boy  0:13:20  DV8
+- Good Luck Have Fun Dont Die  0:19:45  DV8
+- Guardians of the Galaxy  0:52:31  HDR10
+- Guardians of the Galaxy Vol. 2  1:57:45  HDR10
+- Hackers  1:12:37  HDR10
+- Halloween 4 The Return of Michael Myers  0:53:58  DV7
+- Halloween 5 The Revenge of Michael Myers  0:47:59  DV7
+- Halloween Ends  0:07:24  DV7
+- Halloween II  0:43:04  DV7
+- Halloween III Season of the Witch  1:11:42  DV7
+- Halloween Kills  0:49:22  DV7
+- Halloween Resurrection  0:31:05  DV7
+- Halloween The Curse of Michael Myers  0:14:57  DV7
+- Harry Potter and the Chamber of Secrets  0:30:58  DV8
+- Harry Potter and the Deathly Hallows Part 1  0:50:56  HDR10
+- Harry Potter and the Deathly Hallows Part 2  0:21:05  HDR10
+- Harry Potter and the Goblet of Fire  1:51:54  HDR10
+- Harry Potter and the Half-Blood Prince  1:07:53  HDR10
+- Harry Potter and the Order of the Phoenix  0:52:31  HDR10
+- Harry Potter and the Prisoner of Azkaban  1:54:59  HDR10
+- Harry Potter and the Sorcerers Stone  0:35:15  HDR10
+- Highlander  0:12:58  DV7
+- Hulk  0:27:45  HDR10
+- I Am Legend  0:15:37  HDR10
+- Ice Road Vengeance  1:23:05  DV8
+- If I Had Legs Id Kick You  1:31:56  DV8
+- Immaculate  0:06:33  HDR10
+- In the Line of Fire  0:16:11  DV8
+- Inception  2:01:54  HDR10
+- Independence Day  0:29:14  HDR10
+- Indiana Jones and the Kingdom of the Crystal Skull  1:00:05  DV7
+- Indiana Jones and the Last Crusade  1:51:53  DV7
+- Indiana Jones and the Temple of Doom  0:57:52  DV7
+- Infinity Pool  1:06:42  HDR10
+- Inglourious Basterds  1:51:59  HDR10
+- Insidious  0:51:22  DV7
+- Insidious The Red Door  1:19:10  HDR10
+- Invasion of the Body Snatchers  0:21:07  HDR10
+- Iron Man  1:00:14  HDR10
+- Iron Man 2  0:15:18  HDR10
+- Iron Man 3  1:33:51  HDR10
+- It Chapter Two  1:50:59  DV7
+- Jason Bourne  0:17:44  HDR10
+- Jaws 2  1:00:21  HDR10
+- John Wick Chapter 2  0:39:17  HDR10
+- John Wick Chapter 3 - Parabellum  1:38:51  DV7
+- Julie Darling  0:23:21  HDR10
+- Jumanji  0:42:31  HDR10
+- Jumanji The Next Level  1:05:27  HDR10
+- Jumanji Welcome to the Jungle  0:28:17  DV7
+- Jurassic Park III  0:16:04  HDR10
+- Jurassic World Fallen Kingdom  1:40:57  DV7
+- Justice League  0:09:52  DV7
+- Kick-Ass  1:26:38  DV7
+- Kill Bill The Whole Bloody Affair  3:27:50  DV7
+- Kill Bill Vol. 1  0:47:26  DV7
+- Kill Bill Vol. 2  0:41:45  DV7
+- Killers of the Flower Moon  1:02:03  DV8
+- Kiss the Girls  0:31:48  DV8
+- Last Action Hero  1:10:39  HDR10
+- Lee Cronins The Mummy  1:48:30  HDR10
+- Lethal Weapon  0:47:15  DV8
+- Live Free or Die Hard  0:47:02  HDR10
+- Love and Monsters  1:30:03  DV7
+- M3GAN  1:03:58  HDR10
+- M3GAN 2.0  0:28:47  DV7
+- Mad Max  0:37:11  DV7
+- Mallrats  0:38:04  DV7
+- Man of Steel  1:57:37  HDR10
+- Masters of the Universe  1:48:35  DV8
+- Maze Runner The Death Cure  0:14:43  HDR10
+- Monster Hunter  1:18:52  HDR10
+- Monsters Inc.  1:04:01  HDR10
+- Morbius  1:13:02  DV7
+- Motor City  0:53:02  DV8
+- Nanny  1:22:59  DV8
+- Natural Born Killers  1:30:13  DV8
+- Night Swim  1:12:50  DV8
+- Nobody  0:50:27  DV7
+- Oceans Eight  0:51:16  HDR10
+- Old Man  0:53:36  DV8
+- Other Mommy  0:42:09  DV8
+- Ouija  0:58:00  DV7
+- Patriot Games  1:24:15  DV7
+- Pet Sematary  0:58:12  DV7
+- Predator  0:06:27  HDR10
+- Predator 2  0:27:27  HDR10
+- Prey for the Devil  1:13:44  DV7
+- Pulp Fiction  1:11:33  DV7
+- Raiders of the Lost Ark  1:21:28  DV8
+- Rain Man  1:03:28  DV7
+- Ralph Breaks the Internet  0:08:06  HDR10
+- Rambo  0:42:05  DV7
+- Rambo First Blood Part II  1:23:48  HDR10
+- Rambo III  0:08:31  HDR10
+- Rambo Last Blood  0:24:22  DV7
+- Ready or Not 2 Here I Come  0:30:38  DV8
+- Red Heat  0:33:47  DV7
+- Resident Evil Afterlife  1:15:46  DV8
+- Road House  1:33:37  HDR10
+- Rocky  1:41:23  DV7
+- Rocky II  1:29:45  DV7
+- Rocky III  1:03:57  DV7
+- Rocky IV  0:35:52  DV7
+- Rush  1:08:36  DV7
+- Saw X  1:06:30  HDR10
+- Scarface- Meal  1:42:32  HDR10
+- Scream  0:38:16  DV7
+- Scream 2  1:38:06  DV7
+- Scream 7  0:36:50  DV8
+- Scream VI  1:20:16  DV8
+- Shang-Chi and the Legend of the Ten Rings  1:22:16  HDR10
+- Shazam Fury of the Gods  1:12:07  DV8
+- Shelter  0:10:24  DV8
+- Smokey and the Bandit  0:30:28  HDR10
+- Sorority Row  0:46:39  DV7
+- Spectre  1:57:49  DV7
+- Spellbinder  0:19:21  DV7
+- Spider-Man 2  1:11:22  HDR10
+- Spider-Man 3  1:17:17  HDR10
+- Spider-Man No Way Home  1:30:45  DV7
+- Split  1:43:04  HDR10
+- Star Trek II The Wrath of Khan  0:37:25  DV7
+- Star Trek III The Search for Spock  0:11:45  DV7
+- Star Trek IV The Voyage Home  0:42:50  DV7
+- Star Trek V The Final Frontier  0:53:42  DV7
+- Star Trek VI The Undiscovered Country  0:46:27  DV7
+- Street Fighter  1:41:47  DV8
+- Streets of Fire  0:37:43  DV7
+- Stuber  0:49:16  HDR10
+- Suicide Squad  0:43:33  HDR10
+- Suicide Squad Hell to Pay  1:14:09  HDR10
+- Summer of 84  0:16:15  HDR10
+- Super 8  0:45:40  HDR10
+- Superman  1:46:06  DV8
+- Superman IV The Quest for Peace  0:11:33  HDR10
+- SupermanDoomsday  0:34:59  HDR10
+- Teenage Sex and Death at Camp Miasma  0:22:45  HDR10
+- Thanksgiving  0:13:57  DV8
+- The Accountant  1:32:37  HDR10
+- The Accountant 2  1:14:07  DV8
+- The Avengers  1:30:04  HDR10
+- The Big Lebowski  1:36:20  HDR10
+- The Blob  1:20:18  HDR10
+- The Cabin in the Woods  1:25:25  HDR10
+- The Conjuring  1:10:08  DV8
+- The Conjuring The Devil Made Me Do It  0:58:02  DV8
+- The Dark Crystal  1:03:48  HDR10
+- The Dark Knight Rises  1:41:49  HDR10
+- The Dark Tower  0:11:21  DV7
+- The Death and Return of Superman  1:43:37  HDR10
+- The Deer Hunter  1:59:17  DV7
+- The Divergent Series Allegiant  1:09:11  HDR10
+- The Divergent Series Insurgent  1:19:41  HDR10
+- The Exorcist Believer  1:13:13  DV8
+- The Exorcist III  0:58:04  DV7
+- The Expendables  1:07:22  HDR10
+- The Expendables 2  0:25:19  HDR10
+- The Expendables 3  1:29:35  HDR10
+- The Fall Guy  1:26:55  DV8
+- The Fallout  0:06:42  DV8
+- The Fantastic Four First Steps  1:09:40  DV8
+- The Fast and the Furious  1:27:57  HDR10
+- The Fast and the Furious Tokyo Drift  0:11:21  HDR10
+- The Fate of the Furious  0:57:53  DV7
+- The Final Countdown  0:29:39  DV7
+- The Flash  0:20:10  DV7
+- The Forever Purge  1:06:43  HDR10
+- The Fugitive  1:36:21  DV8
+- The Goonies  1:22:32  HDR10
+- The Hobbit An Unexpected Journey  1:46:40  DV7
+- The Hobbit The Battle of the Five Armies  1:31:55  DV7
+- The Home  1:03:54  HDR10
+- The Hunger Games  0:20:59  HDR10
+- The Hunger Games Catching Fire  0:51:17  HDR10
+- The Hunger Games Mockingjay - Part 1  0:28:05  HDR10
+- The Hunger Games Mockingjay - Part 2  1:09:00  HDR10
+- The Incredible Hulk  0:23:04  HDR10
+- The Incredibles  0:34:43  HDR10
+- The Iron Claw  0:49:49  DV7
+- The Karate Kid  1:45:42  HDR10
+- The Last House on the Left  1:27:57  DV7
+- The Legend of Ochi  1:21:09  DV8
+- The Lord of the Rings The Fellowship of the Ring  2:39:33  DV7
+- The Lord of the Rings The Return of the King  2:27:25  DV7
+- The Lost Boys  1:01:13  HDR10
+- The Lost World Jurassic Park  0:44:08  HDR10
+- The Marvels  1:04:41  DV8
+- The Matrix Reloaded  1:52:39  DV7
+- The Matrix Resurrections  1:35:38  DV7
+- The Matrix Revolutions  1:24:08  DV7
+- The Maze Runner  1:07:45  HDR10
+- The Meg  0:56:57  DV7
+- The Ministry of Ungentlemanly Warfare  0:37:18  HDR10
+- The Mist  1:26:16  DV8
+- The Monster Squad  0:20:32  DV8
+- The NeverEnding Story  0:20:29  HDR10
+- The New Mutants  0:45:36  HDR10
+- The Outsiders  1:26:28  DV7
+- The Popes Exorcist  1:14:51  DV8
+- The Predator  0:18:00  HDR10
+- The Purge  0:40:29  HDR10
+- The Purge Anarchy  0:55:36  HDR10
+- The Purge Election Year  1:14:49  HDR10
+- The Return of the Living Dead  0:41:28  DV7
+- The Rhythm Section  1:31:03  HDR10
+- The Ring Two  0:09:34  DV8
+- The Running Man  0:44:20  DV7
+- The Shrouds  1:29:31  DV8
+- The Strangers Chapter 2  1:21:10  HDR10
+- The Super Mario Bros. Movie  0:30:05  DV8
+- The Surfer  0:46:36  DV8
+- The Texas Chainsaw Massacre 2  1:10:31  HDR10
+- The Transformers The Movie  0:32:26  DV7
+- The Twilight Saga Breaking Dawn - Part 1  1:11:25  DV8
+- The Twilight Saga Breaking Dawn - Part 2  1:29:00  DV8
+- The Twilight Saga Eclipse  1:50:30  DV8
+- The Twilight Saga New Moon  1:34:48  DV8
+- The Usual Suspects  0:30:43  DV7
+- Thor Love and Thunder  0:23:29  HDR10
+- Thor Ragnarok  1:15:29  HDR10
+- Thor The Dark World  0:34:30  HDR10
+- Tron  1:15:37  DV7
+- True Lies  2:05:33  HDR10
+- Twilight  1:31:56  HDR10
+- Unbreakable  0:45:46  HDR10
+- Vanilla Sky  0:10:29  DV7
+- Venom Let There Be Carnage  0:06:01  DV7
+- Videodrome  0:07:06  DV7
+- Willys Wonderland  0:08:18  DV8
+- Wonder Woman 1984  0:11:43  DV8
+- X-Men Dark Phoenix  0:21:41  HDR10
+
+## Fresh exam: 300 new sections, never used in any lift test before (66 gave no usable moments)
+
+- 10 Cloverfield Lane  0:40:28  DV8
+- 10 Things I Hate About You  0:35:56  DV8
+- 1917  0:08:44  DV7
+- 2 Fast 2 Furious  1:18:15  HDR10
+- 21 Jump Street  0:47:17  HDR10
+- 30 Days of Night  0:24:48  DV8
+- 310 to Yuma  1:15:00  HDR10
+- 48 Hrs.  1:17:12  DV7
+- 65  0:26:36  DV7
+- A Christmas Story  0:25:15  HDR10
+- A Good Day to Die Hard  1:26:56  DV8
+- A Quiet Place Part II  1:18:25  DV7
+- A Star Is Born  1:52:04  DV7
+- Almost Famous  1:20:00  DV8
+- American Made  0:10:34  HDR10
+- Angel Has Fallen  0:23:02  DV7
+- Anna  0:47:35  DV7
+- Annabelle  1:24:32  HDR10
+- Anora  0:27:36  HDR10
+- Ant-Man and the Wasp  0:29:49  HDR10
+- Ant-Man and the Wasp Quantumania  1:35:47  HDR10
+- Apocalypse Now  0:40:53  DV7
+- Aquaman  1:20:30  DV7
+- Atomic Blonde  1:33:36  DV7
+- Avengers Age of Ultron  1:56:33  HDR10
+- Avengers Endgame  0:00:02  HDR10
+- Avengers Infinity War  0:33:59  HDR10
+- Baby Driver  0:00:02  DV8
+- Back to the Future  0:20:46  DV7
+- Back to the Future Part III  0:00:02  DV7
+- Ballerina  1:28:13  DV7
+- Barbie  0:20:25  DV8
+- Basic Instinct  0:51:15  DV7
+- Batman  0:40:55  HDR10
+- Batman Begins  0:24:02  HDR10
+- Batman Knightfall - Part 1 Knightfall  0:58:57  DV8
+- Batman Mask of the Phantasm  0:07:58  HDR10
+- Batman Returns  1:44:01  HDR10
+- Beetlejuice  0:07:13  HDR10
+- Beverly Hills Cop  0:11:07  DV7
+- Birds of Prey  0:24:14  DV7
+- Black Panther  0:44:05  DV7
+- Black Panther Wakanda Forever  1:11:28  HDR10
+- Black Widow  1:04:46  HDR10
+- Blade  1:44:39  HDR10
+- Blade Runner  0:16:54  HDR10
+- Blade Runner 2049  0:37:25  HDR10
+- Bloodshot  0:36:49  HDR10
+- Bohemian Rhapsody  0:23:06  HDR10
+- Boyz n the Hood  0:57:00  HDR10
+- Braveheart  1:32:27  DV7
+- Carlitos Way  1:23:09  HDR10
+- Casino Royale  1:56:51  DV7
+- Catwoman Hunted  0:30:18  DV8
+- Christine  0:44:04  HDR10
+- Christmas Vacation  0:43:12  HDR10
+- Clerks III  0:46:49  HDR10
+- Cliffhanger  1:21:31  DV8
+- Creed II  1:10:44  DV7
+- Creed III  1:02:22  DV7
+- Daddys Home  1:11:27  DV7
+- Daddys Home 2  1:18:05  DV7
+- Damsel  1:32:18  DV8
+- Dawn of the Planet of the Apes  0:24:48  HDR10
+- Day of the Dead  0:56:39  DV7
+- Dazed and Confused  0:20:08  DV7
+- Deadpool 2  0:43:58  HDR10
+- Demons 2  1:07:07  DV7
+- Die Hard 2  0:27:08  DV8
+- Django  0:54:34  DV7
+- Doctor Strange  1:04:35  HDR10
+- Doctor Strange in the Multiverse of Madness  1:31:01  HDR10
+- Drag Me to Hell  1:00:09  DV8
+- DreamQuil  0:36:49  HDR10
+- Dunkirk  0:08:32  HDR10
+- Easy Rider  0:50:10  HDR10
+- Enter the Dragon  0:53:45  HDR10
+- Escape from New York  0:00:02  DV7
+- Eternals  0:47:30  HDR10
+- Evil Dead  1:10:18  DV7
+- Evil Dead Burn  0:29:06  DV8
+- Evil Dead II  0:46:20  DV7
+- Evil Dead Rise  0:32:43  DV8
+- Expend4bles  0:56:42  DV8
+- Fast  Furious 6  0:47:52  HDR10
+- Fast  Furious Presents Hobbs  Shaw  0:46:42  DV7
+- Fast Five  0:41:51  HDR10
+- Fast X  1:20:14  DV7
+- Finding Nemo  0:33:52  HDR10
+- First Blood  1:15:49  HDR10
+- Flashdance  0:53:06  DV7
+- Ford v Ferrari  1:53:05  HDR10
+- Frankenstein  1:30:51  DV8
+- Frozen  1:00:34  HDR10
+- Ghost in the Shell  0:15:14  HDR10
+- Ghostbusters Frozen Empire  1:11:05  HDR10
+- Ghostbusters II  0:17:59  HDR10
+- Ghoulies  0:23:10  DV8
+- Glass  1:31:36  HDR10
+- Godzilla  0:49:33  HDR10
+- Good Boy  0:27:19  DV8
+- Good Luck Have Fun Dont Die  1:21:42  DV8
+- GoodFellas  0:19:24  DV8
+- Guardians of the Galaxy Vol. 2  1:26:56  HDR10
+- Hackers  0:50:51  HDR10
+- Halloween  0:57:29  DV7
+- Halloween 4 The Return of Michael Myers  0:00:02  DV7
+- Halloween 5 The Revenge of Michael Myers  0:28:14  DV7
+- Halloween III Season of the Witch  0:37:57  DV7
+- Halloween Resurrection  1:16:07  DV7
+- Harry Potter and the Deathly Hallows Part 1  0:50:13  HDR10
+- Harry Potter and the Goblet of Fire  1:39:21  HDR10
+- Harry Potter and the Prisoner of Azkaban  1:33:22  HDR10
+- Harry Potter and the Sorcerers Stone  1:03:37  HDR10
+- High Fidelity  1:20:39  HDR10
+- Howls Moving Castle  1:38:50  SDR
+- Hulk  1:39:27  HDR10
+- I Am Legend  0:12:29  HDR10
+- Ice Road Vengeance  0:56:08  DV8
+- Immaculate  0:48:43  HDR10
+- In the Line of Fire  0:39:01  DV8
+- Inception  0:36:38  HDR10
+- Independence Day  0:32:09  HDR10
+- Inglourious Basterds  1:38:07  HDR10
+- Insidious  0:28:23  DV7
+- Insidious The Last Key  0:59:10  HDR10
+- Insidious The Red Door  1:00:53  HDR10
+- Invasion of the Body Snatchers  0:14:29  HDR10
+- It Chapter Two  0:37:11  DV7
+- It Follows  1:18:03  DV7
+- Jaws  1:48:15  DV7
+- Jaws 2  0:35:28  HDR10
+- John Wick  0:23:18  HDR10
+- John Wick Chapter 2  0:00:45  HDR10
+- John Wick Chapter 3 - Parabellum  0:38:01  DV7
+- John Wick Chapter 4  0:00:02  DV7
+- Julie Darling  0:35:18  HDR10
+- Jumanji Welcome to the Jungle  0:00:02  DV7
+- Jurassic Park  0:21:54  HDR10
+- Jurassic Park III  0:17:52  HDR10
+- Kick-Ass  1:12:15  DV7
+- Kill Bill The Whole Bloody Affair  3:44:34  DV7
+- Kill Bill Vol. 1  0:40:14  DV7
+- Killers of the Flower Moon  1:25:58  DV8
+- Kiss the Girls  1:16:30  DV8
+- Lee Cronins The Mummy  1:47:59  HDR10
+- Lethal Weapon  1:26:21  DV8
+- Love and Monsters  1:36:43  DV7
+- Lucy  0:58:32  HDR10
+- M3GAN  0:11:21  HDR10
+- Mad Max  1:01:34  DV7
+- Mallrats  0:48:22  DV7
+- Man of Steel  0:43:59  HDR10
+- Masters of the Universe  0:40:33  DV8
+- Maze Runner The Scorch Trials  0:00:02  HDR10
+- Mean Streets  0:44:14  DV7
+- Menace II Society  0:47:58  DV7
+- Monster Hunter  0:09:59  HDR10
+- Monsters Inc.  0:12:09  HDR10
+- Morbius  1:02:23  DV7
+- Motor City  1:22:06  DV8
+- Nanny  0:11:16  DV8
+- Natural Born Killers  1:47:29  DV8
+- Night of the Living Dead  0:21:42  SDR
+- Night Swim  1:11:41  DV8
+- No Time to Die  0:23:55  DV7
+- Nobody  1:13:35  DV7
+- Nope  1:10:58  HDR10
+- Oblivion  0:52:30  HDR10
+- Oceans Eight  0:08:15  HDR10
+- Old Man  0:08:18  DV8
+- Once Upon a Time in... Hollywood  0:19:35  HDR10
+- Other Mommy  1:06:34  DV8
+- Ouija  0:54:54  DV7
+- Patriot Games  0:53:15  DV7
+- Pet Sematary  1:25:53  DV7
+- Poltergeist  1:10:30  HDR10
+- Predator  0:00:02  HDR10
+- Predator 2  0:09:51  HDR10
+- Presence  0:56:17  HDR10
+- Prey for the Devil  0:50:53  DV7
+- Psycho  0:32:21  HDR10
+- Raiders of the Lost Ark  1:15:39  DV8
+- Rain Man  1:17:36  DV7
+- Rambo First Blood Part II  1:07:58  HDR10
+- Rambo III  0:46:43  HDR10
+- Rambo Last Blood  0:35:27  DV7
+- Ready Player One  0:35:52  DV7
+- Red Heat  0:58:19  DV7
+- Remember the Titans  0:25:05  SDR
+- Reservoir Dogs  0:25:00  DV7
+- Road House  0:54:52  HDR10
+- Rocky II  0:42:22  DV7
+- Rocky III  0:26:15  DV7
+- Rocky IV  0:00:02  DV7
+- Saw X  0:36:59  HDR10
+- Scarface- Meal  0:14:41  HDR10
+- Scott Pilgrim vs. the World  0:39:17  DV7
+- Scream 7  1:09:28  DV8
+- Seven  1:31:43  SDR
+- Shang-Chi and the Legend of the Ten Rings  0:20:12  HDR10
+- Shazam Fury of the Gods  0:32:19  DV8
+- Sleepy Hollow  0:52:28  SDR
+- Spectre  0:36:20  DV7
+- Spellbinder  0:39:20  DV7
+- Spider-Man 3  1:31:36  HDR10
+- Spider-Man Across the Spider-Verse  1:45:09  DV7
+- Split  1:42:39  HDR10
+- Star Trek II The Wrath of Khan  0:28:46  DV7
+- Star Trek III The Search for Spock  0:24:25  DV7
+- Star Trek IV The Voyage Home  1:32:55  DV7
+- Star Trek V The Final Frontier  0:17:15  DV7
+- Star Trek VI The Undiscovered Country  0:30:58  DV7
+- Streets of Fire  1:05:58  DV7
+- Stuber  0:08:55  HDR10
+- Suicide Squad  0:00:02  HDR10
+- Teenage Sex and Death at Camp Miasma  1:36:22  HDR10
+- Thanksgiving  0:14:17  DV8
+- The Accountant 2  0:29:09  DV8
+- The Avengers  1:14:15  HDR10
+- The Birds  0:00:02  HDR10
+- The Blob  0:35:10  HDR10
+- The Cabin in the Woods  0:23:08  HDR10
+- The Conjuring  0:48:36  DV8
+- The Conjuring The Devil Made Me Do It  0:12:54  DV8
+- The Dark Crystal  0:38:16  HDR10
+- The Death and Return of Superman  1:33:23  HDR10
+- The Deer Hunter  1:07:36  DV7
+- The Divergent Series Allegiant  1:32:01  HDR10
+- The Divergent Series Insurgent  1:44:09  HDR10
+- The Empty Man  1:24:55  HDR10
+- The Evil Dead  0:50:59  DV7
+- The Exorcist  1:05:55  HDR10
+- The Exorcist Believer  1:04:37  DV8
+- The Exorcist III  1:34:57  DV7
+- The Expendables 3  1:01:08  HDR10
+- The Fall Guy  2:00:26  DV8
+- The Fallout  1:12:48  DV8
+- The Fantastic Four First Steps  1:40:47  DV8
+- The Fast and the Furious  1:05:26  HDR10
+- The Fast and the Furious Tokyo Drift  0:19:22  HDR10
+- The Goonies  1:00:50  HDR10
+- The Greatest Showman  0:36:47  HDR10
+- The Hobbit An Unexpected Journey  0:15:13  DV7
+- The Hobbit The Battle of the Five Armies  0:27:50  DV7
+- The Hobbit The Desolation of Smaug  0:44:02  DV7
+- The Hunger Games  1:26:52  HDR10
+- The Hunger Games Catching Fire  0:58:50  HDR10
+- The Hunger Games Mockingjay - Part 2  0:14:48  HDR10
+- The Incredibles  0:32:58  HDR10
+- The Karate Kid  0:46:34  HDR10
+- The Last Starfighter  1:26:45  DV8
+- The Legend of Ochi  0:24:52  DV8
+- The Little Things  1:30:44  SDR
+- The Lord of the Rings The Fellowship of the Ring  0:11:13  DV7
+- The Lost Boys  0:59:58  HDR10
+- The Lost World Jurassic Park  0:18:45  HDR10
+- The Martian  0:00:02  HDR10
+- The Marvels  0:08:46  DV8
+- The Matrix  0:37:43  DV7
+- The Matrix Reloaded  0:27:09  DV7
+- The Matrix Resurrections  1:24:28  DV7
+- The Maze Runner  0:40:40  HDR10
+- The Ministry of Ungentlemanly Warfare  1:47:57  HDR10
+- The Monster Squad  0:24:38  DV8
+- The Northman  1:38:48  DV8
+- The Popes Exorcist  0:54:57  DV8
+- The Predator  1:15:36  HDR10
+- The Purge  0:51:23  HDR10
+- The Return of the Living Dead  0:47:57  DV7
+- The Ring Two  1:03:00  DV8
+- The Running Man  0:33:07  DV7
+- The Shallows  1:03:48  HDR10
+- The Shrouds  0:58:09  DV8
+- The Silence of the Lambs  1:23:03  SDR
+- The Sixth Sense  0:51:31  HDR10
+- The Super Mario Bros. Movie  1:16:59  DV8
+- The Ten Commandments  0:18:56  DV7
+- The Terminator  0:23:38  DV8
+- The Texas Chainsaw Massacre 2  0:13:59  HDR10
+- The Thing  0:30:06  HDR10
+- The Transformers The Movie  0:00:02  DV7
+- The Twilight Saga Breaking Dawn - Part 1  1:04:37  DV8
+- The Twilight Saga Breaking Dawn - Part 2  0:41:27  DV8
+- The Twilight Saga Eclipse  0:59:37  DV8
+- The Usual Suspects  1:33:51  DV7
+- The Wolf of Wall Street  1:06:51  DV7
+- Thor Love and Thunder  0:12:37  HDR10
+- Thor Ragnarok  0:10:42  HDR10
+- Thor The Dark World  1:19:49  HDR10
+- Top Gun Maverick  1:19:15  DV7
+- Tron Ares  0:47:34  DV7
+- True Lies  0:12:22  HDR10
+- Twilight  0:24:32  HDR10
+- Unbreakable  0:57:21  HDR10
+- Venom Let There Be Carnage  0:30:28  DV7
+- Videodrome  0:00:02  DV7
+- Willys Wonderland  0:48:07  DV8
+- Wonder Woman 1984  0:16:55  DV8
+- X-Men Dark Phoenix  1:41:46  HDR10

@@ -91,6 +91,7 @@ namespace ClipGuard
         public string Key = "", Title = "", Thumb = "", Art = "", Summary = "", Rating = "", File = "", PartKey = "", Res = "";
         public string Hdr = "", Audio = "", Edition = "";
         public string Dovi = "", DvEl = "";   // 2.89.0: Dolby Vision profile ("7.6"), enhancement layer ("FEL" / "MEL", once played)
+        public string Lib = "";   // 1.17.0: the name of the Plex library it is in (Movies / TV Shows can show one library at a time)
         public int Year;
         public long Duration, Offset, AddedAt;
         public int ViewCount;
@@ -980,6 +981,7 @@ namespace ClipGuard
             finally { try { File.Delete(zip); } catch (Exception) { } }
         }
         volatile string laserState = "", titanSearch = "";
+        volatile string pjWrongSaid = "";   // 1.17.0: the other projector already pointed out on screen
         volatile bool laserBusy;
         void PjRepaint() { try { if (IsHandleCreated) BeginInvoke(new Action(Invalidate)); } catch (Exception) { } }
         // 1.15.0: the ClipGuard Laser app on the TITAN: install / remove from the menu, state for the menu row
@@ -1090,6 +1092,17 @@ namespace ClipGuard
             titanSearch = "searching";
             string found = TitanLaser.Find(adb, LaserDevice() == 1);
             titanSearch = "";
+            if (found == null && TitanLaser.WrongPj.Length > 0)
+            {
+                // 1.17.0: a reminder on screen (once per start of the player for each projector found) that the setting is likely wrong
+                string other = TitanLaser.WrongPj.Substring(0, TitanLaser.WrongPj.IndexOf(' '));
+                string msg = "Found a " + TitanLaser.WrongPj + ", but Laser projector is set to " + PjName + ". Change it in Settings > Laser off on black > Laser projector.";
+                TitanLaser.Log("wrong projector setting? " + msg);
+#if PLAYER
+                if (pjWrongSaid != TitanLaser.WrongPj) { pjWrongSaid = TitanLaser.WrongPj; try { if (IsHandleCreated) BeginInvoke(new Action(() => Say(msg, 12000))); } catch (Exception) { } }
+#endif
+                return "Found a " + other + ", but this is set to " + PjName;
+            }
             if (found == null) return TitanLaser.LastFindWhy.Length > 0 ? TitanLaser.LastFindWhy : "no " + PjName + " found on the network (" + (LaserDevice() == 1 ? "USB debugging" : "ADB over network") + " on, same network as this PC?)";
             SetIni(FoundKey, found);
             return null;
@@ -1119,7 +1132,7 @@ namespace ClipGuard
         // while EBL+ is on, EBL off at cuts and EBL only in dark scenes are ignored, whatever their saved setting (it has its own rule for every scene)
         bool EblCutUsed() { return EblCut() && LaserDevice() == 1 && !EblPlus(); }
         bool EblDarkUsed() { return EblDark() && LaserDevice() == 1 && !EblPlus(); }
-        int DpLift() { string t = Ini("EblPlusLift", "0").Trim(); return t == "1" ? 1 : t == "2" ? 2 : 0; }   // 0 the whole picture, 1 per area, 2 AI per area (1.16.2)
+        int DpLift() { string t = Ini("EblPlusLift", "2").Trim(); return t == "1" ? 1 : t == "2" ? 2 : 0; }   // 0 the whole picture, 1 per area, 2 AI per area (1.16.2; 1.17.0: AI per area unless chosen otherwise)
         static readonly string[] DpLifts = { "Whole picture", "Per area", "AI per area" };
         static readonly int[] DpDeeps = { 5, 8, 10, 12 };                 // the deepest dimming, x-times
         int DpDeep() { int v; return int.TryParse(Ini("EblPlusDeep", "8"), out v) && Array.IndexOf(DpDeeps, v) >= 0 ? v : 8; }
@@ -2709,7 +2722,7 @@ namespace ClipGuard
             d["y"] = m.Year; d["du"] = m.Duration; d["o"] = m.Offset; d["v"] = m.ViewCount; d["ad"] = m.AddedAt;
             d["re"] = m.Res; d["h"] = m.Hdr; d["au"] = m.Audio; d["dv"] = m.Dovi;
             d["ty"] = m.Type; d["st"] = m.ShowTitle; d["sk"] = m.ShowKey; d["pk"] = m.SeasonKey; d["sth"] = m.ShowThumb;
-            d["sn"] = m.SeasonNum; d["en"] = m.EpNum; d["lc"] = m.LeafCount; d["vl"] = m.ViewedLeafCount;
+            d["sn"] = m.SeasonNum; d["en"] = m.EpNum; d["lc"] = m.LeafCount; d["vl"] = m.ViewedLeafCount; d["lib"] = m.Lib;
             return d;
         }
 
@@ -2725,7 +2738,7 @@ namespace ClipGuard
             m.Res = Plex.Str(o, "re"); m.Hdr = Plex.Str(o, "h"); m.Audio = Plex.Str(o, "au"); m.Dovi = Plex.Str(o, "dv");
             string ty = Plex.Str(o, "ty"); if (ty.Length > 0) m.Type = ty;
             m.ShowTitle = Plex.Str(o, "st"); m.ShowKey = Plex.Str(o, "sk"); m.SeasonKey = Plex.Str(o, "pk"); m.ShowThumb = Plex.Str(o, "sth");
-            m.SeasonNum = (int)Plex.Num(o, "sn"); m.EpNum = (int)Plex.Num(o, "en"); m.LeafCount = (int)Plex.Num(o, "lc"); m.ViewedLeafCount = (int)Plex.Num(o, "vl");
+            m.SeasonNum = (int)Plex.Num(o, "sn"); m.EpNum = (int)Plex.Num(o, "en"); m.LeafCount = (int)Plex.Num(o, "lc"); m.ViewedLeafCount = (int)Plex.Num(o, "vl"); m.Lib = Plex.Str(o, "lib");
             return m;
         }
 
@@ -3070,7 +3083,7 @@ namespace ClipGuard
                                 try
                                 {
                                     object sc = Plex.Get(Plex.Json(Plex.Http("GET", Url(sv, "/library/sections/" + k + "/all?type=2&sort=titleSort"), sv.Token, 60000)), "MediaContainer");
-                                    foreach (object m in Plex.Arr(sc, "Metadata")) { Movie mv = Plex.ToMovie(m); mv.Srv = sv; mv.Type = "show"; tv.Add(mv); }
+                                    foreach (object m in Plex.Arr(sc, "Metadata")) { Movie mv = Plex.ToMovie(m); mv.Srv = sv; mv.Type = "show"; mv.Lib = Plex.Str(d, "title"); tv.Add(mv); }
                                 }
                                 catch (Exception) { }
                                 // 2.71.0: Recently Added TV (Plex groups a season added at once into one item)
@@ -3084,7 +3097,7 @@ namespace ClipGuard
                             }
                             if (Plex.Str(d, "type") != "movie") continue;
                             object mc = Plex.Get(Plex.Json(Plex.Http("GET", Url(sv, "/library/sections/" + k + "/all?type=1&sort=titleSort"), sv.Token, 60000)), "MediaContainer");
-                            foreach (object m in Plex.Arr(mc, "Metadata")) { Movie mv = Plex.ToMovie(m); mv.Srv = sv; all.Add(mv); }
+                            foreach (object m in Plex.Arr(mc, "Metadata")) { Movie mv = Plex.ToMovie(m); mv.Srv = sv; mv.Lib = Plex.Str(d, "title"); all.Add(mv); }
                             try
                             {
                                 object rc = Plex.Get(Plex.Json(Plex.Http("GET", Url(sv, "/library/sections/" + k + "/recentlyAdded?X-Plex-Container-Start=0&X-Plex-Container-Size=30"), sv.Token, 15000)), "MediaContainer");
@@ -3631,6 +3644,17 @@ namespace ClipGuard
         int SortMode() { return SortModeOf(scr == Screen2.Shows); }
         int SortModeOf(bool tv) { int v; return int.TryParse(Ini(SortKeyName(tv), "0"), out v) ? Math.Max(0, Math.Min(SortNames.Length - 1, v)) : 0; }
         bool UnwatchedOf(bool tv) { return Ini(tv ? "UnwatchedShows" : "UnwatchedMovies", "0") == "1"; }
+        // 1.17.0: one Plex library at a time (asked for on AVS: trailers, test patterns and demos in their own libraries, not mixed with the films).
+        // The libraries of that kind (movie or show) by name, from all servers; the choice is kept in clipguard.ini; "" = all of them.
+        string LibKeyName(bool tv) { return tv ? "LibShows" : "LibMovies"; }
+        List<string> LibsOf(bool tv)
+        {
+            List<string> l = new List<string>();
+            foreach (Movie m in tv ? shows : movies) if (m.Lib.Length > 0 && !l.Contains(m.Lib)) l.Add(m.Lib);
+            l.Sort(StringComparer.OrdinalIgnoreCase);
+            return l;
+        }
+        string LibOf(bool tv) { string s = Ini(LibKeyName(tv), ""); return s.Length > 0 && LibsOf(tv).Contains(s) ? s : ""; }
 
         List<Movie> svSrcM, svSrcS, svViewM, svViewS;
         int svCountM = -1, svCountS = -1;
@@ -3641,10 +3665,12 @@ namespace ClipGuard
             List<Movie> src = tv ? shows : movies;
             int mode = SortModeOf(tv);
             bool uw = UnwatchedOf(tv);
-            string key = mode.ToString(CultureInfo.InvariantCulture) + (uw ? "u" : "a");
+            string lib = LibOf(tv);   // 1.17.0
+            string key = mode.ToString(CultureInfo.InvariantCulture) + (uw ? "u" : "a") + "|" + lib;
             if (tv && src == svSrcS && src.Count == svCountS && key == svKeyS && svViewS != null) return svViewS;
             if (!tv && src == svSrcM && src.Count == svCountM && key == svKeyM && svViewM != null) return svViewM;
             List<Movie> v = uw ? src.FindAll(delegate(Movie m) { return tv ? (m.LeafCount <= 0 || m.ViewedLeafCount < m.LeafCount) : m.ViewCount == 0; }) : new List<Movie>(src);
+            if (lib.Length > 0) v = v.FindAll(delegate(Movie m) { return m.Lib == lib; });   // 1.17.0
             Comparison<Movie> byTitle = delegate(Movie a, Movie b) { return string.Compare(SortTitle(a.Title ?? ""), SortTitle(b.Title ?? ""), StringComparison.OrdinalIgnoreCase); };
             Comparison<Movie> cmp = mode == 1 ? delegate(Movie a, Movie b) { int c = b.AddedAt.CompareTo(a.AddedAt); return c != 0 ? c : byTitle(a, b); }
                 : mode == 2 ? delegate(Movie a, Movie b) { int c = b.Year.CompareTo(a.Year); return c != 0 ? c : byTitle(a, b); }
@@ -3660,21 +3686,25 @@ namespace ClipGuard
         string SortLabel()
         {
             bool tv = scr == Screen2.Shows;
-            return SortShort[SortModeOf(tv)] + (UnwatchedOf(tv) ? " \u00b7 Unwatched" : "");
+            string lib = LibOf(tv);
+            return (lib.Length > 0 ? lib + " \u00b7 " : "") + SortShort[SortModeOf(tv)] + (UnwatchedOf(tv) ? " \u00b7 Unwatched" : "");   // 1.17.0: + the library
         }
 
-        // Rows: the sorts, then All, then Unwatched only.
+        // Rows: the sorts, then All, then Unwatched only; 1.17.0: then, with more than one library, All libraries and each library.
+        List<string> SortLibRows(bool tv) { List<string> l = LibsOf(tv); return l.Count > 1 ? l : new List<string>(); }
         bool SortKey(Keys k, bool back)
         {
-            int n = SortNames.Length + 2;
             bool tv = scr == Screen2.Shows;
+            List<string> libs = SortLibRows(tv);
+            int n = SortNames.Length + 2 + (libs.Count > 0 ? libs.Count + 1 : 0);
             if (back) { sortOpen = false; return true; }
             if (k == Keys.Up) sortIdx = Math.Max(0, sortIdx - 1);
             else if (k == Keys.Down) sortIdx = Math.Min(n - 1, sortIdx + 1);
             else if (k == Keys.Enter || k == Keys.Space)
             {
                 if (sortIdx < SortNames.Length) SetIni(SortKeyName(tv), sortIdx.ToString(CultureInfo.InvariantCulture));
-                else SetIni(tv ? "UnwatchedShows" : "UnwatchedMovies", sortIdx == SortNames.Length + 1 ? "1" : "0");
+                else if (sortIdx < SortNames.Length + 2) SetIni(tv ? "UnwatchedShows" : "UnwatchedMovies", sortIdx == SortNames.Length + 1 ? "1" : "0");
+                else { int li = sortIdx - SortNames.Length - 2; SetIni(LibKeyName(tv), li == 0 ? "" : libs[li - 1]); }   // 1.17.0
                 GIdx = 0; GScroll = 0;
                 sortOpen = false;
             }
@@ -3686,20 +3716,26 @@ namespace ClipGuard
             bool tv = scr == Screen2.Shows;
             int mode = SortModeOf(tv);
             bool uw = UnwatchedOf(tv);
-            const float w = 640, rowH = 54;
-            float h = 70 + SortNames.Length * rowH + 50 + 2 * rowH + 30;
-            float x = 96, y = 120;
+            List<string> libs = SortLibRows(tv); string lib = LibOf(tv);   // 1.17.0
+            int nRows = SortNames.Length + 2 + (libs.Count > 0 ? libs.Count + 1 : 0);
+            const float w = 640;
+            float rowH = libs.Count > 0 ? 44 : 54;   // 1.17.0: closer rows when the libraries are listed too
+            float h = 70 + SortNames.Length * rowH + 50 + 2 * rowH + (libs.Count > 0 ? 50 + (libs.Count + 1) * rowH : 0) + 30;
+            float y = Math.Max(20f, Math.Min(120f, 1080f - 20f - h));   // 1.17.0: moved up when it would not fit
+            float x = 96;
             RectangleF card = new RectangleF(x, y, w, h);
             using (SolidBrush b = new SolidBrush(Card)) g.FillRectangle(b, card);
             using (SolidBrush yb = new SolidBrush(Yellow)) g.FillRectangle(yb, x, y, w, 5);
             using (Pen p = new Pen(Color.White, 2)) g.DrawRectangle(p, x, y, w, h);
             Txt(g, "Sort by", 24, true, Color.White, x + 32, y + 22);
             float ry = y + 70;
-            for (int i = 0; i < SortNames.Length + 2; i++)
+            for (int i = 0; i < nRows; i++)
             {
                 if (i == SortNames.Length) { Txt(g, "Show", 24, true, Color.White, x + 32, ry + 8); ry += 50; }
-                string name = i < SortNames.Length ? SortNames[i] : (i == SortNames.Length ? "All" : "Unwatched only");
-                bool cur = i < SortNames.Length ? i == mode : (i == SortNames.Length + 1) == uw;
+                if (i == SortNames.Length + 2) { Txt(g, "Library", 24, true, Color.White, x + 32, ry + 8); ry += 50; }   // 1.17.0
+                int li = i - SortNames.Length - 2;
+                string name = i < SortNames.Length ? SortNames[i] : i < SortNames.Length + 2 ? (i == SortNames.Length ? "All" : "Unwatched only") : (li == 0 ? "All libraries" : libs[li - 1]);
+                bool cur = i < SortNames.Length ? i == mode : i < SortNames.Length + 2 ? (i == SortNames.Length + 1) == uw : (li == 0 ? lib.Length == 0 : libs[li - 1] == lib);
                 RectangleF r = new RectangleF(x + 16, ry, w - 32, rowH - 6);
                 if (cur) Txt(g, "\u25CF", 18, false, Yellow, r.X + 14, ry + 12);
                 Txt(g, name, 22, i == sortIdx, i == sortIdx ? Color.White : Color.FromArgb(220, 222, 226), r.X + 44, ry + 10);
@@ -5645,7 +5681,7 @@ namespace ClipGuard
             if (key == "!laservp") return LaserVp() ? "On (" + PjName + ")" : "Off";   // 1.9.0
             if (key == "!laseroffvp") return LaserFramesText(LaserOffVp());   // 1.9.0
             if (key == "!laseradb") return laserState.Length > 0 ? laserState : "Press Enter: light off for 2 s, then on";
-            if (key == "!laserdev") return PjName;   // 1.10.0
+            if (key == "!laserdev") return PjName + (TitanLaser.WrongPj.Length > 0 && titanSearch.Length == 0 ? "   (found a " + TitanLaser.WrongPj + " instead)" : "");   // 1.10.0   // 1.17.0: the other projector, when found
             if (key == "!titanip")
             {
                 if (titanSearch.Length > 0) return "Looking for the " + PjName + "...";
@@ -8113,7 +8149,7 @@ namespace ClipGuard
             new R(3,0,"zion.personOverlay",0.0,0.0,0.0,false,0,0,null,0),
             new R(3,1,"zion.skinPreserve",0.0,1.0,0.0,false,0,0,null,0),
             new R(4,0,"out.useD3D11",0.0,0.0,0.0,true,0,0,null,0),
-            new R(4,2,"out.texFormat",0.0,0.0,0.0,false,0,4,new[]{0,8,10,16},0),
+            new R(4,2,"out.texFormat",0.0,0.0,0.0,false,2,3,new[]{8,10,16},0),   // 1.17.0: no Auto any more: missing or 0 (Auto) = 16-bit float
             new R(4,0,"out.vpNV12",0.0,0.0,0.0,true,0,0,null,0),
             new R(4,0,"out.vpP01x",0.0,0.0,0.0,true,0,0,null,0),
             new R(4,0,"out.vpYUY2",0.0,0.0,0.0,true,0,0,null,0),
@@ -8363,7 +8399,7 @@ namespace ClipGuard
                 new PRow(S_SCALE, "out.deinterlace", "Deinterlacing", new[] { "Disable", "Enable", "Hack future frames" }, 0, "", "For interlaced sources (1080i)."),
                 new PRow(S_SCALE, "out.deintDouble", "Double frame rate", null, 0, "", "Deinterlaces to the field rate (1080i60 to 60 frames)."),
                 new PRow(S_SCALE, "out.deintBlend", "Blend deint 4:2:0", null, 0, "", "Blend deinterlacing for 4:2:0."),
-                new PRow(S_SCALE, "out.texFormat", "Texture format", new[] { "Auto", "8-bit", "10-bit", "16-bit float" }, 0, "", "The precision the picture is processed in."),
+                new PRow(S_SCALE, "out.texFormat", "Texture format", new[] { "8-bit", "10-bit", "16-bit float" }, 0, "", "The precision the picture is processed in. 16-bit float keeps the highlights above full with EBL+'s AI per area."),
                 new PRow(S_SCALE, "out.useDither", "Use dithering", null, 0, "", "Dithers the output to the display's bit depth."),
                 new PRow(S_GEO, "geo.mode", "Fit mode", new[] { "Source", "Fixed aspect", "Fill screen" }, 0, "", "How the picture is fitted to the screen."),
                 new PRow(S_GEO, "geo.aspect", "Fixed aspect", null, 0.01, "", "The aspect for Fit mode = Fixed aspect."),
@@ -11425,9 +11461,10 @@ namespace ClipGuard
         // Finds the projector: every /24 network of this PC is tried on port 5555 (300 ms each, all at
         // once), and each answer is opened and checked for an XGIMI model. The address, or null.
         public static string LastFindWhy = "";
+        public static string WrongPj = "";   // 1.17.0: the other projector, found while looking for this one: "TITAN at 192.168.0.5" (empty: none)
         public static string Find(string adb, bool valerion)
         {
-            LastFindWhy = "";
+            LastFindWhy = ""; WrongPj = "";
             List<string> open = new List<string>();
             object gate = new object();
             List<Thread> threads = new List<Thread>();
@@ -11469,6 +11506,12 @@ namespace ClipGuard
                 if (why == null) { Log("search: found " + Name + " at " + ip); return ip; }
                 Log("search: " + ip + ": " + why);
                 if (why.IndexOf("allow", StringComparison.OrdinalIgnoreCase) >= 0) LastFindWhy = why;
+                // 1.17.0: the other projector answered: the Laser projector setting is likely the wrong one
+                if (WrongPj.Length == 0 && why.IndexOf(" is not ", StringComparison.Ordinal) >= 0)
+                {
+                    if (valerion && why.IndexOf("XGIMI", StringComparison.OrdinalIgnoreCase) >= 0) WrongPj = "TITAN at " + ip;
+                    else if (!valerion && (why.IndexOf("VALERION", StringComparison.OrdinalIgnoreCase) >= 0 || why.IndexOf("VisionMaster", StringComparison.OrdinalIgnoreCase) >= 0)) WrongPj = "Valerion at " + ip;
+                }
             }
             return null;
         }

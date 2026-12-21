@@ -302,23 +302,76 @@ Capture cards can't take Dolby or DTS bitstream, so with **This PC** your source
 
 ## EBL+ (experimental) — Valerion VisionMaster Max
 
-> **EBL+ is experimental and has not been deeply tested. Use at your own risk.** It was built and tried on one projector for a short time, and it takes direct control of the projector's laser. It's off unless you turn it on. If anything looks wrong, turn it off; closing the player also gives the laser back.
+> **EBL+ is experimental. Use at your own risk.** It takes direct control of the projector's laser. It's off unless you turn it on. If anything looks wrong, turn it off; closing the player also gives the laser back.
+>
+> **Your feedback is how EBL+ gets better.** If something looks wrong, send us the film, the time in the film (for example 1:19:20), and a short description of what you saw. We look at every report and keep improving it as much as we can. See **Feedback** below.
 
 The player sets the Valerion's laser for every frame itself, instead of the projector's own EBL.
 
-**What it does.** The look-ahead works out how much laser each frame needs and has it there before a bright shot needs it. Dark scenes go down to 8x (or 5x, 10x, 12x). The picture is lifted to match, and highlights roll off instead of clipping. Every level has its own red, green and blue, so white keeps its colour as the laser dims and as it warms up.
+### Use at your own risk
+A forum member has raised a concern that controlling the laser this way could harm the projector. We take that seriously, so: **use EBL+ at your own risk.**
 
-**Tested:** one VisionMaster Max, laser level 10, at 24p with a 47.952 Hz signal. **Not tested:** other units, other laser levels, other refresh rates, the projector's Game mode (the timing was measured with it off), and the laser measurement at the end of a calibration with a real meter (only in a simulation). Other Valerion models are refused: EBL+ only starts when the projector has the VisionMaster Max's laser table.
+What the code does to protect the projector:
+- **It never drives the laser above the projector's own full setting.** Each colour's laser is capped at the value the projector itself uses for full white.
+- **Most of the time it runs the laser lower than that.** Dimming means less current, and less current means less heat.
+- **It gives the laser back** to the projector when the player closes, when the player is gone for 5 seconds, or at 53 °C.
+
+What we have not done: measured the projector's temperatures or the laser's life over time with EBL+ against without it.
+
+### How EBL+ dims (up to 12x) and lifts
+The laser is one light for the whole picture. EBL+ never dims it more than the scene allows: it goes only as low as it can while the brightest part of the scene still fits. Then the picture is lifted by the same amount, so the scene looks as bright as before, but black is deeper.
+
+Frame by frame:
+1. **What the frame needs.** The player measures every frame in the look-ahead, before it is shown. It counts how much of the screen sits at each brightness level, from the top down.
+2. **Bright areas count by their size.** An area of at least 1% of the screen counts in full. Smaller areas count less, sliding down to nothing below 0.05% of the screen. A single tiny glint can't hold the laser up; a lamp, a window or a lit face can.
+3. **Halfway with the brightest specks.** The laser level is then set halfway between that and the light the brightest 0.05% of the picture needs. So small bright specks still count, but only half. What doesn't fit is rolled off smoothly, never clipped.
+4. **Never below your Deepest dimming.** Settings › EBL (Valerion) › Deepest dimming: 5x, 8x (default), 10x or 12x. At 12x the laser can go down to 1/12 of full (about 8%). A bright scene keeps the laser at full: no dimming at all.
+5. **The lift.** Light lost by dimming is put back in the picture. With the laser at 1/4, the picture is lifted 4x; at 1/12, 12x. With **Texture format: 16-bit float** (the default from 1.17.0) the renderer does this at full precision and rounds only once at the end, so the lift adds no banding of its own. Black stays black: 12x of nothing is still nothing.
+6. **Smooth over time.** The level is worked out per shot. A shot gets the most any of its frames needs, as far as the 48-frame look-ahead can see. The laser moves at most 10% from one frame to the next. After a cut to a brighter shot it rises faster (50%, 30% and 20% in the first three frames), already timed to be there when that shot appears.
+
+Example: a night scene whose brightest real area only needs a quarter of the laser's light. EBL+ sets the laser to a quarter and lifts the picture 4x. The scene looks the same, and black is 4x deeper. A daylight scene needs the full laser, so nothing changes.
+
+### Faithful sometimes, an enhancement sometimes
+How the picture is lifted is your choice, under Settings › EBL (Valerion) › **Lift**:
+- **Whole picture**: the traditional lift. Everything is lifted by the same amount.
+- **Per area**: the darkest parts of the scene stay down.
+- **AI per area** (the default from 1.17.0): as Per area, and faces and people keep the full lift, and the detail in dark areas is kept visible.
+
+AI per area is not always faithful to the film. Sometimes it is closer to the film than the other two. Sometimes it is an enhancement: people stand out a little more, dark areas stay deeper. If you don't like it, Whole picture and Per area are still there. A choice you already saved stays as it is.
+
+### New in 1.17.0: the lift, retuned
+- **Cleaner edges around lifted areas.** Fewer halos, less shimmer. In fog and flat pictures the areas stay gentle.
+- **Roll-off by the shot.** The room under the laser goes to the brightness levels that are really in the shot (all three lifts).
+- **Whole people, not only faces**, keep the lift (AI per area). The people finder (YOLO26n-seg) runs on the processor, every second frame.
+- **Highlights kept** instead of cut, then rolled off (AI per area, Texture format 16-bit float).
+- **Laser up faster after a cut** to a brighter shot, and out of black.
+- **A better cut finder**, for cuts between two dark or two similar shots.
+
+### How it was tested
+On film frames from a real film library, run through the player's own code on a PC. The full list of films and times: **[EBL+ test films](docs/EBL-plus-test-films.md)**.
+- **Tuning set:** 107 sections from 93 films, 318 moments. The rules were tuned on these.
+- **Exam set:** 343 sections, one each from 343 other films, 1,026 moments. Never used for tuning.
+- **Fresh exam:** 300 new sections never used in any lift test; 234 gave usable moments, 700 moments.
+- **Rule check:** both first sets together (450 sections from 436 films, 1,344 moments), each rule switched off on its own.
+- **Laser check:** 593 pieces of film, 290,204 frames.
+
+Results:
+- **Edges** (exam, 1,026 moments): halos -25%, flicker -11%, dark and middle detail +1.7%, 3 moments worse. Then closer still (fresh exam, 700 moments): halos 4.24 to 3.81 (better in 457 moments, worse in 17), shimmer 5.12 to 4.85 (better in 230, worse in 71), grain +1.7%.
+- **Roll-off by the shot** (exam): flattened highlights -71%, halos -5%, bright detail -0.2%, 18 of 1,026 moments a little worse.
+- **People** (exam): people stand out +0.06 stop, dark detail +0.8%, overall contrast -0.05 stop, 1 of 1,026 moments worse.
+- **Laser after cuts** (laser check): worse without it in 83 pieces, better in none.
+- **Rule check:** every rule clearly helps; none was taken out. Without the people rule, shimmer was worse in 494 moments (better in 3). Without the roll-off by the shot, halos were worse in 307 (better in 95). Without the edges rule, halos were worse in 1,211 (better in 17).
+
+Known weak spots:
+- Videodrome 0:00:02 (logos) and The Evil Dead 0:50:59: more shimmer than before.
+- Apocalypse Now 0:56:45 and The Empty Man 1:30:40: a little less highlight shape than before.
+
+The same changes in our own build were watched on one Valerion. **This public build itself has not been run on a projector yet.** Not tested: other Valerion units, and a meter.
 
 ### Set it up
-1. Connect the player to the Valerion as for laser off on black (above, steps 1 and 2: USB debugging on, Laser projector: Valerion). **Leave USB debugging on.**
+1. Connect the player to the Valerion as for laser off on black (above, steps 1 and 2: USB debugging on, Laser projector: Valerion). **Leave USB debugging on.** If the player finds a TITAN or Valerion while set to the other one, it tells you on screen.
 2. **Settings › ClipGuard**: set **Look-ahead (Media Player)** to **Ultra High Performance** or **48 frames**.
 3. **Settings › EBL (Valerion)**: **EBL+ (experimental) = On**. F6 shows EBL+, the laser level and the lift, or why it isn't holding the laser.
-
-### The settings
-- **Deepest dimming:** 5x, 8x (default), 10x or 12x. Deeper gives darker blacks, but the picture is lifted more to make up for it.
-- **Lift:** **Whole picture** (default) lifts everything the same. **Per area** leaves the darkest parts of the scene down. **AI per area** (new in 1.16.2, experimental) is Per area, and faces it finds keep all of the lift, and the detail in dark areas is made stronger so it doesn't sink into the dimmed laser. It looks for faces on the processor, in every second frame.
-- **Highlights:** the roll-off starts where it keeps the most detail in each picture (1.16.2). A bright face or white clothes just under what the laser can show are left alone; the brightest small spots in a bright scene are squeezed a little more.
 
 ### Colours made for your projector
 EBL+'s colours were measured on one projector, so on yours dark scenes can lean slightly to a colour. With a meter, turn EBL+ on and run **Calibrate a projector** (Full calibration): at the end it also measures your lasers, from full to 12x, and EBL+ uses them from then on if they come out better. The last screen shows how far off each level is. To go back to the built-in numbers, delete `valerion-laser.txt` in the Calibration folder.
@@ -326,11 +379,19 @@ EBL+'s colours were measured on one projector, so on yours dark scenes can lean 
 ### Good to know
 - Nothing is installed on the projector. The player starts a small program there each time it connects.
 - The projector's own EBL is off while EBL+ holds the laser, and goes back to what it was.
-- The laser goes back to the projector when the player closes, if the player is gone for 5 seconds, or at 53 °C.
 - While EBL+ is on, EBL off at cuts, EBL only in dark scenes and Custom EBL are off. Your settings come back when you turn it off.
+- Other Valerion models are refused: EBL+ only starts when the projector has the VisionMaster Max's laser table.
+
+### Feedback
+EBL+ only gets better with reports from real rooms and real films. Please send (GitHub Issues or the AVS thread):
+1. the film,
+2. the time in the film,
+3. what you saw (flicker, a halo, a shot too dark, a highlight that clips),
+4. your Lift choice and Deepest dimming.
 
 ## Finding your way around (1.13.0)
 
+- **One Plex library at a time (1.17.0):** on Movies or TV Shows, OK on the tab opens Sort by; with more than one library it also lists **Library**: All libraries, or one of them. Remembered.
 - **Home, Movies and TV Shows:** a panel at the top stays in place and shows the chosen title (its backdrop, title, year, running time, time left, resolution and video type, and summary). Only the covers under it move. On Home, Down and Up change the row.
 - **A to Z:** on Movies and TV Shows a strip of letters (# then A to Z) sits between the panel and the covers. Press Up from the covers (or Back) to move onto it, Left / Right to pick a letter (the covers jump to its first title as you go), Down or OK to return to the covers. Letters with no titles are greyed and skipped. Using the strip sorts the list by title.
 - **Settings:** one page. The sections are listed down the left under four headings (PICTURE, SOUND, LIBRARY, SYSTEM), the chosen section's settings are on the right. OK or Right opens a section, Back returns to the list.

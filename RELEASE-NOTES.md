@@ -1,4 +1,34 @@
-**ClipGuard Media Player 1.16.3.** Download **ClipGuard Media Player Setup 1.16.3.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.17.0.** Download **ClipGuard Media Player Setup 1.17.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.17.0
+
+### EBL+ (Valerion VisionMaster Max, experimental): the lift, retuned
+
+> **Still experimental. Use at your own risk.** These changes were tested on film frames on a PC with the player's own code, and the same changes in our own build were watched on one Valerion. This public build itself has not been run on a projector yet. **Your feedback is how EBL+ gets better:** send the film, the time in the film and what you saw.
+
+- **Lift: AI per area is now the default** (a choice you already saved stays). Whole picture, the traditional lift, and Per area are still there.
+- **Cleaner edges around lifted areas:** fewer halos and less shimmer; gentle in fog and flat pictures.
+- **Roll-off by the shot:** the room under the laser goes to the brightness levels that are really in the shot (all three lifts).
+- **Whole people, not only faces,** keep the lift (AI per area).
+- **Highlights kept** instead of cut, then rolled off (AI per area, Texture format 16-bit float).
+- **Laser up faster after a cut** to a brighter shot (50%, 30%, 20% in the first three frames) and out of black.
+- **A better cut finder,** for cuts between two dark or two similar shots.
+- Tested on 436 films (450 sections, 1,344 moments), plus a fresh exam on 300 sections never used before. Every number, the films used and the known weak spots: README, "EBL+ (experimental)", and docs/EBL-plus-test-films.md.
+
+### Plex
+- **One library at a time** (suggested on AVS). Movies and TV Shows: OK on the tab opens Sort by, and with more than one library a **Library** list: All libraries, or one of them (trailers, test patterns, demos in their own library). Remembered.
+
+### Laser projector
+- **Wrong setting reminder:** if the player finds a Valerion while Laser projector is set to TITAN, or the other way round, it tells you on screen and on the Laser projector row.
+
+### Picture
+- **Texture format: 16-bit float by default.** "Auto" is gone; a saved Auto becomes 16-bit float. 8-bit and 10-bit are still there.
+- **Colours no longer lean slightly green** with CfL and JointBilateral chroma upsampling: red and blue were about 1% low.
+- **BT.2020 SDR and HLG** keep their colours when Output gamut is BT.2020.
+
+### Fixed
+- **At a film's start and after a seek** the first frames of the look-ahead were measured as black: the laser, cuts and faces read 0 there.
+- **Film start:** the renderer's shaders are kept on disk and the LUT is read faster, so a film starts with fewer skipped frames (the first film after an update still builds them once).
 
 ## New in 1.16.3
 
