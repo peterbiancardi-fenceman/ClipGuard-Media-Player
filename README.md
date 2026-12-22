@@ -229,14 +229,12 @@ Both turn the light off on black. The difference is how far ahead each can see.
 - **On:** told early, so the light is back by the time the picture returns. No dark start.
 - **Short blacks:** it knows how long each black lasts, so it can skip ones shorter than **Shortest black to switch**.
 
-**Video Processor has no look-ahead.** It shows each frame as it arrives, with no added delay, so it can't see what's coming.
-- **Off:** 1 frame after the black starts (1/24 of a second at 24p).
-- **On:** told only once the picture has returned, and the TITAN takes about half a second to come back. So each scene after a black can start dark for about half a second.
-- **Short blacks:** it can't know how long a black will last, so it switches off on every black. **Laser on early by** and **Shortest black to switch** don't apply to it.
+**Video Processor: its look-ahead depends on Capture sound** (below).
+- **This PC:** the same look-ahead and the same laser off on black settings as the Media Player.
+- **Receiver:** a look-ahead of at most 12 frames (Settings › ClipGuard › Look-ahead (Video Processor)), because your receiver's own lip-sync delay has to cover it. Laser off on black has its own switch and its own **Laser off timing (Video Processor)** (default and earliest: 1 frame late).
+- **Look-ahead (Video Processor): Off** (for games): each frame is shown as it arrives, so nothing can be seen ahead. The light can only be told once the picture has returned, and the TITAN takes about half a second to come back, so a scene after a black can start dark.
 
-**In short:** the Media Player gives the best result because it can bring the light back in time. The Video Processor still turns the light off for blacks, but each scene after one can start a little dark.
-
-**1.14.0: with Capture sound: This PC, the Video Processor works like the Media Player** (below).
+**In short:** the most look-ahead gives the best result, because the light can be brought back in time. That's the Media Player, or the Video Processor with Capture sound: This PC.
 
 ### Capture sound: Receiver or This PC (1.14.0)
 Settings › Video Processor › **Capture sound**.
@@ -255,7 +253,7 @@ Capture cards can't take Dolby or DTS bitstream, so with **This PC** your source
 
 **What it does.** The player sees the cut coming in its look-ahead, switches the projector's DBLE **off** just before the cut, and switches it back **on** once the bright shot is running. Everywhere else DBLE stays on, including dark scenes with small bright lights.
 
-**Tested:** TITAN Noir Max on Lumen OS with DBLE High, judged by eye at 24p, Media Player. **Not tested yet:** stock XGIMI firmware, DBLE Low, other frame rates. Not for the Valerion, and not for the Video Processor (it has no look-ahead).
+**Tested:** TITAN Noir Max on Lumen OS with DBLE High, judged by eye at 24p, Media Player. **Not tested yet:** stock XGIMI firmware, DBLE Low, other frame rates. Not for the Valerion. In the Video Processor only with Capture sound: This PC.
 
 ### Set it up
 1. Connect the player to the TITAN: steps 1 and 2 of **Laser off on black (FFTB)** above (ADB over network on, **Laser projector: TITAN**, and the **Laser off (ADB test)** works). Laser off on black itself can be on or off.
