@@ -1,4 +1,10 @@
-**ClipGuard Media Player 1.17.0.** Download **ClipGuard Media Player Setup 1.17.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.17.1.** Download **ClipGuard Media Player Setup 1.17.1.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.17.1
+
+- **Text subtitles (SRT) show now,** the ones inside the film and separate SRT files (reported on AVS). Before, nothing was drawn, in a window or fullscreen.
+- Tested on a PC with a test film: started in a small window, at 3440x1440 and at 3840x2160. Not tested yet: HDR films, ASS / SSA / VTT files, a projector. If subtitles are still missing or look wrong, please send the film, the kind of subtitle and the engine log.
+- Known, not fixed yet: resizing the window while a film plays leaves the picture at its old size.
 
 ## New in 1.17.0
 
