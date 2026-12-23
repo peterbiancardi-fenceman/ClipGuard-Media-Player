@@ -8201,6 +8201,10 @@ namespace ClipGuard
             new R(5,0,"ui.showImdbRating",0.0,0.0,0.0,true,0,0,null,1),
             new R(5,3,"sys.resetRenderer",0.0,0.0,0.0,false,0,0,null,1),
             new R(5,3,"src.setup",0.0,0.0,0.0,false,0,0,null,1),
+            new R(2,1,"sub.size",50.0,150.0,75.0,false,0,0,null,0),                 // 1.17.2: subtitle style (SRT), fed to the engine
+            new R(2,2,"sub.colour",0.0,0.0,0.0,false,0,5,new[]{0,1,2,3,4},0),
+            new R(2,2,"sub.font",0.0,0.0,0.0,false,0,6,new[]{0,1,2,3,4,5},0),
+            new R(2,2,"sub.place",0.0,0.0,0.0,false,0,4,new[]{0,1,2,3},0),
             };
 
             static readonly Dictionary<string, string> EngineKeys = new Dictionary<string, string> {
@@ -8229,7 +8233,7 @@ namespace ClipGuard
             static bool IsSettingsKey(string ek)
             {
                 if (ek == "out.cubeLut" || ek == "out.cubeLutMode") return false;
-                return ek.StartsWith("hdr.") || ek.StartsWith("ml.") || ek.StartsWith("out.") || ek.StartsWith("geo.") || ek.StartsWith("postfx.");
+                return ek.StartsWith("hdr.") || ek.StartsWith("ml.") || ek.StartsWith("out.") || ek.StartsWith("geo.") || ek.StartsWith("postfx.") || ek.StartsWith("sub.");
             }
             static bool IniBool(string v)
             {
@@ -8308,7 +8312,7 @@ namespace ClipGuard
                 public bool ExpertOnly;   // 2.190.0: shown only with Menu: Expert
             }
             public static readonly string[] Sections = { "HDR & Tone Mapping", "Curve Settings", "Zion ML Grade", "Enhancement", "Scaling",
-                "Geometry", "Non-Linear Stretch", "Calibration LUT", "Laser off on black", "DBLE (TITAN)", "EBL (Valerion)", "Motion & Frame Rate", "Output", "Tests & Info", "General" };   // 2.172.0: Display & Output split into five
+                "Geometry", "Non-Linear Stretch", "Calibration LUT", "Laser off on black", "DBLE (TITAN)", "EBL (Valerion)", "Motion & Frame Rate", "Output", "Tests & Info", "General", "Subtitles" };   // 2.172.0: Display & Output split into five; 1.17.2: + Subtitles
             static readonly string[] SectionHelp = {
                 "Convert to SDR, tone curve, display target, exposure, gamut.",
                 "The tone curve's own settings (GT7 Adapt has them; the Unplugged curve has none).",
@@ -8324,8 +8328,9 @@ namespace ClipGuard
                 "RIFE 48p and frame rate matching.",
                 "Output gamma and how frames are presented.",
                 "Chroma test and statistics.",
-                "What the player opens in; copy the settings from Unplugged again." };
-            const int S_HDR = 0, S_CURVE = 1, S_ZION = 2, S_ENH = 3, S_SCALE = 4, S_GEO = 5, S_NLS = 6, S_LUT = 7, S_LASER = 8, S_DBLE = 9, S_EBL = 10, S_MOTION = 11, S_OUT = 12, S_TEST = 13, S_GEN = 14;   // 1.15.0: + EBL (Valerion)   // 2.172.0
+                "What the player opens in; copy the settings from Unplugged again.",
+                "Size, colour, font and position for subtitles that have no style of their own (SRT)." };
+            const int S_HDR = 0, S_CURVE = 1, S_ZION = 2, S_ENH = 3, S_SCALE = 4, S_GEO = 5, S_NLS = 6, S_LUT = 7, S_LASER = 8, S_DBLE = 9, S_EBL = 10, S_MOTION = 11, S_OUT = 12, S_TEST = 13, S_GEN = 14, S_SUB = 15;   // 1.15.0: + EBL (Valerion)   // 2.172.0   // 1.17.2: + Subtitles
             public static readonly PRow[] PRows = {
                 new PRow(S_HDR, "hdr.convertToSdr", "Convert to SDR", null, 0, "", "On: HDR is tone mapped to SDR for the projector. Off: HDR is sent as HDR."),
                 new PRow(S_HDR, "hdr.toneMapCurve", "Tone curve", new[] { "Unplugged", "GT7 Adapt" }, 0, "", "The HDR to SDR curve. GT7 Adapt has its own settings under Curve Settings."),
@@ -8480,6 +8485,10 @@ namespace ClipGuard
                 new PRow(S_GEN, "!expert", "Menu", null, 0, "", "Standard (default) hides the expert rows: HDR exposure, shadow detail, contrast, highlight desat, Prefer DV, Windows HDR; Zion tone mode, shadow, dehaze, gamma, gamma top-up, mid-tone target, highlight, highlight shoulder, chroma normal / fire; Deband and its four rows; RTX Video HDR, deinterlacing, double frame rate, blend deint 4:2:0, texture format, dithering; Pan X / Y; all of Non-Linear Stretch; Wait for VBlank, Adjust present time, Reinit on display change. Expert shows everything. Hidden rows keep their settings."),   // 2.190.0
                 new PRow(S_GEN, "!startin", "Start in", null, 0, "", "What the player opens in: the library, or the capture card's picture (the library is then Back / F4 away)."),
                 new PRow(S_GEN, "!copy", "Copy from Unplugged", null, 0, "", "Replaces these settings with Unplugged's current ones (they were copied once, when the player first started)."),
+                new PRow(S_SUB, "sub.size", "Subtitle size", null, 5, "%", "How big subtitles are, as a percent of the standard size. Lower is smaller. Affects subtitles that have no size of their own (SRT)."),
+                new PRow(S_SUB, "sub.colour", "Subtitle colour", new[]{ "White", "Yellow", "Cyan", "Light grey", "Green" }, 0, "", "The fill colour of subtitles that have no colour of their own (SRT)."),
+                new PRow(S_SUB, "sub.font", "Subtitle font", new[]{ "Calibri", "Arial", "Verdana", "Tahoma", "Segoe UI", "Georgia" }, 0, "", "The font of subtitles that have no font of their own (SRT)."),
+                new PRow(S_SUB, "sub.place", "Subtitle position", new[]{ "Bottom", "Bottom (higher)", "Middle", "Top" }, 0, "", "Where subtitles sit on screen."),
             };
 
             public static string SectionHelpOf(int sec) { return sec >= 0 && sec < SectionHelp.Length ? SectionHelp[sec] : ""; }

@@ -1,4 +1,13 @@
-**ClipGuard Media Player 1.17.1.** Download **ClipGuard Media Player Setup 1.17.1.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.17.2.** Download **ClipGuard Media Player Setup 1.17.2.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.17.2
+
+### Subtitles — set your own size, colour, font and position
+- **New Subtitles settings** (Settings → Subtitles): the **size**, **colour**, **font** and **on-screen position** of subtitles that carry no style of their own (SRT files). This answers a request on AVS; the default size is a notch smaller than before too.
+- Experimental, and not yet checked on a projector here — please say if the size or position looks off.
+
+### EBL+ — faint moving speckle in near-black scenes fixed
+- **Fixed:** with the lift on, scenes that are almost entirely black could show faint moving speckle, because the picture's darkest grain was lifted along with real detail. The lift now fades to nothing as a scene nears pure black, so the grain stays down and pure black stays black. Reported by a Valerion user on AVS.
 
 ## New in 1.17.1
 
