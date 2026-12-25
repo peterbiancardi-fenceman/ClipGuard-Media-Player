@@ -39,7 +39,7 @@ import java.util.regex.Pattern;
 //   UNIT <current:light,...;green;blue>: this projector's own lasers (only while not holding); UNIT alone: the ones in here again
 // Ends by itself after 10 minutes without a client. One file, its state while holding: /data/local/tmp/clipguard-valerion.state
 public class ValerionLaser {
-    static final int PORT = 5599, VERSION = 103;
+    static final int PORT = 5599, VERSION = 104;   // 104: the lead eases in (EASE)
     static final String SVC = "vendor.vt.hs_av_service.IHisSystemApiAidl/default";
     static final File STATE = new File("/data/local/tmp/clipguard-valerion.state");
     static final double HOT = 53, COOL = 50;
@@ -181,8 +181,13 @@ public class ValerionLaser {
     static volatile int menu = 10;
     static volatile double tempNow = T0, tempAt = T0;   // followed smoothly; at the last correction
     static double curShare = 1.0, loadSlow = 1.0;   // the share set; its slow average
-    // the laser's own temperature for a share: the sensor follows late, so a share over / under its slow average is warmer / cooler than the sensor says
-    static double own(double share) { return tempAt + LAG * (share - loadSlow); }
+    // the laser's own temperature: the sensor follows late, so a share over / under its slow average is warmer / cooler than the sensor says.
+    // 104 (meter run on a VisionMaster Max, 24 Dec 2026): the laser gets there over about EASE s, not at once (held at 27% after full: red's
+    // light rose 1.9% in 13 s, 5.7% in 31 s, 16% in 2 min while the sensor went 42 -> 37 C; LAG at once was 4.6 points ahead at the change,
+    // right from ~30 s on). So lead eases to LAG x (share - slow average) once a second and the share asked for doesn't move it at once.
+    static final double EASE = 20.0;
+    static double lead = 0.0;
+    static double own(double share) { return tempAt + lead; }
     static volatile long lastMsg, lastSet;
     static int chkOther; static int[] chkSeen = { 0, 0, 0 }; static long chkLogged;
 
@@ -248,7 +253,7 @@ public class ValerionLaser {
             nap(300);   // it sends them right after
             if (!off || mapWhen < from || white == null) { if (e > 0) setEbl(e); else setEbl(0); log("EBL+ NOT started: the projector didn't say its currents"); return "ERR the currents weren't read"; }
             if (t < 0) log("EBL+: the laser's temperature isn't in the log: no correction until it is");
-            synchronized (curGate) { eblWas = e; tempNow = tempAt = t > 0 ? t : T0; loadSlow = 1.0; }
+            synchronized (curGate) { eblWas = e; tempNow = tempAt = t > 0 ? t : T0; loadSlow = 1.0; lead = 0.0; }
             keep();
             boolean ok;
             synchronized (curGate) { int[] m = currentsFor(white, 1.0, own(1.0)); ok = !stopTake && setCur(m); if (ok) { mix = m; curShare = 1.0; lastSet = lastMsg = System.currentTimeMillis(); chkOther = 0; chkSeen = new int[3]; } }
@@ -290,9 +295,9 @@ public class ValerionLaser {
             if (now - tick >= 1000) {
                 tick = now;
                 if (t > 0) tempNow += (t - tempNow) * FOLLOW;   // whole degrees, smoothed: the colour glides instead of stepping
-                final double was = loadSlow;
-                synchronized (curGate) { loadSlow += (curShare - loadSlow) / LOADT; }
-                moved += Math.abs(loadSlow - was) * LAG;
+                final double was = lead;
+                synchronized (curGate) { loadSlow += (curShare - loadSlow) / LOADT; lead += (LAG * (curShare - loadSlow) - lead) * (1 - Math.exp(-1.0 / EASE)); }
+                moved += Math.abs(lead - was);   // 104: the eased lead, so the colour follows the laser's own pace in small steps
                 if ((Math.abs(tempNow - tempAt) >= 0.2 || moved >= 0.2 || again) && !levelWithin(30)) synchronized (curGate) {
                     if (mix != null) { tempAt = tempNow; moved = 0; again = false; int[] m = currentsFor(white, curShare, own(curShare)); if ((m[0] != mix[0] || m[1] != mix[1] || m[2] != mix[2]) && setCur(m)) { mix = m; lastSet = now; } }
                 }

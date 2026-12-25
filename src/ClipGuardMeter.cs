@@ -358,6 +358,10 @@ namespace ClipGuard
             TopMost = true;
             KeyPreview = true;
             DoubleBuffered = true;
+            // 1.18.0: the calibration's laser dimming line follows the player (dimming-state.txt), read every 2 s
+            System.Windows.Forms.Timer dimTimer = new System.Windows.Forms.Timer { Interval = 2000 };
+            dimTimer.Tick += delegate { if (CalApp.ReadState()) Invalidate(); };
+            dimTimer.Start();
             Cursor.Hide();
             Screen[] all = Screen.AllScreens;
             Screen cur = Screen.FromPoint(Cursor.Position);

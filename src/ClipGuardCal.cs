@@ -310,6 +310,24 @@ namespace ClipGuard
         public static string Name = "", Ccss = "", OutDir = "", ArgyllBin = "", Screen = "";
         public static string LaserIp = "";   // 1.16.0: the Valerion's address: its lasers are measured for EBL+ at the end (the key is in CG_LASER_KEY)
         public static bool Dimmed; public static string DimText = "";   // 1.16.0: the player switched the laser dimming off (Dimmed), or why it couldn't
+        // 1.18.0: the player writes dimming-state.txt in OutDir ("1|..." off, "0|..." not, with why) whenever the state changes, so
+        // the line follows what is true now, not only the answer at the start. Read every 2 s by MeterForm's timer; true = changed.
+        static string stateSeen = "";
+        public static bool ReadState()
+        {
+            if (!On || OutDir.Length == 0) return false;
+            string t;
+            try
+            {
+                string f = System.IO.Path.Combine(OutDir, "dimming-state.txt");
+                if (!System.IO.File.Exists(f)) return false;
+                t = System.IO.File.ReadAllText(f).Trim();
+            }
+            catch (Exception) { return false; }
+            if (t == stateSeen || t.Length < 3 || t[1] != '|' || (t[0] != '0' && t[0] != '1')) return false;
+            stateSeen = t; Dimmed = t[0] == '1'; DimText = t.Substring(2);
+            return true;
+        }
         public static string File { get { return Safe(Name); } }
         public static string Safe(string n)
         {

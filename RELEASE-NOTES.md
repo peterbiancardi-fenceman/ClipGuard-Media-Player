@@ -1,4 +1,47 @@
-**ClipGuard Media Player 1.17.2.** Download **ClipGuard Media Player Setup 1.17.2.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.18.0.** Download **ClipGuard Media Player Setup 1.18.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.18.0
+
+> These are the same changes as in our own build. This public build was compiled and checked here, but has **not been run on a projector yet**. Your feedback (film, time in the film, what you saw) is how it gets better.
+
+### EBL+ — new setting: Stay dark
+- **Settings › EBL (Valerion) › Stay dark: Off / Mild / Strong / Max.** How much small bright areas (a lamp, a window, a flash) may lift the laser.
+  - **Off** (default): as before, halfway between the area rule and the light the brightest 0.05% of the picture needs.
+  - **Mild**: the area rule alone.
+  - **Strong**: the area rule, and a bright area must be 3x bigger to lift the laser as much.
+  - **Max**: 10x bigger.
+- Darker blacks, but small highlights are shown dimmer. Measured over the whole of *Thunderbolts\** with the same rules on a TITAN (deepest dimming 12x; every frame's decision recorded):
+
+  | Stay dark | Laser in dark scenes | Blacks darker | Small highlights dimmer (worst 10% of dark frames) |
+  |---|---|---|---|
+  | Off | 49% | – | – |
+  | Mild | 45% | 9% | 0.3 stop |
+  | Strong | 37.5% | 23% | 1 stop |
+  | Max | 27% | 44% | 2 stops |
+
+  Not yet measured on a Valerion.
+
+### EBL+ — nothing restarts at a change of shot
+- The laser, the lift per area, faces and people and the roll-off no longer start over at every change of shot: they flow through it. Past a change of shot a rise is spread over the look-ahead in small steps. Only a film start, a seek and the first picture after black start fresh (there the laser still rises 50%, 30%, 20% in the first three frames).
+- Why: in flowing scenes every change of shot was a small restart, and the laser climbed in steps there.
+
+### ML grade — no more bright frames at cuts
+- **Fixed:** each frame was graded with the numbers of a frame 2 earlier (4 with RIFE). At a cut to a brighter shot, its first 2–4 frames got the old, darker shot's lift: a short bright burst (*Thor: Love and Thunder* 0:57:08.9: picture 7.6% → 37.4% for 4 frames → 29.1%). Now each frame waits until its own numbers are there and is graded with them, on every frame, not only at cuts.
+- The picture is 2 frames later (4 with RIFE): 83 / 167 ms at 23.976. The sound, the subtitles and RIFE's motion check follow. The look-ahead stays 48 frames. With the ML grade off nothing changes.
+- Tested in our own build: the *Thor* section played by itself in a test copy, all 7 bursting cuts became one clean step, RIFE on and off.
+
+### TITAN — dynamic contrast forced off
+- On a TITAN the player switches the projector's dynamic contrast off when it connects, at every film start, capture start and calibration, and reads it every 5 seconds while connected: if it is on again, it is switched off again. Every change is written to the log.
+- Only on a TITAN, and only when the projector answers whether it is on or off; otherwise it is left alone. Found on a TITAN Noir Max; not tried on other firmware. In game mode the projector may refuse it: then it is logged and left.
+
+### Fixes
+- **A crash right after black** (in the ML grade's measurement of an all-black frame) is fixed.
+- **The Valerion program is copied only to a Valerion.** The projector's model is asked again right before the copy (a player set to Valerion once copied it to a TITAN). On an XGIMI projector, our two Valerion files are removed if they were ever left there.
+- **Calibration:** the laser dimming line in the calibration now follows the player while it runs, instead of showing only the answer from the start (it could warn that dimming wasn't off although it was a moment later).
+- **Valerion colours while the laser moves (EBL+):** the program on the Valerion (version 104) no longer jumps its estimate of the laser's own temperature when the level changes; it eases in over about 20 s, as the laser itself does (metered on a VisionMaster Max: within 0.8 points in the first 20 s, was up to 4.6). An older version still running is replaced by itself.
+
+### Screensaver
+- After 3 minutes without a key, remote button or mouse input, on the menus only, a random film's backdrop from your Plex library fills the screen, a new one every 30 seconds. Never while a film plays, the capture card runs or a dialog is up. Any key, click or mouse move ends it (that first key only wakes it).
 
 ## New in 1.17.2
 
