@@ -1,4 +1,14 @@
-**ClipGuard Media Player 1.18.0.** Download **ClipGuard Media Player Setup 1.18.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.18.1.** Download **ClipGuard Media Player Setup 1.18.1.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.18.1
+
+> Asked for on AVS. Compiled and checked here, not yet tried on a film.
+
+### Subtitles — smaller, and MPC-HC's Override placement
+- **Settings › Subtitles › Subtitle size** now goes down to **25%** (was 50%). As before, it sizes subtitles that have no size of their own (SRT).
+- **New: Override placement (Off / On), Horizontal position, Vertical position**, copied from MPC-HC (Options › Subtitles), with MPC-HC's defaults (50% / 90%) and its own code for placing them. On puts text subtitles (SRT, and ASS/SSA even with their own position) and DVD subtitles at that spot: lower the vertical position to lift subtitles off a bottom black bar. When On, it takes over from Subtitle position.
+- **Blu-ray (PGS) subtitles are not moved**, the same as in MPC-HC.
+- A placement change shows at once, on a separate subtitle file and on a subtitle track in the film. A size change shows at once on a separate subtitle file; a track in the film takes it the next time the track is chosen (as in 1.17.2).
 
 ## New in 1.18.0
 

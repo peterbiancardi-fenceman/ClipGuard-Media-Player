@@ -8241,10 +8241,13 @@ namespace ClipGuard
             new R(5,0,"ui.showImdbRating",0.0,0.0,0.0,true,0,0,null,1),
             new R(5,3,"sys.resetRenderer",0.0,0.0,0.0,false,0,0,null,1),
             new R(5,3,"src.setup",0.0,0.0,0.0,false,0,0,null,1),
-            new R(2,1,"sub.size",50.0,150.0,75.0,false,0,0,null,0),                 // 1.17.2: subtitle style (SRT), fed to the engine
+            new R(2,1,"sub.size",25.0,150.0,75.0,false,0,0,null,0),                 // 1.17.2: subtitle style (SRT), fed to the engine   // 1.18.1: down to 25 % (was 50)
             new R(2,2,"sub.colour",0.0,0.0,0.0,false,0,5,new[]{0,1,2,3,4},0),
             new R(2,2,"sub.font",0.0,0.0,0.0,false,0,6,new[]{0,1,2,3,4,5},0),
             new R(2,2,"sub.place",0.0,0.0,0.0,false,0,4,new[]{0,1,2,3},0),
+            new R(2,2,"sub.ovr",0.0,0.0,0.0,false,0,2,new[]{0,1},0),                 // 1.18.1: MPC-HC's Override placement (Off / On)
+            new R(2,1,"sub.hpos",0.0,100.0,50.0,false,0,0,null,0),                  // 1.18.1: its horizontal position, % (MPC-HC default 50)
+            new R(2,1,"sub.vpos",0.0,100.0,90.0,false,0,0,null,0),                  // 1.18.1: its vertical position, % (MPC-HC default 90)
             };
 
             static readonly Dictionary<string, string> EngineKeys = new Dictionary<string, string> {
@@ -8526,10 +8529,13 @@ namespace ClipGuard
                 new PRow(S_GEN, "!expert", "Menu", null, 0, "", "Standard (default) hides the expert rows: HDR exposure, shadow detail, contrast, highlight desat, Prefer DV, Windows HDR; Zion tone mode, shadow, dehaze, gamma, gamma top-up, mid-tone target, highlight, highlight shoulder, chroma normal / fire; Deband and its four rows; RTX Video HDR, deinterlacing, double frame rate, blend deint 4:2:0, texture format, dithering; Pan X / Y; all of Non-Linear Stretch; Wait for VBlank, Adjust present time, Reinit on display change. Expert shows everything. Hidden rows keep their settings."),   // 2.190.0
                 new PRow(S_GEN, "!startin", "Start in", null, 0, "", "What the player opens in: the library, or the capture card's picture (the library is then Back / F4 away)."),
                 new PRow(S_GEN, "!copy", "Copy from Unplugged", null, 0, "", "Replaces these settings with Unplugged's current ones (they were copied once, when the player first started)."),
-                new PRow(S_SUB, "sub.size", "Subtitle size", null, 5, "%", "How big subtitles are, as a percent of the standard size. Lower is smaller. Affects subtitles that have no size of their own (SRT)."),
+                new PRow(S_SUB, "sub.size", "Subtitle size", null, 5, "%", "How big subtitles are, as a percent of the standard size, 25 to 150. Lower is smaller. Affects subtitles that have no size of their own (SRT)."),
                 new PRow(S_SUB, "sub.colour", "Subtitle colour", new[]{ "White", "Yellow", "Cyan", "Light grey", "Green" }, 0, "", "The fill colour of subtitles that have no colour of their own (SRT)."),
                 new PRow(S_SUB, "sub.font", "Subtitle font", new[]{ "Calibri", "Arial", "Verdana", "Tahoma", "Segoe UI", "Georgia" }, 0, "", "The font of subtitles that have no font of their own (SRT)."),
-                new PRow(S_SUB, "sub.place", "Subtitle position", new[]{ "Bottom", "Bottom (higher)", "Middle", "Top" }, 0, "", "Where subtitles sit on screen."),
+                new PRow(S_SUB, "sub.place", "Subtitle position", new[]{ "Bottom", "Bottom (higher)", "Middle", "Top" }, 0, "", "Where subtitles that have no position of their own (SRT) sit on screen. Override placement, when On, takes over from this."),
+                new PRow(S_SUB, "sub.ovr", "Override placement", new[]{ "Off", "On" }, 0, "", "As in MPC-HC (Options > Subtitles): On puts text subtitles (SRT and ASS/SSA, even ones with their own position) and DVD subtitles at the horizontal and vertical position below. Useful to keep subtitles off the black bars. Blu-ray (PGS) subtitles are not moved (MPC-HC doesn't move them either)."),
+                new PRow(S_SUB, "sub.hpos", "Horizontal position", null, 1, "%", "With Override placement On: where the middle of the subtitles sits across the picture. 0 = left edge, 50 = centre (default), 100 = right edge."),
+                new PRow(S_SUB, "sub.vpos", "Vertical position", null, 1, "%", "With Override placement On: where the bottom of the subtitles sits, from the top of the picture. 0 = top, 100 = bottom, default 90. Lower it to lift subtitles off a bottom black bar."),
             };
 
             public static string SectionHelpOf(int sec) { return sec >= 0 && sec < SectionHelp.Length ? SectionHelp[sec] : ""; }
