@@ -1,4 +1,26 @@
-**ClipGuard Media Player 1.18.1.** Download **ClipGuard Media Player Setup 1.18.1.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.19.0.** Download **ClipGuard Media Player Setup 1.19.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.19.0
+
+> The same changes as in our own build. Compiled and checked here, not yet tried on a projector. Both new settings are **Off** by default: nothing changes until you turn them on.
+
+### EBL+ — new setting: Smooth deep scenes
+- **Settings › EBL (Valerion) › Smooth deep scenes: Off / Mild / Strong.** With Lift Per area or AI per area, the deeper the dimming, the more evenly the lift is spread: dark areas get a share of the lift the bright ones get, so neighbouring areas differ less.
+- Fewer halos and less flicker, a less processed look. The cost: some depth (dark areas sit a little brighter) and a little more visible grain in them.
+- Nothing changes up to 2x dimming; the most at 12x. **Mild**: dark areas get up to half the lift. **Strong**: up to three quarters.
+- Tested on 450 films at 8-12x with the TITAN's rules (halos / contrast / grain against Off): Mild 18.9 -> 9.8 / -0.22 stop / +13%; Strong 18.9 -> 5.7 / -0.37 stop / +20%. Not yet measured on a Valerion.
+- No effect with Lift: Whole picture. The laser is not changed.
+
+### New setting: Ignore subtitles (EBL and DBLE)
+- **Settings › EBL (Valerion) › Ignore subtitles** and **Settings › DBLE (TITAN) › Ignore subtitles: Off / On.** Asked for by a user: subtitles that are part of the picture (burned into the film, or put in by a source before ClipGuard gets it) can make the laser rise.
+- **On**: the measurements the dimming goes by leave out the black bars and the bottom 14% of the picture (the part EBL+'s lift per area already left out):
+  - EBL+: its laser level and roll-off;
+  - EBL off at cuts, EBL only in dark scenes, DBLE off at cuts, DBLE only in dark scenes: the level they go by;
+  - DBLE: ClipGuard's estimate of DBLE's laser.
+- Bright things in that strip (a lamp at the bottom of the picture) don't lift the laser either.
+- **Laser off on black still counts subtitles**, so a subtitle on a black screen stays readable.
+- The projector's own DBLE or EBL (without EBL+) still measures the whole picture it receives, subtitles included: this setting changes only what ClipGuard decides.
+- Subtitles ClipGuard draws itself (from Plex or a file) never counted: they are drawn after the dimming has been measured.
 
 ## New in 1.18.1
 
