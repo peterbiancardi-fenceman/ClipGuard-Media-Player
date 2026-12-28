@@ -1,4 +1,11 @@
-**ClipGuard Media Player 1.19.0.** Download **ClipGuard Media Player Setup 1.19.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.19.1.** Download **ClipGuard Media Player Setup 1.19.1.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.19.1
+
+### EBL+: moving static in the black bars fixed (16-bit float)
+- **Fixed:** with EBL+ on and 16-bit float, moving static could show in the black bars. The roll-off's maths turned pixels a touch below black into bright specks. Below where the roll-off starts it now leaves every pixel exactly as it is; bright pixels are handled as before. It did not show with 10-bit.
+- Found, fixed and tested on a VMax by **greg1999** ([GitHub issue #2](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player/issues/2)). Thank you!
+- The fix compiles and checks out here; not yet run on a projector here.
 
 ## New in 1.19.0
 
