@@ -1,4 +1,11 @@
-**ClipGuard Media Player 1.19.1.** Download **ClipGuard Media Player Setup 1.19.1.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.19.2.** Download **ClipGuard Media Player Setup 1.19.2.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.19.2
+
+### Frame lock follows a change of refresh rate
+- **Fixed:** when the display's refresh rate changed after frame lock had started (for example from 60 Hz to 24 Hz for the film), frame lock could keep timing the frames for the old rate. It now takes over the new rate once Windows' own setting agrees with what it measures; a single missed refresh still doesn't count.
+- Found, fixed and tested by **greg1999** ([GitHub issue #2](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player/issues/2)): with the fix their logs followed 23.976 and 24 Hz films. Thank you again!
+- Compiled and checked here; not yet run on a projector here.
 
 ## New in 1.19.1
 
