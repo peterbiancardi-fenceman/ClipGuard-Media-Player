@@ -1141,8 +1141,44 @@ namespace ClipGuard
         bool EblDarkUsed() { return EblDark() && LaserDevice() == 1 && !EblPlus(); }
         int DpLift() { string t = Ini("EblPlusLift", "2").Trim(); return t == "1" ? 1 : t == "2" ? 2 : 0; }   // 0 the whole picture, 1 per area, 2 AI per area (1.16.2; 1.17.0: AI per area unless chosen otherwise)
         static readonly string[] DpLifts = { "Whole picture", "Per area", "AI per area" };
-        static readonly int[] DpDeeps = { 5, 8, 10, 12 };                 // the deepest dimming, x-times
-        int DpDeep() { int v; return int.TryParse(Ini("EblPlusDeep", "8"), out v) && Array.IndexOf(DpDeeps, v) >= 0 ? v : 8; }
+        // 1.20.0: also 16x and 20x, but only once the Deep dimming color correction has been run and saved (DeepHas: its twelve factors in
+        // DeepFixValerion); without it a kept 16 / 20 counts as 12, so the renderer never gets more than 12x.
+        static readonly int[] DpDeeps = { 5, 8, 10, 12, 16, 20 };         // the deepest dimming, x-times
+        bool DeepHas() { return Ini("DeepFixValerion", "").Split(',').Length == 12; }
+        bool ShiftHas() { return ShiftFix.HasColor(Ini("ColorFixValerion", "")); }
+        int DpDeep()
+        {
+            int v;
+            if (!int.TryParse(Ini("EblPlusDeep", "8"), out v) || Array.IndexOf(DpDeeps, v) < 0) return 8;
+            if (v > 12 && !DeepHas()) v = 12;
+            return v;
+        }
+        // 1.20.0: Tone models: 0 = Gen 1 (as before), 1 = Gen 2 (ViewShared.mlGen)
+        int MlGen() { return Ini("MlGen", "0") == "1" ? 1 : 0; }
+#if PLAYER
+        const string DeepFirst = "Run the deep dimming color correction first.";
+        void DpDeepStep(int dir)
+        {
+            int n = DpDeeps[Math.Max(0, Math.Min(DpDeeps.Length - 1, Array.IndexOf(DpDeeps, DpDeep()) + (dir < 0 ? -1 : 1)))];
+            if (n > 12 && !DeepHas()) { message = DeepFirst; Invalidate(); return; }
+            SetIni("EblPlusDeep", n.ToString(CultureInfo.InvariantCulture)); PublishView();
+        }
+        // 1.20.0: the laser colour corrections (Color shift correction, Deep dimming color correction) are kept here, in clipguard.ini, and
+        // sent to the program (p 7) before every take of the laser. Nothing kept: nothing sent. False: it was not taken.
+        bool DpDeepSend()
+        {
+            string dt = Ini("DeepFixValerion", "");
+            double[] k = ShiftFix.Compose(ShiftFix.ParseColor(Ini("ColorFixValerion", "")), ShiftFix.Parse(dt, 12));
+            if (k == null) return true;
+            int[] a = new int[k.Length];
+            for (int i = 0; i < k.Length; i++) a[i] = (int)Math.Round(k[i] * 1e6);
+            double ms; int[] rp;
+            string r = LaserApp.Call('p', 7, a, out ms, out rp);
+            bool ok = r != null && r.StartsWith("OK");
+            TitanLaser.Log("EBL+: the laser colour corrections " + ShiftFix.Text(k) + (ok ? " sent" : " NOT taken: " + (r ?? "no answer")));
+            return ok;
+        }
+#endif
         // 1.18.0: Stay dark, how much small bright areas may lift the laser (ViewShared.dpDark): 0 Off (as before: half the area rule,
         // half the brightest 0.05%), 1 Mild (the area rule alone), 2 Strong (and a bright area counts 3x smaller), 3 Max (10x smaller)
         static readonly string[] DpDarks = { "Off", "Mild", "Strong", "Max" };
@@ -1190,14 +1226,9 @@ namespace ClipGuard
         public static string UnitFile { get { return Path.Combine(CalDir, "valerion-laser.txt"); } }
         static bool DpStart(int t)
         {
-            string u = "";
-            try { if (File.Exists(UnitFile)) foreach (string l in File.ReadAllLines(UnitFile)) if (l.StartsWith("UNIT ")) u = l; } catch (Exception) { }
-            if (u.Length > 0)
-            {
-                string a = LaserApp.Line(u);
-                TitanLaser.Log("EBL+: this projector's own laser numbers " + (a == "OK" ? "in use" : "NOT taken: " + (a ?? "no answer")));
-            }
-            else LaserApp.Line("UNIT");   // the program's own again
+            // 1.20.0: always the laser numbers in the program. The numbers a calibration of 1.16.0-1.19.2 measured for this projector
+            // (valerion-laser.txt) are no longer used: the Color shift correction, its own run, is measured on the program's own table.
+            LaserApp.Line("UNIT");
             return DpRefSend(t);
         }
         static bool DpRefSend(int t)
@@ -1250,15 +1281,15 @@ namespace ClipGuard
             for (int i = 0; i < 350 && !calOff && !closing; i++) Thread.Sleep(100);
             TitanLaser.Log("calibration: " + (calOff ? "the laser dimming is off" : "the laser dimming is NOT known to be off: " + calWhy));
             calLaserIp = "";
-            if (calOff && TitanLaser.Valerion)   // the Valerion's lasers are measured for EBL+ at the end of the run: the program has to be there
+            if (calOff && TitanLaser.Valerion)   // 1.20.0: the Color shift correction and the Deep dimming color correction talk to the EBL+ program: it has to be there
             {
                 if (valMax == 0) valMax = TitanLaser.MaxTable();
                 if (valMax == 1)
                 {
                     LaserApp.Key = Ini("LaserAppKeyV", "");
-                    string w = LaserApp.Key.Length > 0 && LaserApp.Ping() == null && LaserApp.Version >= 104 ? null : ValAppStart();   // 1.18.0: 104
+                    string w = LaserApp.Key.Length > 0 && LaserApp.Ping() == null && LaserApp.Version >= 105 ? null : ValAppStart();   // 1.18.0: 104   // 1.20.0: 105
                     valAppUp = w == null;
-                    if (w == null) calLaserIp = TitanLaser.Ip; else TitanLaser.Log("calibration: the lasers won't be measured: " + w);
+                    if (w == null) calLaserIp = TitanLaser.Ip; else TitanLaser.Log("calibration: the EBL+ program isn't there for the correction runs: " + w);
                 }
             }
             return calOff ? null : calWhy;
@@ -1453,8 +1484,9 @@ namespace ClipGuard
                         else valAppUp = true;
                         if (!valAppUp) { }
                         else if (!LaserApp.AppNow(out dpNowMs)) { dpWhy = 1; valAppUp = false; }
-                        else if (LaserApp.Version < 104) { dpWhy = 1; LaserApp.Quit(); valAppUp = false; }   // 1.18.0: 104 (the lead eases in): an older one is replaced
+                        else if (LaserApp.Version < 105) { dpWhy = 1; LaserApp.Quit(); valAppUp = false; }   // 1.18.0: 104 (the lead eases in): an older one is replaced   // 1.20.0: 105 (the colour corrections, 16x / 20x)
                         else if (!DpStart(dpRef = lutTemp)) { dpWhy = 1; dpRef = -1; }
+                        else if (!DpDeepSend()) { dpWhy = 1; }   // 1.20.0
                         else if (LaserQueue.Send(3, -1, true, dpNowMs, 'p', 1, new int[0]) != null) { dpTaking = true; dpWhy = 0; dpHeard = DateTime.Now; TitanLaser.Log("EBL+: the program was asked to take the laser"); }
                         else dpWhy = 1;
                         }
@@ -2088,6 +2120,7 @@ namespace ClipGuard
                 viewAcc.Write(616, EblPlus() ? 1 : 0);
                 viewAcc.Write(620, DpDark());   // 1.18.0: ViewShared.dpDark, Stay dark
                 viewAcc.Write(624, DpSmooth());   // 1.19.0: ViewShared.dpSmooth, Smooth deep scenes
+                viewAcc.Write(632, MlGen());   // 1.20.0: ViewShared.mlGen, Tone models (0 Gen 1, 1 Gen 2)
                 viewAcc.Write(628, (vEbl ? EblIgnSubs() : DbleIgnSubs()) ? 1 : 0);   // 1.19.0: ViewShared.subIgn, Ignore subtitles (the projector in use)
                 LaserStart();   // 1.8.0: always (it also reads the renderer's hold for the sound); the TITAN only when laser off on black is on
                 viewAcc.Write(192, RifeUp());   // 1.3.0: the made frame's upscale: 0 Lanczos, 1 RAVU-Zoom-AR
@@ -5624,7 +5657,10 @@ namespace ClipGuard
                 else if (key == "!dbledarkbelow") { SetIni("DbleDarkBelow", Math.Max(5, Math.Min(250, DbleDarkBelow() + (dir < 0 ? -5 : 5))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.171.0
                 else if (key == "!eblplus") { SetIni("EblPlus", EblPlusSet() ? "0" : "1"); PublishView(); }   // 1.16.0
                 else if (key == "!ebllift") { SetIni("EblPlusLift", ((DpLift() + (dir < 0 ? 2 : 1)) % 3).ToString(CultureInfo.InvariantCulture)); PublishView(); }
-                else if (key == "!ebldeep") { SetIni("EblPlusDeep", DpDeeps[Math.Max(0, Math.Min(DpDeeps.Length - 1, Array.IndexOf(DpDeeps, DpDeep()) + (dir < 0 ? -1 : 1)))].ToString(CultureInfo.InvariantCulture)); PublishView(); }
+                else if (key == "!ebldeep") DpDeepStep(dir);   // 1.20.0: over 12x only after the Deep dimming color correction
+                else if (key == "!eblshiftcal") { if (k == Keys.Enter) DeepCalBegin(2); }   // 1.20.0
+                else if (key == "!ebldeepcal") { if (k == Keys.Enter) DeepCalBegin(1); }   // 1.20.0
+                else if (key == "!mlgen") { SetIni("MlGen", MlGen() == 1 ? "0" : "1"); PublishView(); }   // 1.20.0
                 else if (key == "!eblstay") { SetIni("EblStayDark", Math.Max(0, Math.Min(3, DpDark() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.18.0
                 else if (key == "!eblsmooth") { SetIni("EblSmooth", Math.Max(0, Math.Min(2, DpSmooth() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.19.0
                 else if (key == "!eblignsubs") { SetIni("EblIgnoreSubs", EblIgnSubs() ? "0" : "1"); PublishView(); }   // 1.19.0
@@ -5716,7 +5752,10 @@ namespace ClipGuard
             if ((key == "!eblcut" || key == "!ebldark" || key == "!eblcustom") && EblPlusSet()) return "Off (EBL+ is on)";   // 1.16.0
             if (key == "!eblplus") return !EblPlusSet() ? "Off" : (LaserDevice() == 1 ? "On" : "On (needs Laser projector Valerion)");
             if (key == "!ebllift") return DpLifts[DpLift()] + (EblPlusSet() ? "" : " (needs EBL+ on)");
-            if (key == "!ebldeep") return DpDeep() + "x" + (EblPlusSet() ? "" : " (needs EBL+ on)");
+            if (key == "!ebldeep") return DpDeep() + "x" + (DpDeep() == 12 && !DeepHas() ? " (deeper: run the deep dimming color correction first)" : "") + (EblPlusSet() ? "" : " (needs EBL+ on)");
+            if (key == "!eblshiftcal") return DeepCalText(2);   // 1.20.0
+            if (key == "!ebldeepcal") return DeepCalText(1);   // 1.20.0
+            if (key == "!mlgen") return MlGen() == 1 ? "Gen 2" : "Gen 1";   // 1.20.0
             if (key == "!eblstay") return DpDarks[DpDark()] + (EblPlusSet() ? "" : " (needs EBL+ on)");   // 1.18.0
             if (key == "!eblsmooth") return DpSmooths[DpSmooth()] + (!EblPlusSet() ? " (needs EBL+ on)" : DpSmooth() > 0 && DpLift() == 0 ? " (no effect with Lift: Whole picture)" : "");   // 1.19.0
             if (key == "!eblignsubs") return !EblIgnSubs() ? "Off" : (LaserDevice() == 1 ? "On" : "On (needs Laser projector Valerion)");   // 1.19.0
@@ -5831,7 +5870,7 @@ namespace ClipGuard
             for (int r = 0; r < vis && first + r < count; r++)
             {
                 int i = first + r;
-                string label, val;
+                string label, val; bool rowOff = false;
                 if (cg) { label = host2.TabRowName(cgRows[i]); val = host2.TabRowValue(cgRows[i]); }
                 else if (i >= rows.Count)
                 {
@@ -5843,15 +5882,16 @@ namespace ClipGuard
                     UnpluggedSettings.PRow p = UnpluggedSettings.PRows[rows[i]];
                     label = p.Label;
                     val = p.Key.StartsWith("!") ? PlayerRowValue(p.Key) : UnpluggedSettings.ValueOf(rows[i]);
+                    rowOff = (p.Key == "!ebldeepcal" || p.Key == "!eblshiftcal") && DeepCalWhy() != null;   // 1.20.0: greyed out until it can run
                 }
                 float y = 180 + r * (rowH + 6);
                 RectangleF rr = new RectangleF(paneX, y, paneW, rowH);
                 FillCard(g, rr);
                 bool focus = !inList && i == picIdx;
-                Txt(g, label, 22, focus, Color.White, paneX + 26, y + 10);
+                Txt(g, label, 22, focus, rowOff ? Color.FromArgb(110, 112, 120) : Color.White, paneX + 26, y + 10);
                 float vw = g.MeasureString(val, vf).Width;
                 float vx = vw <= paneW - 640 ? paneX + paneW - 24 - vw : paneX + 580;   // right-aligned; a long value starts after the labels
-                Txt(g, val, 22, false, focus ? Color.White : Grey, vx, y + 10);
+                Txt(g, val, 22, false, rowOff ? Color.FromArgb(110, 112, 120) : focus ? Color.White : Grey, vx, y + 10);
                 { int ii = i; int ss = sec; Hit(rr, delegate { navFocus = false; picSec = ss; picIdx = ii; }); }
                 if (!navFocus && focus) Focus(g, rr);
             }
@@ -6139,9 +6179,62 @@ namespace ClipGuard
         }
 
         bool calStarting;
+        // 1.20.0: the Color shift correction and the Deep dimming color correction: their own rows under EBL > Deepest dimming. Each runs
+        // with what the chosen LUT's calibration ran with: its correction file and meter mode, kept in the LUT's .txt by ClipGuard Meter
+        // (ccss= / meter=). Null: it can run; else why not.
+        string DeepCalWhy() { string a, b; int c; return DeepCalWhy(out a, out b, out c); }
+        string DeepCalWhy(out string name, out string ccss, out int meter)
+        {
+            name = ""; ccss = ""; meter = -1;
+            const string first = "Run a 3D LUT calibration first";
+            if (LaserDevice() != 1) return "Needs Laser projector Valerion";
+            string f = UnpluggedSettings.LutFile();
+            if (string.IsNullOrEmpty(f)) return first + " (no LUT chosen)";
+            string cs = null;
+            try
+            {
+                string t = Path.ChangeExtension(f, ".txt");
+                if (!File.Exists(t)) return first;
+                foreach (string raw in File.ReadAllLines(t))
+                {
+                    string l = raw.Trim();
+                    if (l.StartsWith("ccss=")) cs = l.Substring(5).Trim();
+                    else if (l.StartsWith("meter=")) { if (!int.TryParse(l.Substring(6).Trim(), out meter)) meter = -1; }
+                }
+            }
+            catch (Exception) { return first; }
+            if (string.IsNullOrEmpty(cs) || meter < 0 || meter > 1) return first + " (with this version: this LUT's settings were not kept)";
+            name = Path.GetFileNameWithoutExtension(f);
+            if (!string.Equals(cs, "none", StringComparison.OrdinalIgnoreCase))
+            {
+                ccss = Path.Combine(CalDir, Path.GetFileName(cs));
+                if (!File.Exists(ccss)) return Path.GetFileName(cs) + " is not in the Calibration folder";
+            }
+            return null;
+        }
+        string DeepCalText(int mode)   // mode 1 Deep dimming color correction, 2 Color shift correction
+        {
+            string why = DeepCalWhy();
+            if (why != null) return why;
+            return (mode == 2 ? ShiftHas() : DeepHas()) ? "Done (Enter runs it again)" : "Press Enter";
+        }
+        bool calDeepRun; string calDeepCcss = "", calDeepArgs = "", calDeepName = "", calDeepWhat = "";
+        void DeepCalBegin(int mode)
+        {
+            if (calStarting) return;
+            string name, ccss; int meter;
+            string why = DeepCalWhy(out name, out ccss, out meter);
+            if (why != null) { message = why + "."; Invalidate(); return; }
+            try { Directory.CreateDirectory(CalDir); } catch (Exception) { }
+            calDeepRun = true; calDeepCcss = ccss; calDeepName = name;
+            calDeepWhat = mode == 2 ? "Color shift correction" : "Deep dimming color correction";
+            calDeepArgs = " --deep " + (mode == 2 ? "2" : "1") + " --meter " + meter.ToString(CultureInfo.InvariantCulture);
+            CalLaunch();
+        }
         void CalBegin()
         {
             if (calStarting) return;
+            calDeepRun = false;
             try { Directory.CreateDirectory(CalDir); } catch (Exception) { }
             calState = 1;
             Invalidate();
@@ -6189,10 +6282,10 @@ namespace ClipGuard
             calState = 0;
             if (!File.Exists(exe)) { message = "The calibration program (ClipGuardMeter.exe) is not in the Player folder."; Invalidate(); return; }
             if (!File.Exists(Path.Combine(PlayerDir, "spotread.exe"))) { message = "ArgyllCMS (spotread.exe) is not in the Player folder, so the calibration can't run."; Invalidate(); return; }
-            string ccssArg = CalCcssChoice();
+            string ccssArg = calDeepRun ? calDeepCcss : CalCcssChoice();   // 1.20.0: the correction rows: the chosen LUT's own
 #if PLAYER
             // EBL+ and the projector's own DBLE / EBL off first, then the run (it says what was switched off, or why not)
-            if (!pjUsed) { CalLaunch2(exe, ccssArg, UnpluggedScreen().DeviceName, ""); return; }
+            if (!pjUsed) { CalLaunch2(exe, ccssArg, UnpluggedScreen().DeviceName, calDeepRun ? calDeepArgs : ""); return; }
             string scr = UnpluggedScreen().DeviceName, pj = LaserDevice() == 1 ? "EBL+ and EBL" : "DBLE", on = LaserDevice() == 1 ? "Valerion" : "TITAN";
             calStarting = true;
             message = "Switching " + pj + " off on the " + on + " for the calibration..."; Invalidate();
@@ -6200,19 +6293,20 @@ namespace ClipGuard
             {
                 string why;
                 try { why = CalDimOff(); } catch (Exception ex) { why = ex.Message; }
-                try { BeginInvoke((MethodInvoker)delegate { calStarting = false; CalLaunch2(exe, ccssArg, scr, " --dimmed \"" + (why == null ? "1" : "0") + "\" --dimtext \"" + (why == null ? pj + (LaserDevice() == 1 ? " are" : " is") + " off on the " + on : pj + " on the " + on + ": " + why).Replace("\"", "") + "\"" + (calLaserIp.Length > 0 ? " --laser \"" + calLaserIp + "\"" : "")); }); }
+                try { BeginInvoke((MethodInvoker)delegate { calStarting = false; CalLaunch2(exe, ccssArg, scr, " --dimmed \"" + (why == null ? "1" : "0") + "\" --dimtext \"" + (why == null ? pj + (LaserDevice() == 1 ? " are" : " is") + " off on the " + on : pj + " on the " + on + ": " + why).Replace("\"", "") + "\"" + (calDeepRun ? calDeepArgs : "")); }); }
                 catch (Exception) { calStarting = false; calWant = false; }
             });
             ct.IsBackground = true;
             ct.Start();
 #else
-            CalLaunch2(exe, ccssArg, UnpluggedScreen().DeviceName, "");
+            CalLaunch2(exe, ccssArg, UnpluggedScreen().DeviceName, calDeepRun ? calDeepArgs : "");
 #endif
         }
 
         void CalLaunch2(string exe, string ccssArg, string screen, string dim)
         {
-            string args = "--cal \"" + calName.Replace("\"", "") + "\" --ccss \"" + (ccssArg.Length > 0 ? ccssArg : "none")
+            bool deep = calDeepRun; calDeepRun = false;
+            string args = "--cal \"" + (deep ? calDeepName : calName).Replace("\"", "") + "\" --ccss \"" + (ccssArg.Length > 0 ? ccssArg : "none")
                 + "\" --out \"" + CalDir + "\" --argyll \"" + PlayerDir + "\" --screen \"" + screen + "\"" + dim;
             Process p;
             ProcessStartInfo psi = new ProcessStartInfo(exe, args) { UseShellExecute = false, WorkingDirectory = PlayerDir };
@@ -6231,14 +6325,14 @@ namespace ClipGuard
             {
                 try { p.WaitForExit(); } catch (Exception) { }
 #if PLAYER
-                CalSaveTemp(calTxt, calFrom);
+                if (!deep) CalSaveTemp(calTxt, calFrom);   // 1.20.0: the correction runs write no LUT
                 calWant = false;
 #endif
                 BeginInvoke((MethodInvoker)delegate
                 {
                     Show();
                     Activate();
-                    message = "Calibration closed. A new LUT is chosen here: Calibration LUT > LUT.";
+                    message = deep ? calDeepWhat + " closed." : "Calibration closed. A new LUT is chosen here: Calibration LUT > LUT.";
                     Invalidate();
                 });
             });
@@ -8418,6 +8512,7 @@ namespace ClipGuard
                 new PRow(S_CURVE, "hdr.gtAlpha", "GT7 shoulder reach", null, 0.01, "", "GT7's shoulder reach.").Gt7(),
                 new PRow(S_CURVE, "hdr.gtDesat", "GT7 desaturation", null, 0.01, "", "GT7's highlight desaturation.").Gt7(),
                 new PRow(S_ZION, "zion.enabled", "Enable ML grade", null, 0, "", "Unplugged's machine-learning grade for HDR."),
+                new PRow(S_ZION, "!mlgen", "Tone models", null, 0, "", "Which models set the tone curve's gamma, highlight and shadow in Tone mode Auto: Gen 1 (as before) or Gen 2, the newer tone models of Unplugged DTM by spedagadi (github.com/spedagadi/unplugged-dtm), which that project calls a shipping candidate. Works while a film plays."),   // 1.20.0
                 new PRow(S_ZION, "zion.ctl", "Band controller", null, 0, "", "Tone curve: the band controller."),
                 new PRow(S_ZION, "zion.toneMode", "Tone mode", new[] { "Auto", "Manual", "Off" }, 0, "", "Tone curve: Auto, Manual (the rows below) or Off."),
                 new PRow(S_ZION, "zion.shadowToe", "Shadow", null, 0.01, "", "Tone curve: shadow toe."),
@@ -8523,7 +8618,9 @@ namespace ClipGuard
                 new PRow(S_EBL, "!ebldark", "EBL only in dark scenes (Valerion)", null, 0, "", "Test. The same as DBLE only in dark scenes, for the Valerion's EBL: EBL is kept on only while the scene's level (the brightest 0.05% of the picture, the banner's DBLE level) stays under Dark scene below, and switched off everywhere else."),
                 new PRow(S_EBL, "!ebldarkbelow", "Dark scene below", null, 0, "", "EBL only in dark scenes: the level under which a scene counts as dark (5 to 250 in steps of 5). Starts at your DBLE value."),
                 new PRow(S_EBL, "!eblplus", "EBL+ (experimental)", null, 0, "", "EXPERIMENTAL. USE AT YOUR OWN RISK. For the Valerion VisionMaster Max. On: the player sets the laser for every frame itself, from when it opens until it closes; the projector's own EBL is off for that time and goes back to what it was. The look-ahead works out the laser each frame needs, down to Deepest dimming, and brings it up before a bright shot needs it; from one frame to the next it changes by at most 10%. The picture is lifted to match and its highlights roll off instead of clipping. Every level has its own red, green and blue so the colour of white stays the same, and they follow the laser's temperature. Nothing is installed on the projector: the player starts a small program there each time it connects, over USB debugging, which has to stay on. The laser goes back to the projector by itself if the player is gone for 5 seconds, or at 53 C. Measured on one VisionMaster Max, at laser level 10: on another one dark scenes can lean slightly to a colour. Calibrate a projector measures yours at its end. Other models are refused. Needs Laser projector Valerion and Look-ahead over 12 frames. While it is on, EBL off at cuts, EBL only in dark scenes and Custom EBL are off."),   // 1.16.0
-                new PRow(S_EBL, "!ebldeep", "Deepest dimming", null, 0, "", "EBL+: how far the laser may go down in dark scenes: 5x, 8x (default), 10x or 12x. Deeper gives darker blacks, but the picture is lifted more to make up for it, and the laser takes a little longer back up after a cut. A change shows within a few seconds."),
+                new PRow(S_EBL, "!ebldeep", "Deepest dimming", null, 0, "", "EBL+: how far the laser may go down in dark scenes: 5x, 8x (default), 10x, 12x, 16x or 20x. 16x and 20x need the deep dimming color correction (two rows below) run first. Deeper gives darker blacks, but the picture is lifted more to make up for it, and the laser takes a little longer back up after a cut. A change shows within a few seconds."),
+                new PRow(S_EBL, "!eblshiftcal", "Color shift correction", null, 0, "", "EBL+ (Valerion): corrects the colour shift of the lasers through the laser levels. Reads the white and red, green and blue at 1.5x, 2x, 3x, 4x, 5x, 6x, 7x, 8x, 10x and 12x dimming with the meter and corrects each laser, so the dimmed white keeps the full-laser white's colour. Separate from the 3D LUT: no LUT is built or changed, only the correction is saved, in the player's settings. Uses the same correction file (.ccss) and meter mode as the chosen LUT's calibration. Greyed out until a 3D LUT calibration has been run with this version (Calibration LUT, Calibrate a projector) and that LUT is chosen. Enter starts: aim the meter, Enter again, about 10 minutes. Enough for Deepest dimming up to 12x; 16x and 20x need the Deep dimming color correction (the row below) as well. Both read 8x and 12x: the run made last decides those two."),   // 1.20.0
+                new PRow(S_EBL, "!ebldeepcal", "Deep dimming color correction", null, 0, "", "EBL+ (Valerion): needed for Deepest dimming 16x and 20x. Reads the white and red, green and blue at 8x, 12x, 16x and 20x dimming with the meter and corrects each laser, so the dimmed white keeps the full-laser white's colour. No LUT is built or changed: only the correction is saved, in the player's settings. Uses the same correction file (.ccss) and meter mode as the chosen LUT's calibration. Greyed out until a 3D LUT calibration has been run with this version and that LUT is chosen. Enter starts: aim the meter, Enter again, about 5 minutes."),   // 1.20.0
                 new PRow(S_EBL, "!eblstay", "Stay dark", null, 0, "", "EBL+: how much small bright areas (a lamp, a window, a flash) may lift the laser. Off (default): as before, halfway between the area rule and the light the brightest 0.05% of the picture needs. Mild: the area rule alone. Strong: and a bright area must be 3x bigger to lift the laser as much. Max: 10x bigger. Darker blacks, but small highlights are shown dimmer. Measured over a whole film (Thunderbolts*) on a TITAN with the same rules, deepest dimming 12x (laser in dark scenes / blacks darker / small highlights dimmer, worst 10% of dark frames): Off 49%; Mild 45% / 9% / 0.3 stop; Strong 37.5% / 23% / 1 stop; Max 27% / 44% / 2 stops. Not yet measured on a Valerion. It counts for the frames measured from then on."),   // 1.18.0
                 new PRow(S_EBL, "!eblsmooth", "Smooth deep scenes", null, 0, "", "EBL+: with Lift Per area or AI per area, the deeper the dimming, the more evenly the lift is spread: the dark areas get a share of the lift the bright ones get, so neighbouring areas differ less. Fewer halos and less flicker, a less processed look; the cost is some depth (dark areas sit a little brighter) and a little more visible grain in them. Nothing changes up to 2x dimming; the most at 12x. Off: as before. Mild: dark areas get up to half the lift. Strong: up to three quarters. Tested on 450 films at 8-12x with the TITAN's rules (halos / contrast / grain against Off): Mild 18.9 -> 9.8 / -0.22 stop / +13%; Strong 18.9 -> 5.7 / -0.37 stop / +20%. Not yet measured on a Valerion. Default Off."),   // 1.19.0
                 new PRow(S_EBL, "!eblignsubs", "Ignore subtitles", null, 0, "", "EBL / EBL+ (Valerion): subtitles that are part of the picture (burned into the film, or put in by a source before ClipGuard gets it) can lift the laser. On: the measurements the dimming goes by leave out the black bars and the bottom 14% of the picture (as EBL+'s lift per area already did): EBL+'s laser level and roll-off, and the level EBL off at cuts and EBL only in dark scenes go by. Bright things there (a lamp at the bottom of the picture) don't lift the laser either. Laser off on black still counts them, so a subtitle on a black screen stays readable. The Valerion's own EBL (without EBL+) still measures the whole picture it receives. Subtitles ClipGuard draws itself (from Plex or a file) never counted. Default Off."),   // 1.19.0
@@ -11393,6 +11490,59 @@ namespace ClipGuard
         public static string KindName(int kind, bool state) { return kind == 0 ? (state ? "laser OFF" : "laser ON") : kind == 1 ? (state ? "DBLE OFF" : "DBLE on") : kind == 3 ? "EBL+: taking the laser" : kind == 4 ? "EBL+: a laser level" : "EBL+: the program's state"; }
     }
 
+    // 1.20.0: EBL+'s laser colour corrections kept in clipguard.ini, put together for the program on the Valerion (version 105: p 7 with
+    // thirty-six factors). Twelve levels (X, x-times dimming), red / green / blue each. color: Color shift correction's 30 (1.5x 2x 3x 4x
+    // 5x 6x 7x 8x 10x 12x) or null; deep: Deep dimming color correction's 12 (8x, 12x, 16x, 20x) or null. 8x and 12x: color's when it
+    // exists (ClipGuard Meter keeps the two the same there: the run made last decides). A level nobody read: 1.5x-7x on the log blend
+    // between full laser (1) and 8x, 10x between 8x and 12x, 16x / 20x = 12x's. Used by the player and by ClipGuard Meter.
+    static class ShiftFix
+    {
+        public static readonly double[] X = { 1.5, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16, 20 };
+        public static double[] Parse(string t, int n)
+        {
+            string[] q = (t ?? "").Split(',');
+            if (q.Length != n) return null;
+            double[] k = new double[n];
+            for (int i = 0; i < n; i++)
+                if (!double.TryParse(q[i].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out k[i]) || k[i] < 0.5 || k[i] > 2.0) return null;
+            return k;
+        }
+        static double Lb(double a, double b, double xa, double xb, double x) { return a + (b - a) * (Math.Log(x) - Math.Log(xa)) / (Math.Log(xb) - Math.Log(xa)); }
+        public static double[] ParseColor(string t)
+        {
+            double[] k = Parse(t, 30);
+            if (k != null) return k;
+            double[] o = Parse(t, 24);   // an older form without 5x and 7x: 1.5 2 3 4 6 8 10 12
+            if (o == null) return null;
+            k = new double[30];
+            for (int c = 0; c < 3; c++)
+            {
+                for (int i = 0; i < 4; i++) k[i * 3 + c] = o[i * 3 + c];
+                k[12 + c] = Lb(o[9 + c], o[12 + c], 4, 6, 5); k[15 + c] = o[12 + c]; k[18 + c] = Lb(o[12 + c], o[15 + c], 6, 8, 7);
+                k[21 + c] = o[15 + c]; k[24 + c] = o[18 + c]; k[27 + c] = o[21 + c];
+            }
+            return k;
+        }
+        public static bool HasColor(string t) { int n = (t ?? "").Split(',').Length; return n == 30 || n == 24; }
+        public static string Text(double[] k) { return string.Join(",", Array.ConvertAll(k, x => x.ToString("0.0000", CultureInfo.InvariantCulture))); }
+        public static double[] Compose(double[] color, double[] deep)
+        {
+            if (color == null && deep == null) return null;
+            double[] d = new double[36];
+            for (int c = 0; c < 3; c++)
+            {
+                double k8 = color != null ? color[21 + c] : deep[c], k12 = color != null ? color[27 + c] : deep[3 + c];
+                for (int i = 0; i < 7; i++) d[i * 3 + c] = color != null ? color[i * 3 + c] : Lb(1.0, k8, 1, 8, X[i]);
+                d[21 + c] = k8;
+                d[24 + c] = color != null ? color[24 + c] : Lb(k8, k12, 8, 12, 10);
+                d[27 + c] = k12;
+                d[30 + c] = deep != null && deep.Length == 12 ? deep[6 + c] : k12;
+                d[33 + c] = deep != null && deep.Length == 12 ? deep[9 + c] : k12;
+            }
+            return d;
+        }
+    }
+
     static class TitanLaser
     {
         const string Dm = "xgimi.hardware.gmpf.IDisplayManager/default";   // DisplayManager 168 setScreenOnOffWithAction(bool, 1): the screen off
@@ -11416,19 +11566,61 @@ namespace ClipGuard
 
         public static readonly string LogPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "MediaPlayer", "laser.log");
         static readonly object logGate = new object(), execGate = new object();
+        // 1.20.0: the line is only handed over here and written by a thread of its own (before: the caller, the laser loop mostly,
+        // opened the file, wrote and closed it for every line, and waited for the disk). The lines keep their order and the time they
+        // were handed over; a normal close writes out what is still waiting (up to 2 s). At 1 MB the file becomes laser.old.log (the one
+        // before is replaced) and a new one starts (before: the whole log was deleted).
+        static readonly System.Collections.Concurrent.BlockingCollection<string> logQ = new System.Collections.Concurrent.BlockingCollection<string>();
+        static Thread logThread;
+        static int logWaiting;   // lines handed over and not in the file yet
         public static void Log(string line)
         {
             line = Regex.Replace(line, @"--es key \S+", "--es key (hidden)");
             try
             {
-                lock (logGate)
-                {
-                    FileInfo fi = new FileInfo(LogPath);
-                    if (fi.Exists && fi.Length > 1000000) File.Delete(LogPath);
-                    File.AppendAllText(LogPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture) + "  " + line.Replace("\r", " ").Replace("\n", " | ") + "\r\n");
-                }
+                string full = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture) + "  " + line.Replace("\r", " ").Replace("\n", " | ") + "\r\n";
+                if (logThread == null)
+                    lock (logGate)
+                        if (logThread == null)
+                        {
+                            Thread t = new Thread(LogWriter); t.IsBackground = true; t.Name = "laser log"; t.Start();
+                            try { AppDomain.CurrentDomain.ProcessExit += delegate { LogFlush(2000); }; } catch (Exception) { }
+                            logThread = t;
+                        }
+                Interlocked.Increment(ref logWaiting);
+                logQ.Add(full);
             }
             catch (Exception) { }
+        }
+        static void LogWriter()
+        {
+            while (true)
+            {
+                int n = 0;
+                try
+                {
+                    string l = logQ.Take();
+                    n = 1;
+                    StringBuilder b = new StringBuilder(l);
+                    string m;
+                    while (b.Length < 65536 && logQ.TryTake(out m)) { b.Append(m); n++; }
+                    FileInfo fi = new FileInfo(LogPath);
+                    if (fi.Exists && fi.Length > 1000000)
+                    {
+                        string old = Path.Combine(Path.GetDirectoryName(LogPath), "laser.old.log");
+                        try { if (File.Exists(old)) File.Delete(old); File.Move(LogPath, old); } catch (Exception) { }
+                    }
+                    File.AppendAllText(LogPath, b.ToString());
+                }
+                catch (Exception) { }
+                finally { if (n > 0) Interlocked.Add(ref logWaiting, -n); }
+            }
+        }
+        // waits until every line handed over is in the file, ms at most
+        public static void LogFlush(int ms)
+        {
+            Stopwatch sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < ms && Thread.VolatileRead(ref logWaiting) > 0) Thread.Sleep(5);
         }
         public static bool Ready { get { return Alive(); } }
 

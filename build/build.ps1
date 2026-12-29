@@ -86,6 +86,11 @@ Copy-Item $ax.FullName "$app\filters\"
 foreach ($f in 'onnxruntime.dll', 'xgb_gamma_model.plxgb', 'xgb_highlight_rolloff.plxgb', 'xgb_shadow_recovery.plxgb', 'yolo26n-seg_op21.onnx', 'yolo26n-sem.onnx') {
     Copy-Item "$renderer\Source\onnxrt\$f" "$app\filters\"
 }
+# 1.20.0: the Gen 2 tone models (Unplugged DTM by spedagadi, GPL-3.0-only; the "Tone models" row) and their note
+foreach ($f in 'gamma_cls3_class0', 'gamma_cls3_class1', 'gamma_cls3_class2', 'gamma_mag_crush', 'gamma_mag_boost', 'highlight_cls3_class0', 'highlight_cls3_class1', 'highlight_cls3_class2', 'highlight_mag_crush', 'highlight_mag_boost', 'shadow_clsBin', 'shadow_mag') {
+    Copy-Item "$renderer\Source\onnxrt\$f.plxgb" "$app\filters\"
+}
+Copy-Item "$renderer\Source\onnxrt\GEN2-MODELS.txt" "$app\filters\"
 Copy-Item "$s\lipsync.mkv" $app
 Copy-Item "$s\ca_pattern.mkv" $app   # 1.5.0: the colour fringe test pattern
 Copy-Item "$repo\companion\ClipGuardLaser.apk" $app   # 1.15.0: the TITAN's laser app (installed from the menu)

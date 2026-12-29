@@ -316,14 +316,14 @@ What the code does to protect the projector:
 
 What we have not done: measured the projector's temperatures or the laser's life over time with EBL+ against without it.
 
-### How EBL+ dims (up to 12x) and lifts
+### How EBL+ dims (up to 20x) and lifts
 The laser is one light for the whole picture. EBL+ never dims it more than the scene allows: it goes only as low as it can while the brightest part of the scene still fits. Then the picture is lifted by the same amount, so the scene looks as bright as before, but black is deeper.
 
 Frame by frame:
 1. **What the frame needs.** The player measures every frame in the look-ahead, before it is shown. It counts how much of the screen sits at each brightness level, from the top down.
 2. **Bright areas count by their size.** An area of at least 1% of the screen counts in full. Smaller areas count less, sliding down to nothing below 0.05% of the screen. A single tiny glint can't hold the laser up; a lamp, a window or a lit face can.
 3. **Halfway with the brightest specks.** The laser level is then set halfway between that and the light the brightest 0.05% of the picture needs. So small bright specks still count, but only half. What doesn't fit is rolled off smoothly, never clipped. **Stay dark** (Settings › EBL (Valerion), new in 1.18.0) changes this step: **Off** (default) is as just described; **Mild** leaves the brightest-specks half out (step 2 alone); **Strong** also counts every bright area as 3x smaller (ignored under 0.15%, in full from 3%); **Max** 10x smaller (ignored under 0.5%, in full from 10%). The darker it stays, the dimmer small highlights are shown.
-4. **Never below your Deepest dimming.** Settings › EBL (Valerion) › Deepest dimming: 5x, 8x (default), 10x or 12x. At 12x the laser can go down to 1/12 of full (about 8%). A bright scene keeps the laser at full: no dimming at all.
+4. **Never below your Deepest dimming.** Settings › EBL (Valerion) › Deepest dimming: 5x, 8x (default), 10x, 12x, 16x or 20x. At 12x the laser can go down to 1/12 of full (about 8%), at 20x to 1/20 (5%). 16x and 20x can be chosen only after the Deep dimming color correction has been run (below). A bright scene keeps the laser at full: no dimming at all.
 5. **The lift.** Light lost by dimming is put back in the picture. With the laser at 1/4, the picture is lifted 4x; at 1/12, 12x. With **Texture format: 16-bit float** (the default from 1.17.0) the renderer does this at full precision and rounds only once at the end, so the lift adds no banding of its own. Black stays black: 12x of nothing is still nothing.
 6. **Smooth over time.** The laser moves at most 10% from one frame to the next, and a rise is timed from the 48-frame look-ahead to be there when the brighter frame appears. From 1.18.0 a change of shot restarts nothing: the laser, the lift per area, faces, people and the roll-off flow through it, and past a change of shot a rise is spread over the look-ahead in small steps. Only a film start, a seek and the first picture after black start fresh; there the laser rises faster (50%, 30% and 20% in the first three frames).
 
@@ -371,8 +371,21 @@ The same changes in our own build were watched on one Valerion. **This public bu
 2. **Settings › ClipGuard**: set **Look-ahead (Media Player)** to **Ultra High Performance** or **48 frames**.
 3. **Settings › EBL (Valerion)**: **EBL+ (experimental) = On**. F6 shows EBL+, the laser level and the lift, or why it isn't holding the laser.
 
-### Colours made for your projector
-EBL+'s colours were measured on one projector, so on yours dark scenes can lean slightly to a colour. With a meter, turn EBL+ on and run **Calibrate a projector** (Full calibration): at the end it also measures your lasers, from full to 12x, and EBL+ uses them from then on if they come out better. The last screen shows how far off each level is. To go back to the built-in numbers, delete `valerion-laser.txt` in the Calibration folder.
+### Colours made for your projector: three separate runs (1.20.0)
+When the laser dims, its three colours don't dim by the same amount, so the white can shift. With a meter you can correct that on your own projector. There are three separate runs, in this order:
+
+1. **The 3D LUT.** Settings › Picture › Calibration LUT › **Calibrate a projector...** (Full calibration), then choose that LUT in the LUT row. It has to be made with 1.20.0 or later: it now keeps the correction file (.ccss) and meter mode it was made with, and the two runs below use exactly those. This run no longer measures the lasers at its end (1.16.0 to 1.19.2 did).
+2. **Color shift correction.** Settings › EBL (Valerion) › **Color shift correction**, directly under Deepest dimming. Press Enter, aim the meter, press Enter again. It reads white, red, green and blue at 1.5x, 2x, 3x, 4x, 5x, 6x, 7x, 8x, 10x and 12x dimming and corrects each laser so the dimmed white keeps the full-laser white's colour. About 10 minutes. Enough for Deepest dimming up to 12x.
+3. **Deep dimming color correction.** The row below it. The same at 8x, 12x, 16x and 20x, about 5 minutes. Only needed if you want Deepest dimming 16x or 20x: those two can't be chosen until this run has been saved.
+
+Good to know about the two correction runs:
+- Both rows are greyed out, with the reason shown, until a LUT made with 1.20.0 or later is chosen and the Laser projector setting is Valerion.
+- No LUT is built or changed by them. Only the correction is saved, in the player's settings on the PC. Nothing is saved on the projector; the player sends the correction each time it takes the laser.
+- Both read 8x and 12x: the run made last decides those two levels.
+- Without them everything works as before, up to 12x, with the laser numbers built into the program.
+- The laser numbers a calibration of 1.16.0 to 1.19.2 measured for your projector (`valerion-laser.txt`) are no longer used. Run the Color shift correction once instead.
+- Each level's best of four rounds is kept, and the last screen shows how far each level's white was from the full-laser white before and after (u'v'). The Valerion shifts a little with heat, so let it warm up first.
+- On one Valerion (29 December 2026) the white was 0.0004 to 0.0087 u'v' off from 1.5x to 12x before the Color shift correction and 0.0002 to 0.0014 after; at 16x and 20x 0.0149 and 0.0263 before the Deep dimming color correction, 0.0042 and 0.0013 after. Those runs were made with our own build; this public build's runs have not been made on a projector yet.
 
 ### Good to know
 - Nothing is installed on the projector. The player starts a small program there each time it connects.
@@ -468,6 +481,10 @@ No telemetry. Your Plex sign-in, settings and logs stay on your PC.
 Built on Unplugged's open-source engine and renderer
 ([github.com/spedagadi](https://github.com/spedagadi)), based on MPC-HC and MPC Video
 Renderer.
+
+The tone models are spedagadi's: Gen 1 as before, and from 1.20.0 the Gen 2 tone models of
+Unplugged DTM ([github.com/spedagadi/unplugged-dtm](https://github.com/spedagadi/unplugged-dtm),
+GPL-3.0-only), chosen in Settings › Picture › Zion ML Grade › Tone models. Thank you, spedagadi.
 
 It also uses:
 - LAV Filters (GPL)

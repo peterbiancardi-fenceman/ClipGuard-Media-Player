@@ -1,4 +1,35 @@
-**ClipGuard Media Player 1.19.2.** Download **ClipGuard Media Player Setup 1.19.2.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 1.20.0.** Download **ClipGuard Media Player Setup 1.20.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 1.20.0
+
+> For the Valerion VisionMaster Max with EBL+ (experimental, use at your own risk), plus two general changes. Compiled and checked here. The two correction runs were made on one Valerion with our own build on 29 December 2026; **this public build itself has not been run on a projector yet.**
+
+### EBL+ — colours through the laser levels: three separate runs
+When the laser dims, its three colours don't dim by the same amount, so the white can shift. With a meter you can now correct that on your own projector, in three separate runs:
+
+1. **The 3D LUT**, as before: Settings › Picture › Calibration LUT › **Calibrate a projector...**, then choose it in the LUT row. **It must be made with 1.20.0**: it now keeps the correction file (.ccss) and meter mode it was made with, and the two runs below use exactly those.
+2. **Color shift correction** (new): Settings › EBL (Valerion) › **Color shift correction**, directly under Deepest dimming. Enter, aim the meter, Enter again. It reads white, red, green and blue at 1.5x, 2x, 3x, 4x, 5x, 6x, 7x, 8x, 10x and 12x dimming and corrects each laser so the dimmed white keeps the full-laser white's colour. About 10 minutes.
+3. **Deep dimming color correction** (new): the row below it. The same at 8x, 12x, 16x and 20x, about 5 minutes. Needed only for Deepest dimming 16x and 20x.
+
+- Both new rows are greyed out, with the reason shown, until a LUT made with 1.20.0 is chosen and Laser projector is set to Valerion.
+- No LUT is built or changed by them. The correction is saved in the player's settings on the PC and sent to the projector each time the player takes the laser. Nothing is saved on the projector.
+- Both read 8x and 12x: the run made last decides those two levels.
+- Each level's best of four rounds is kept; the last screen shows each level's distance from the full-laser white before and after.
+- **Changed:** the 3D LUT calibration no longer measures the lasers at its end (1.16.0 to 1.19.2 did), and the laser numbers it saved (`valerion-laser.txt`) are no longer used. The Color shift correction replaces it: run it once.
+- On one Valerion, with our own build: 1.5x to 12x were 0.0004 to 0.0087 u'v' off the full-laser white before the Color shift correction and 0.0002 to 0.0014 after. The Valerion shifts a little with heat (its uncorrected readings at 8x and 12x moved by up to 0.004 between two runs 15 minutes apart), so let it warm up first.
+
+### EBL+ — Deepest dimming: 16x and 20x
+- **Settings › EBL (Valerion) › Deepest dimming** now also offers **16x** and **20x**. They can be chosen only after the Deep dimming color correction has been run and saved; until then the row stops at 12x and says so.
+- For this the program the player starts on the Valerion (version 105) no longer has a lowest laser current of its own. Levels under 12x had never been sent to a Valerion before 29 December 2026; on one unit the lasers stayed lit and every colour could be read at 16x and 20x (white 0.0149 and 0.0263 u'v' off before the correction, 0.0042 and 0.0013 after; real dimming 17.5x and 22.7x). Not tested on other units.
+- Deeper gives darker blacks, but the picture is lifted more to make up for it.
+
+### Tone models: Gen 1 / Gen 2
+- **Settings › Picture › Zion ML Grade › Tone models: Gen 1 / Gen 2.** Gen 1 is as before and stays the default. Gen 2 uses the newer tone models of **Unplugged DTM by spedagadi** ([github.com/spedagadi/unplugged-dtm](https://github.com/spedagadi/unplugged-dtm), GPL-3.0-only), which that project calls a shipping candidate. Thank you, spedagadi.
+- Only the three numbers the models give for gamma, highlight and shadow in Tone mode Auto change; nothing else in the grade is different. Our reading of the models was checked against that project's own published test values: 48 of 48 the same. How it looks against Gen 1 has not been judged on a projector yet.
+
+### Smaller changes
+- **ClipGuard on / off is remembered.** It starts the way you left it (before, it was on again at every start).
+- **laser.log** is written by its own thread, so the laser loop no longer waits for the disk, and at 1 MB it is kept as `laser.old.log` instead of being deleted.
 
 ## New in 1.19.2
 

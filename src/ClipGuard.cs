@@ -903,7 +903,7 @@ namespace ClipGuard
         public static Settings Load(string ini)
         {
             Settings s = new Settings();
-            s.Enabled = true; // always starts on; F8 turns it off for this session
+            s.Enabled = Read(ini, "Enabled", 1) > 0.5;   // 1.20.0: starts as it was left (before: always on, F8 off for the session only)
             s.Strength = Clamp(Read(ini, "Strength", 0.35), 0.0, 1.0);
             s.TriggerPct = Clamp(Read(ini, "FixStartPct", 10.0), 1.0, 50.0);
             s.FullPct = Clamp(Read(ini, "FullEffectPct", 3.0), 0.5, s.TriggerPct - 0.5);

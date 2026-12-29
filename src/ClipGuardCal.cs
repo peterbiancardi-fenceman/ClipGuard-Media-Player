@@ -309,6 +309,7 @@ namespace ClipGuard
         public static bool On;
         public static string Name = "", Ccss = "", OutDir = "", ArgyllBin = "", Screen = "";
         public static string LaserIp = "";   // 1.16.0: the Valerion's address: its lasers are measured for EBL+ at the end (the key is in CG_LASER_KEY)
+        public static bool Deep; public static int DeepMode, Meter = -1;   // 1.20.0: the player's rows: DeepMode 1 Deep dimming color correction, 2 Color shift correction; started at once, with the chosen LUT's meter mode
         public static bool Dimmed; public static string DimText = "";   // 1.16.0: the player switched the laser dimming off (Dimmed), or why it couldn't
         // 1.18.0: the player writes dimming-state.txt in OutDir ("1|..." off, "0|..." not, with why) whenever the state changes, so
         // the line follows what is true now, not only the answer at the start. Read every 2 s by MeterForm's timer; true = changed.
@@ -348,6 +349,8 @@ namespace ClipGuard
                 else if (a == "--screen") { Screen = v; i++; }
                 else if (a == "--dimmed") { Dimmed = v == "1"; i++; }
                 else if (a == "--dimtext") { DimText = v; i++; }
+                else if (a == "--deep") { DeepMode = v == "2" ? 2 : v == "1" ? 1 : 0; Deep = DeepMode > 0; i++; }
+                else if (a == "--meter") { Meter = v == "1" ? 1 : v == "0" ? 0 : -1; i++; }
                 else if (a == "--laser") { LaserIp = v; i++; }
             }
         }
@@ -377,7 +380,7 @@ namespace ClipGuard
         // 1.6.0: what a run does: a full calibration, only the check of the LUT this projector
         // already has (nothing is changed), or the last run's readings fixed (the ones that break
         // their colour ramp read again) and the LUT built again from them
-        static readonly string[] CalRunNames = { "Full calibration", "Check only (the LUT this projector has; nothing is changed)", "Fix bad readings from the last run, then rebuild the LUT" };
+        static readonly string[] CalRunNames = { "Full calibration", "Check only (the LUT this projector has; nothing is changed)", "Fix bad readings from the last run, then rebuild the LUT" , "Deep dimming color correction", "Color shift correction" };
         int calMode;
         volatile bool calWaiting;          // the run waits for Enter (or Esc)
         readonly AutoResetEvent calGo = new AutoResetEvent(false);
@@ -412,8 +415,27 @@ namespace ClipGuard
         }
 
         // Keys for the auto-cal; true when handled.
+        // 1.20.0: the run alone, started by the player's row, with the meter mode the chosen LUT's calibration ran with
+        void DeepStart()
+        {
+            calSetup = false;
+            calMode = CalApp.DeepMode == 2 ? 4 : 3;
+            if (CalApp.Meter >= 0) calRefresh = CalApp.Meter;
+            idle = false;
+            cancel = false;
+            worker = new Thread(CalRun);
+            worker.IsBackground = true;
+            worker.Start();
+        }
+
         bool CalKey(Keys k)
         {
+            if (CalApp.Deep && idle && !calWaiting)   // 1.20.0: no setup screen; after the run: Enter = again, Esc closes
+            {
+                if (k == Keys.Enter || k == Keys.Return) { DeepStart(); return true; }
+                if (k == Keys.L || k == Keys.N) return true;
+                return false;
+            }
             if (calWaiting)
             {
                 if (k == Keys.Enter || k == Keys.Return) { calEsc = false; calSkip = false; calGo.Set(); return true; }
@@ -948,6 +970,212 @@ namespace ClipGuard
         }
         volatile bool volatileLaser;
 
+        // ---- 1.20.0: the laser colour corrections for EBL+ (Color shift correction, Deep dimming color correction) -------------
+        // Started from the player's rows under EBL > Deepest dimming, after the 3D LUT calibration. The EBL+ program on the projector
+        // sets each dimmed level from its laser table. This reads, on this projector: the full-laser white; then at each level of the
+        // run red, green and blue AT THAT LEVEL (the laser is not linear: never scaled from full laser) and corrects each laser so the
+        // white there has the full-laser white's colour, re-reading a few rounds; the best round is always kept. Color shift correction:
+        // 1.5x 2x 3x 4x 5x 6x 7x 8x 10x 12x (ColorFixValerion, 30 factors). Deep dimming color correction: 8x 12x 16x 20x
+        // (DeepFixValerion, 12), needed for Deepest dimming 16x and 20x. Both read 8x and 12x: the run made last decides those two.
+        // Kept in the player's settings alone; the player sends them to the program before every take. Full laser is not changed, so
+        // the 3D LUT stays valid. Every answer of the program is read: one that is not OK stops the run and nothing is saved.
+        sealed class DeepLaser : IDisposable
+        {
+            readonly System.Net.Sockets.TcpClient c;
+            readonly StreamReader rd; readonly StreamWriter wr;
+            readonly object g = new object();
+            volatile bool run = true;
+            readonly Thread beat;
+            public readonly int Version; public readonly bool Valerion;
+            public DeepLaser(string ip, string key, bool val)
+            {
+                c = new System.Net.Sockets.TcpClient { NoDelay = true };
+                bool up;
+                try { up = c.ConnectAsync(ip, 5599).Wait(3000); } catch (Exception) { up = false; }
+                if (!up) { try { c.Close(); } catch (Exception) { } throw new CalStop("Stopped: the Valerion's EBL+ program didn't answer at " + ip + ":5599. The player starts it when a calibration begins: is the player connected to the Valerion (Settings, Laser projector)?"); }
+                c.ReceiveTimeout = 30000; c.SendTimeout = 3000;
+                System.Net.Sockets.NetworkStream ns = c.GetStream();
+                rd = new StreamReader(ns, new UTF8Encoding(false));
+                wr = new StreamWriter(ns, new UTF8Encoding(false)) { NewLine = "\n", AutoFlush = true };
+                wr.WriteLine("KEY " + key);
+                string h = rd.ReadLine();
+                if (h == null || !h.StartsWith("OK ClipGuardLaser ")) { try { c.Close(); } catch (Exception) { } throw new CalStop("Stopped: the projector's EBL+ program refused the connection (" + (h ?? "closed") + ")."); }
+                string[] hp = h.Split(' ');
+                int v; Version = hp.Length > 2 && int.TryParse(hp[2], out v) ? v : 0;
+                Valerion = h.EndsWith(" Valerion");
+                beat = new Thread(() => { while (run) { Thread.Sleep(1000); if (!run) break; lock (g) { try { wr.WriteLine("PING"); rd.ReadLine(); } catch (Exception) { } } } }) { IsBackground = true };
+                beat.Start();   // the program gives the laser back after 5 s without a line
+            }
+            public string Cmd(string s) { lock (g) { wr.WriteLine("X 0 " + s); return rd.ReadLine(); } }
+            public string Must(string s, string what)
+            {
+                string a;
+                try { a = Cmd(s); } catch (Exception ex) { throw new CalStop("Stopped at " + what + ": the projector's program didn't answer (" + ex.Message + "). Nothing was saved."); }
+                if (a == null || !a.StartsWith("OK")) throw new CalStop("Stopped at " + what + ": the projector's program answered \"" + (a ?? "nothing (connection closed)") + "\". Nothing was saved.");
+                return a;
+            }
+            public void Dispose() { run = false; try { beat.Join(2000); } catch (Exception) { } try { c.Close(); } catch (Exception) { } }
+        }
+
+        static double[] DeepUv(MReading m) { double d = m.X + 15 * m.Y + 3 * m.Z; return d > 0 ? new[] { 4 * m.X / d, 9 * m.Y / d } : new[] { 0.0, 0.0 }; }
+        static double[,] DeepInv(double[,] a)
+        {
+            double d = a[0, 0] * (a[1, 1] * a[2, 2] - a[1, 2] * a[2, 1]) - a[0, 1] * (a[1, 0] * a[2, 2] - a[1, 2] * a[2, 0]) + a[0, 2] * (a[1, 0] * a[2, 1] - a[1, 1] * a[2, 0]);
+            if (Math.Abs(d) < 1e-12) return null;
+            return new double[,] {
+                { (a[1, 1] * a[2, 2] - a[1, 2] * a[2, 1]) / d, (a[0, 2] * a[2, 1] - a[0, 1] * a[2, 2]) / d, (a[0, 1] * a[1, 2] - a[0, 2] * a[1, 1]) / d },
+                { (a[1, 2] * a[2, 0] - a[1, 0] * a[2, 2]) / d, (a[0, 0] * a[2, 2] - a[0, 2] * a[2, 0]) / d, (a[0, 2] * a[1, 0] - a[0, 0] * a[1, 2]) / d },
+                { (a[1, 0] * a[2, 1] - a[1, 1] * a[2, 0]) / d, (a[0, 1] * a[2, 0] - a[0, 0] * a[2, 1]) / d, (a[0, 0] * a[1, 1] - a[0, 1] * a[1, 0]) / d } };
+        }
+        static double[] DeepMul(double[,] m, double[] v) { return new[] { m[0, 0] * v[0] + m[0, 1] * v[1] + m[0, 2] * v[2], m[1, 0] * v[0] + m[1, 1] * v[1] + m[1, 2] * v[2], m[2, 0] * v[0] + m[2, 1] * v[1] + m[2, 2] * v[2] }; }
+        static string DeepP7(double[] k)
+        {
+            StringBuilder b = new StringBuilder("p 7");
+            foreach (double v in k) b.Append(' ').Append(((int)Math.Round(Math.Max(0.5, Math.Min(2.0, v)) * 1e6)).ToString(CultureInfo.InvariantCulture));
+            return b.ToString();
+        }
+
+        void CalDeep(List<string> report)
+        {
+            string ini = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "MediaPlayer", "clipguard.ini");
+            // for EBL+ on the Valerion VisionMaster Max (the player's Laser projector setting)
+            if (Native.ReadIni(ini, "MediaPlayer", "LaserDevice", "0").Trim() != "1") throw new CalStop("Stopped: this run is for EBL+ on the Valerion VisionMaster Max (Settings, Laser projector: Valerion).");
+            const bool val = true;
+            string who = "Valerion", iniKey = "DeepFixValerion";
+            string ip = Native.ReadIni(ini, "MediaPlayer", "ValerionFoundIp", "").Trim();
+            string key = Native.ReadIni(ini, "MediaPlayer", "LaserAppKeyV", "").Trim();
+            if (ip.Length == 0 || key.Length == 0) throw new CalStop("Stopped: the player hasn't found or paired the " + who + " (Settings, Laser projector) yet.");
+            bool shift = calMode == 4;
+            string what = CalRunNames[calMode], colorKey = "ColorFixValerion";
+            int[] lv = shift ? new[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 } : new[] { 7, 9, 10, 11 };   // the levels of this run, in ShiftFix.X
+            int nLev = lv.Length;
+            double[] cf0 = ShiftFix.ParseColor(Native.ReadIni(ini, "MediaPlayer", colorKey, ""));
+            double[] dp0 = ShiftFix.Parse(Native.ReadIni(ini, "MediaPlayer", iniKey, ""), 12) ?? ShiftFix.Parse(Native.ReadIni(ini, "MediaPlayer", iniKey, ""), 6);
+            double[] prev = ShiftFix.Compose(cf0, dp0);
+            if (prev == null) { prev = new double[36]; for (int i = 0; i < 36; i++) prev[i] = 1; }
+            csv.AppendFormat(CultureInfo.InvariantCulture, "# {0}: {1} at {2}; before {3}\n", what.ToLowerInvariant(), who, ip, string.Join(",", Array.ConvertAll(prev, x => x.ToString("0.0000", CultureInfo.InvariantCulture))));
+            Status("Connecting to the " + who + "'s EBL+ program...");
+            using (DeepLaser L = new DeepLaser(ip, key, val))
+            {
+                int need = 105;
+                if (!L.Valerion) throw new CalStop("Stopped: the program that answered is not the Valerion's EBL+ program.");
+                if (L.Version < need) throw new CalStop("Stopped: the " + who + "'s program is version " + L.Version + "; this needs " + need + ". The player updates it when it connects: close calibration, let the player connect, then run this again.");
+                bool took = false, saved = false;
+                try
+                {
+                    Status("Taking the laser (about 7 s)...");
+                    string a = L.Cmd("p 1");
+                    if (a == null || !a.StartsWith("OK")) throw new CalStop("Stopped: the " + who + " didn't let the meter take the laser (" + (a ?? "no answer") + ").");
+                    took = true;
+                    double[] K = (double[])prev.Clone();   // all ten levels; the ones this run doesn't read stay as they were
+                    L.Must(DeepP7(K), "the start");
+                    L.Must("p 5 1000000", "full laser");
+                    Status("Reading the full-laser white...");
+                    MReading wf = CalRead("deep_white_full", 255, 255, 255, 2.0, 3);
+                    if (!wf.Ok) throw new CalStop("Stopped: no reading on the full-laser white (" + wf.Error + ").");
+                    double[] uf = DeepUv(wf);
+                    double[] shares = new double[nLev]; string[] names = new string[nLev];
+                    for (int i = 0; i < nLev; i++) { shares[i] = 1.0 / ShiftFix.X[lv[i]]; names[i] = ShiftFix.X[lv[i]].ToString("0.#", CultureInfo.InvariantCulture) + "x"; }
+                    double[] duvStart = new double[nLev], duvBest = new double[nLev], yBest = new double[nLev];
+                    int[] atFloor = new int[nLev];
+                    for (int si = 0; si < nLev; si++)
+                    {
+                        double s = shares[si];
+                        for (int c = 0; c < 3; c++) K[lv[si] * 3 + c] = 1;
+                        L.Must(DeepP7(K), names[si] + " (no correction)");
+                        L.Must("p 5 " + ((int)Math.Round(s * 1e6)).ToString(CultureInfo.InvariantCulture), "the laser to " + names[si]);
+                        Status("Reading red, green and blue at " + names[si] + "...");
+                        MReading pr = CalRead("deep_r_" + names[si], 255, 0, 0, 2.0, 2), pg = CalRead("deep_g_" + names[si], 0, 255, 0, 2.0, 2), pb = CalRead("deep_b_" + names[si], 0, 0, 255, 2.0, 2);
+                        if (!pr.Ok || !pg.Ok || !pb.Ok) throw new CalStop("Stopped: no reading on " + (!pr.Ok ? "red" : !pg.Ok ? "green" : "blue") + " at " + names[si] + " (" + (!pr.Ok ? pr.Error : !pg.Ok ? pg.Error : pb.Error) + "). It may be too dark there for the meter. Nothing was saved.");
+                        double[,] mi = DeepInv(new double[,] { { pr.X, pg.X, pb.X }, { pr.Y, pg.Y, pb.Y }, { pr.Z, pg.Z, pb.Z } });
+                        if (mi == null) throw new CalStop("Stopped: the red, green and blue readings at " + names[si] + " didn't work out.");
+                        csv.AppendFormat(CultureInfo.InvariantCulture, "# deep {0}: R {1:0.0000} {2:0.0000} {3:0.0000}  G {4:0.0000} {5:0.0000} {6:0.0000}  B {7:0.0000} {8:0.0000} {9:0.0000}\n",
+                            names[si], pr.X, pr.Y, pr.Z, pg.X, pg.Y, pg.Z, pb.X, pb.Y, pb.Z);
+                        double[] kk = { 1, 1, 1 }, kPrev = null, rmPrev = null, bestK = { 1, 1, 1 };
+                        double y0 = 0, best = 9;
+                        for (int round = 0; round <= 3; round++)
+                        {
+                            for (int c = 0; c < 3; c++) K[lv[si] * 3 + c] = kk[c];
+                            L.Must(DeepP7(K), names[si] + " round " + round + " (its correction)");
+                            Status(what + " at " + names[si] + ": round " + round + " of 3...");
+                            MReading w = CalRead("deep_w_" + names[si] + "_" + round, 255, 255, 255, 2.0, 3);
+                            if (!w.Ok) throw new CalStop("Stopped: no reading on white at " + names[si] + ".");
+                            double[] u = DeepUv(w);
+                            double duv = Math.Sqrt((u[0] - uf[0]) * (u[0] - uf[0]) + (u[1] - uf[1]) * (u[1] - uf[1]));
+                            if (round == 0) { y0 = w.Y; duvStart[si] = duv; }
+                            if (duv < best) { best = duv; bestK = (double[])kk.Clone(); yBest[si] = w.Y; }
+                            {
+                                string[] sq = L.Must("p 2", names[si] + " round " + round + " (the laser's state)").Split(' ');
+                                int fb;
+                                if (L.Valerion && sq.Length > 14 && int.TryParse(sq[14], out fb) && fb > 0)
+                                {
+                                    atFloor[si] |= fb;
+                                    csv.AppendFormat(CultureInfo.InvariantCulture, "# deep {0} round {1}: at the lowest current:{2}{3}{4}\n", names[si], round, (fb & 1) != 0 ? " red" : "", (fb & 2) != 0 ? " green" : "", (fb & 4) != 0 ? " blue" : "");
+                                }
+                            }
+                            csv.AppendFormat(CultureInfo.InvariantCulture, "# deep {0} round {1}: k {2:0.0000} {3:0.0000} {4:0.0000}  {5:0.000} nits  off the full white {6:0.0000} u'v'\n", names[si], round, kk[0], kk[1], kk[2], w.Y, duv);
+                            if (round == 3) break;
+                            double sc = y0 / wf.Y;
+                            double[] rm = DeepMul(mi, new[] { w.X, w.Y, w.Z }), rt = DeepMul(mi, new[] { wf.X * sc, wf.Y * sc, wf.Z * sc });
+                            double[] kn = (double[])kk.Clone();
+                            for (int c = 0; c < 3; c++)
+                            {
+                                if (!(rm[c] > 1e-6 && rt[c] > 0)) continue;
+                                double slope = kPrev != null && Math.Abs(kk[c] - kPrev[c]) > 0.003 ? (rm[c] - rmPrev[c]) / (kk[c] - kPrev[c]) : double.NaN;
+                                double next = slope > 1e-6 ? kk[c] + (rt[c] - rm[c]) / slope : kk[c] * rt[c] / rm[c];
+                                kn[c] = Math.Max(0.5, Math.Min(2.0, next));
+                            }
+                            kPrev = (double[])kk.Clone(); rmPrev = (double[])rm.Clone(); kk = kn;
+                        }
+                        for (int c = 0; c < 3; c++) K[lv[si] * 3 + c] = bestK[c];
+                        duvBest[si] = best;
+                        csv.AppendFormat(CultureInfo.InvariantCulture, "# deep {0} kept: k {1:0.0000} {2:0.0000} {3:0.0000}  off the full white {4:0.0000} u'v' (was {5:0.0000})\n", names[si], bestK[0], bestK[1], bestK[2], best, duvStart[si]);
+                    }
+                    // what is kept: this run's levels in its own key; its 8x and 12x also in the other run's key when that exists (the last run decides those two)
+                    double[] cfN = cf0, dpN = dp0;
+                    if (shift)
+                    {
+                        cfN = new double[30]; Array.Copy(K, 0, cfN, 0, 30);
+                        if (dpN != null) { dpN = (double[])dpN.Clone(); Array.Copy(K, 21, dpN, 0, 3); Array.Copy(K, 27, dpN, 3, 3); }
+                    }
+                    else
+                    {
+                        dpN = new double[12]; Array.Copy(K, 21, dpN, 0, 3); Array.Copy(K, 27, dpN, 3, 3); Array.Copy(K, 30, dpN, 6, 6);
+                        if (cfN != null) { cfN = (double[])cfN.Clone(); Array.Copy(K, 21, cfN, 21, 3); Array.Copy(K, 27, cfN, 27, 3); }
+                    }
+                    L.Must(DeepP7(ShiftFix.Compose(cfN, dpN)), "the correction kept");
+                    if (cfN != null) Native.WritePrivateProfileString("MediaPlayer", colorKey, ShiftFix.Text(cfN), ini);
+                    if (dpN != null) Native.WritePrivateProfileString("MediaPlayer", iniKey, ShiftFix.Text(dpN), ini);
+                    saved = true;
+                    report.Add(what + " (" + who + "): saved in the player's settings (clipguard.ini), the best round of each kept.");
+                    for (int si = 0; si < nLev; si++)
+                        report.Add(string.Format(CultureInfo.InvariantCulture, "  {0}: white off the full-laser white {1:0.0000} -> {2:0.0000} u'v'   (red x{3:0.000}, green x{4:0.000}, blue x{5:0.000})",
+                            names[si], duvStart[si], duvBest[si], K[lv[si] * 3], K[lv[si] * 3 + 1], K[lv[si] * 3 + 2]));
+                    string[] lasers = { "red", "green", "blue" };
+                    for (int si = 0; si < nLev; si++)
+                        report.Add(string.Format(CultureInfo.InvariantCulture, "  {0}: {1:0.0}% of the full-laser light (asked for {2:0.0}%)", names[si], 100.0 * yBest[si] / wf.Y, 100.0 * shares[si]));
+                    for (int si = 0; si < nLev; si++)
+                        for (int c = 0; c < 3; c++)
+                        {
+                            double kv = K[lv[si] * 3 + c];
+                            if (kv <= 0.5 + 1e-9 || kv >= 2.0 - 1e-9) report.Add(string.Format(CultureInfo.InvariantCulture, "  {0}: {1} ended at x{2:0.0}, the edge of what the correction can be (0.5 to 2.0).", names[si], lasers[c], kv));
+                            if ((atFloor[si] & (1 << c)) != 0) report.Add("  " + names[si] + ": " + lasers[c] + " sat at its lowest current in a round (the Valerion's currents go no lower).");
+                        }
+                    report.Add("The 3D LUT was not changed.");
+                }
+                finally
+                {
+                    if (!saved) { try { L.Cmd(DeepP7(prev)); } catch (Exception) { } }
+                    if (took)
+                    {
+                        try { L.Cmd("p 0"); } catch (Exception) { }
+                    }
+                }
+            }
+        }
+
+        // Target XYZ (relative: white = 1 in Y, D65) for an 8-bit RGB, for the chosen gamma and space.
+
         MReading CalRead(string id, int r, int g, int b, double waitSec, int reads)
         {
             MScene sc = Full(id, r, g, b, null);
@@ -1212,6 +1440,7 @@ namespace ClipGuard
                 }
                 calWaiting = false;
                 if (calEsc) throw new OperationCanceledException();
+                if (calMode >= 3) { CalDeep(report); done = true; goto calDone; }   // 1.20.0: its own run, nothing else
 
                 // 1. dimming off, then white by eye
                 if (!CalWait(Full("dimming", 40, 40, 40, CalApp.Dimmed ? "Laser dimming: " + CalApp.DimText + ". Press Enter.   Esc = stop"
@@ -1527,7 +1756,8 @@ namespace ClipGuard
                 File.Copy(cubeWork, Path.Combine(live, file + ".cube"), true);
                 File.Copy(cubeWork, Path.Combine(iniDir, file + ".cube"), true);
                 // 2.91.0: the measured white and black too, so the player can set its display levels from the LUT
-                string levels = string.Format(CultureInfo.InvariantCulture, "white_nits={0:0.0}\nblack_nits={1:0.0000}\n", W[1], yBlack * W[1]);
+                string levels = string.Format(CultureInfo.InvariantCulture, "white_nits={0:0.0}\nblack_nits={1:0.0000}\n", W[1], yBlack * W[1])
+                    + "ccss=" + (ccss.Length > 0 ? Path.GetFileName(ccss) : "none") + "\nmeter=" + calRefresh.ToString(CultureInfo.InvariantCulture) + "\n";   // 1.20.0: what this run ran with, for the player's two correction rows (meter 0 = normal, 1 = refresh)
                 string prim = calPrims != null ? LutGamut.Lines(calPrims, calSpace == 1, gamUsed, calGm) : "";   // 1.3.0: edge=map for the player's LUT
                 File.WriteAllText(Path.Combine(live, file + ".txt"), desc + "\n" + levels + prim);
                 File.WriteAllText(Path.Combine(iniDir, file + ".txt"), desc + "\n" + levels + prim);
@@ -1544,9 +1774,9 @@ namespace ClipGuard
                 report.Add(string.Format(CultureInfo.InvariantCulture, "Average error: {0:0.0} before, {1:0.0} after. Worst: {2:0.0} before, {3:0.0} after.", avgB, avgA, maxB, maxA));
                 if (calWhite == 2) report.Add(string.Format(CultureInfo.InvariantCulture, "White set by the LUT to x {0:0.0000} y {1:0.0000}: {2:0.0} nits ({3:0}% of the projector's own white).", PerceptualX, PerceptualY, W[1], (1 - whiteCost) * 100));
                 report.Add("Report: " + pdfPath);
-                if (CalApp.LaserIp.Length > 0 && calMode == 0 && calPrimXyz != null) CalLaser(report);   // 1.16.0
+                // 1.20.0: the laser is no longer measured here (1.16.0's CalLaser): the Color shift correction, its own run, replaces it
                 report.Add(CalApp.Dimmed ? "The player turns the laser dimming back on when calibration closes." : "Turn the laser dimming back on for watching.");
-                done = true;
+                done = true;            calDone: ;
             }
             catch (CalStop ex) { report.Add(ex.Message); }
             catch (OperationCanceledException) { report.Add("Auto-cal stopped. Nothing was changed."); }
@@ -1562,6 +1792,7 @@ namespace ClipGuard
             string summary = string.Join("\n", report.ToArray());
 
             // 2.97.1: from the player, a stopped or failed run goes straight back to the setup
+            if (CalApp.Deep) { SetIdle((done ? CalRunNames[calMode] + " finished.\n\n" : "") + summary + "\n\nEnter = run it again   Esc = close and return to the player"); return; }   // 1.20.0
             if (CalApp.On && !done) { calSetup = true; calRow = 0; SetIdle(summary + "\n\n" + CalSetupText()); return; }
             SetIdle("Auto-cal finished.\n\n" + summary + "\n\nL = auto-cal again   Esc = quit");
         }

@@ -374,9 +374,17 @@ namespace ClipGuard
             {
                 // 2.66.0: straight to the calibration's setup (the player's Calibrate a projector).
                 Text = "ClipGuard Calibration";
+                if (CalApp.Deep)   // 1.20.0: the player's correction rows: that run at once, no setup screen
+                {
+                    SetIdle((CalApp.DeepMode == 2 ? "Color shift correction" : "Deep dimming color correction") + ": starting...");
+                    Shown += delegate { DeepStart(); };
+                }
+                else
+                {
                 calSetup = true;
                 calRow = 1;
                 SetIdle(CalSetupText());
+                }
             }
             else SetIdle(Intro());
         }
