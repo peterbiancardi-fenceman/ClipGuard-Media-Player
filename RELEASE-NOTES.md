@@ -1,4 +1,62 @@
-**ClipGuard Media Player 1.20.0.** Download **ClipGuard Media Player Setup 1.20.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 2.0.0.** Download **ClipGuard Media Player Setup 2.0.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 2.0.0
+
+> A public beta. This public build has not been run on a projector yet; a test copy of it was started and played a film here on a PC without a projector. Tell us what goes wrong: a log (F11) and the film's time help most.
+
+### DBLE+ for the XGIMI TITAN (experimental)
+
+> **Experimental. Use at your own risk.** DBLE+ takes direct control of the projector's laser. It is off unless you turn it on. **Your feedback is how it gets better:** send the film, the time in the film and what you saw.
+
+- **The player sets the TITAN's laser for every frame itself**, in place of the projector's DBLE, and lifts the picture to match. Highlights roll off instead of clipping; pure black stays black.
+- **Deepest dimming: 5x, 8x (default), 10x, 12x, 16x or 20x.** 16x and 20x only after the Deep dimming color correction has been run.
+- **Lift: Whole picture, Per area or AI per area** (the default).
+- **Every level has its own red, green and blue**, so the dimmed white keeps the colour of the full white. Two meter runs correct them for your projector: **Color shift correction** (1.5x to 12x) and **Deep dimming color correction** (8x to 20x).
+- **A small laser app on the projector** carries the player's commands. Install it from Settings > Laser off on black > Laser app on the projector. It gives the laser back by itself after 5 seconds without a word from the player.
+- **Stay dark**, **Smooth deep scenes** and **Ignore subtitles**, as for EBL+.
+- Needs Look-ahead (Media Player) over 12 frames. Settings > DBLE (TITAN).
+
+### EBL+ (Valerion VisionMaster Max, experimental)
+
+- **EBL+ and DBLE+ now work by the same rules and have the same settings.** Each projector keeps its own values.
+- Everything you set in 1.x is kept: EBL+ on / off, Lift, Deepest dimming, Stay dark, Smooth deep scenes, Ignore subtitles, and both color corrections. A LUT made with 1.20.0 is used as it is.
+
+### Game mode (TITAN)
+
+- The TITAN gives full 4:4:4 chroma only in Game mode. **Settings > Game mode (TITAN)** copies your own picture settings into the Game picture and sends the film's frame rate (24 or 48 Hz) while Game mode is on. Stock firmware V1.3.38 only.
+- Nothing is written into Game mode until you press **Use my picture settings in Game mode** once. **Put the Game picture back to stock** undoes it.
+
+### Files with Dolby Vision metadata
+
+- **Dolby Vision FEL** (test, Settings > HDR & Tone Mapping): profile 7 FEL files are shown with the enhancement layer added to the base.
+- **Covers:** a DV tag with the profile, and FEL or MEL once a profile 7 film has played.
+- **Dolby Vision tunnel** (test, Video Processor): takes TV-led Dolby Vision from a source that sends it. Off by default.
+
+### Picture
+
+- **Make gamut-mapped LUT** (Settings > Calibration LUT): from your last calibration run, without measuring again.
+- **Advanced banner** (Settings > Tests & Info): the scene's tone curve and the LUT's measured primaries under the info banner.
+- **3D films in 2D** (Settings > Output): one eye, stretched back to the film's shape.
+- **Iris in dark scenes** (test, TITAN): closes the iris in really dark scenes.
+
+### Library and look
+
+- **A new top bar** with icon tabs.
+- **A fuller film page:** ratings, cast, chapters (Enter plays from that chapter) and More like this.
+- **While watching, Up opens ClipBit's Detail and Grain** (and RIFE 48p once it is set up).
+- **Motion test** (Settings > Motion & Frame Rate): a test clip at the chosen frame rate, to check that every frame is shown for the same time.
+
+### Laser off on black
+
+- New defaults: **Laser on early by 8 frames**, **Laser off timing 1 frame early on the TITAN** (on the first black frame on the Valerion).
+- **DBLE off early by** defaults to 14 frames.
+- **DBLE only in dark scenes** goes by the picture's average level now. **Dark scene below** defaults to 10%.
+
+### Coming from 1.x
+
+- These keep your choice: EBL+ on / off, Lift, Deepest dimming, Stay dark, Smooth deep scenes, Ignore subtitles (EBL and DBLE), both color corrections, the Valerion's Shortest black to switch, your screen geometry and colour fringe.
+- These start at their new defaults, because their meaning changed: **Laser on early by**, **Laser off timing**, **Dark scene below**. Look at them once after updating.
+- The TITAN's laser app is updated from the menu: Settings > Laser off on black > Laser app on the projector, Right.
 
 ## New in 1.20.0
 

@@ -1,12 +1,14 @@
-// ClipGuard Meter 1.16.
+﻿// ClipGuard Meter 1.16 (ClipGuard Test package only).
 //
 // Measures how a projector's laser dimming behaves, with an i1Display Pro (or
 // any meter ArgyllCMS's spotread can drive) pointed at the centre of the
 // screen. It draws its own test patterns full screen and reads the meter
-// between them; results are saved as meter_<time>.csv on this PC.
+// between them; results go to the private repo (meter/<time>.csv) the same
+// way ClipGuard Test sends logs, using the token in clipguard.ini next to
+// ClipGuard.exe. Nothing to paste.
 //
-// Built from this file plus ClipGuard.cs (/main:ClipGuard.MeterProgram) so it
-// shares the ini code. C# 5.
+// Built from this file plus ClipGuard.cs (/define:TEST /main:ClipGuard.MeterProgram)
+// so it shares the ini and GitHub code. C# 5.
 //
 // Keys:  C = check the meter (Argyll found, meters on USB, one reading)
 //        A = aim the meter (target + live reading; Enter when done)
@@ -70,7 +72,7 @@ namespace ClipGuard
         public double PatchArea;  // 1.3: centre patch area, share of the screen (0 = the usual 10%-wide square)
         public int FR = -1, FG, FB;  // 1.4: auto-cal: the whole screen in this colour
         public string Note;          // 1.4: auto-cal: an instruction at the bottom
-        public LutGamut.Prims Gamut; // 1.3.0: auto-cal: the primaries check (chart and list on black)
+        public LutGamut.Prims Gamut; // 2.154.1: auto-cal: the primaries check (chart and list on black)
         public double Window;        // 1.6: auto-cal: the colour only in a centred window of this share of the screen, black around it
         public Bitmap Frame;         // 1.9: frame test: a picture, its point (FrameX, FrameY) at the screen centre, black around it
         public float FrameX, FrameY;
@@ -136,6 +138,9 @@ namespace ClipGuard
                 string own = Path.Combine(CalApp.ArgyllBin, "spotread.exe");
                 if (File.Exists(own)) return own;
             }
+            // 2.124.0: the copy next to the meter (the Media Player's folder has one).
+            string mine = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "spotread.exe");
+            if (File.Exists(mine)) return mine;
             string p = Native.ReadIni(iniPath, "Meter", "SpotreadPath", "").Trim().Trim('"');
             if (p.Length > 0 && File.Exists(p)) return p;
             List<string> dirs = new List<string>();
@@ -177,6 +182,8 @@ namespace ClipGuard
                 psi.RedirectStandardOutput = true;
                 psi.RedirectStandardError = true;
                 psi.EnvironmentVariables["ARGYLL_NOT_INTERACTIVE"] = "1";
+                lock (gate) seenPos = outBuf.Length;   // 2.261.0: a new spotread: nothing asked of it yet
+                asked = answered = 0;
                 proc = Process.Start(psi);
                 StartReader(proc.StandardOutput);
                 StartReader(proc.StandardError);
@@ -230,12 +237,29 @@ namespace ClipGuard
             t.Start();
         }
 
+        // 2.261.0: readings asked of the kept-running spotread, answers it gave, and how far its output has been looked through
+        int asked, answered, seenPos;
+        // the next answer in spotread's output that hasn't been counted yet, or null
+        Match NextAnswer()
+        {
+            string s;
+            lock (gate) s = outBuf.ToString(seenPos, outBuf.Length - seenPos);
+            Match x = XyzRx.Match(s);
+            if (!x.Success) return null;
+            seenPos += x.Index + x.Length;
+            answered++;
+            return x;
+        }
+
         public MReading Read(int timeoutMs)
         {
             if (OneShot) return ReadOneShot(timeoutMs);
             MReading m = new MReading();
-            int from;
-            lock (gate) from = outBuf.Length;
+            // 2.261.0: the readings asked for and the answers that came are counted. After a reading
+            // that gave no answer in time, its answer could still come and was taken as the next patch's reading. Now an answer belongs to
+            // the reading in whose turn it comes: a late one is passed over, and this reading waits for its own.
+            while (NextAnswer() != null) { }   // answers that came since the last reading: late ones
+            if (answered > asked) answered = asked;
             m.T0 = clock.Elapsed.TotalSeconds;
             try
             {
@@ -243,18 +267,20 @@ namespace ClipGuard
                 proc.StandardInput.Flush();
             }
             catch (Exception ex) { m.Error = "write: " + ex.Message; return m; }
+            asked++;
             DateTime until = DateTime.Now.AddMilliseconds(timeoutMs);
             while (DateTime.Now < until)
             {
-                string s;
-                lock (gate) s = outBuf.ToString(from, outBuf.Length - from);
-                Match x = XyzRx.Match(s);
-                if (x.Success)
+                Match x = NextAnswer();
+                if (x != null && answered < asked) continue;   // an earlier reading's answer, late
+                if (x != null)
                 {
                     m.T1 = clock.Elapsed.TotalSeconds;
                     m.Ok = ParseXyz(x, m);
                     return m;
                 }
+                string s;
+                lock (gate) s = outBuf.ToString(seenPos, outBuf.Length - seenPos);
                 if (proc.HasExited) { m.Error = "spotread stopped: " + Head(s, 4); return m; }
                 if (Abort) { m.Error = "stopped"; return m; }
                 Thread.Sleep(5);
@@ -351,6 +377,13 @@ namespace ClipGuard
         {
             appDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
             seedIni = Path.Combine(appDir, "clipguard.ini");
+            // 2.124.0: in the Media Player's folder there is no clipguard.ini; the player keeps it
+            // (with the token that sends the results) in %LOCALAPPDATA%\ClipGuard\MediaPlayer.
+            if (!File.Exists(seedIni))
+            {
+                string mp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "MediaPlayer", "clipguard.ini");
+                if (File.Exists(mp)) seedIni = mp;
+            }
             Text = "ClipGuard Meter";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
@@ -358,7 +391,7 @@ namespace ClipGuard
             TopMost = true;
             KeyPreview = true;
             DoubleBuffered = true;
-            // 1.18.0: the calibration's laser dimming line follows the player (dimming-state.txt), read every 2 s
+            // 2.250.5: the calibration's laser dimming line follows the player (dimming-state.txt), read every 2 s
             System.Windows.Forms.Timer dimTimer = new System.Windows.Forms.Timer { Interval = 2000 };
             dimTimer.Tick += delegate { if (CalApp.ReadState()) Invalidate(); };
             dimTimer.Start();
@@ -374,7 +407,7 @@ namespace ClipGuard
             {
                 // 2.66.0: straight to the calibration's setup (the player's Calibrate a projector).
                 Text = "ClipGuard Calibration";
-                if (CalApp.Deep)   // 1.20.0: the player's correction rows: that run at once, no setup screen
+                if (CalApp.Deep)   // 2.258.0: the player's Deep dimming color correction row: that run at once, no setup screen
                 {
                     SetIdle((CalApp.DeepMode == 2 ? "Color shift correction" : "Deep dimming color correction") + ": starting...");
                     Shown += delegate { DeepStart(); };
@@ -391,7 +424,7 @@ namespace ClipGuard
 
         string Intro()
         {
-            return "ClipGuard Meter 1.16  -  laser dimming measurement\n\n"
+            return "ClipGuard Meter 1.17.5  -  laser dimming measurement\n\n"
                 + "1. Close Unplugged (ClipGuard must not touch these patterns).\n"
                 + "2. Put the meter on a tripod, pointing at the centre of the screen.\n"
                 + "   Dark room. Leave the projector's settings as you watch films.\n"
@@ -399,6 +432,7 @@ namespace ClipGuard
                 + "   Press A to aim: a target and a live reading show where to point the meter;\n"
                 + "   Enter when it is steady and at its highest.\n"
                 + "4. T = DBLE test (about 2 minutes), S = all DBLE tests (about 10 minutes),\n"
+                + "   J = TITAN laser timing for laser off on black (about 6 minutes; network ADB on, dimming OFF),\n"
                 + "   R = transitions (about 12 minutes), G = clip test (colour and size, about 12 minutes),\n"
                 + "   F = frame test: a picture from a ClipGuard log (F11), its brightest spot under the meter,\n"
                 + "   at 100% down to 50% brightness (about 2 minutes).\n"
@@ -436,7 +470,7 @@ namespace ClipGuard
             Keys k = keyData & Keys.KeyCode;
             if (k == Keys.Enter || k == Keys.Return || k == Keys.Escape || k == Keys.A || k == Keys.C
                 || k == Keys.T || k == Keys.S || k == Keys.R || k == Keys.G || k == Keys.M || k == Keys.F || k == Keys.H || k == Keys.B || k == Keys.D || k == Keys.K
-                || k == Keys.L || k == Keys.N || k == Keys.Tab || k == Keys.Up || k == Keys.Down || k == Keys.Left || k == Keys.Right)
+                || k == Keys.L || k == Keys.J || k == Keys.N || k == Keys.Tab || k == Keys.Up || k == Keys.Down || k == Keys.Left || k == Keys.Right)
             {
                 HandleKey(k);
                 return true;
@@ -524,9 +558,18 @@ namespace ClipGuard
                 worker.IsBackground = true;
                 worker.Start();
             }
-            else if (idle && !aimed && (e.KeyCode == Keys.T || e.KeyCode == Keys.S || e.KeyCode == Keys.R || e.KeyCode == Keys.G || e.KeyCode == Keys.F || e.KeyCode == Keys.H || e.KeyCode == Keys.B || e.KeyCode == Keys.D || e.KeyCode == Keys.K))
+            else if (idle && !aimed && (e.KeyCode == Keys.T || e.KeyCode == Keys.S || e.KeyCode == Keys.R || e.KeyCode == Keys.G || e.KeyCode == Keys.F || e.KeyCode == Keys.H || e.KeyCode == Keys.B || e.KeyCode == Keys.D || e.KeyCode == Keys.K || e.KeyCode == Keys.J))
             {
                 SetIdle(">>> AIM FIRST: press A, then Enter when the reading is steady. <<<\n\n" + Intro());
+            }
+            else if (idle && e.KeyCode == Keys.J)
+            {
+                // 1.17: the TITAN's laser timing for laser off on black
+                idle = false;
+                cancel = false;
+                worker = new Thread(RunLaserTiming);
+                worker.IsBackground = true;
+                worker.Start();
             }
             else if (idle && e.KeyCode == Keys.M)
             {
@@ -574,7 +617,7 @@ namespace ClipGuard
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             // While a run is going, closing only stops it (what was measured is
-            // still saved); the window closes from the finished screen.
+            // still sent); the window closes from the finished screen.
             if (worker != null && worker.IsAlive)
             {
                 cancel = true;
@@ -616,7 +659,7 @@ namespace ClipGuard
                 }
                 else
                     using (SolidBrush b = new SolidBrush(Color.FromArgb(sc.FR, sc.FG, sc.FB))) g.FillRectangle(b, 0, 0, W, H);
-                if (sc.Gamut != null) LutGamut.Draw(g, sc.Gamut, "", W, H * 0.9f, "", false);   // 1.3.0
+                if (sc.Gamut != null) LutGamut.Draw(g, sc.Gamut, "", W, H * 0.9f, "", false);   // 2.154.1
                 if (sc.Note != null)
                     using (Font f = new Font("Segoe UI", Math.Max(12, H / 55f)))
                     using (SolidBrush b = new SolidBrush(lum > 128 ? Color.FromArgb(70, 70, 70) : Color.FromArgb(200, 200, 200)))
@@ -988,6 +1031,269 @@ namespace ClipGuard
 
         // ---- the run ----------------------------------------------------------
 
+        // ---- 1.17: Titan laser timing (J) -----------------------------------------------------
+        // How long after its command the TITAN's light really goes off and comes back, measured
+        // against the projector's own picture change. The meter reads for about half a second, too
+        // slow to see a switch directly, so each event is sent at a different moment around the
+        // reading (from 1.2 s before its start to 0.7 s after, 50 ms apart, in random order, twice):
+        // the reading falls from full to dark as the event moves through the reading, and the
+        // middle of that fall is where the light changed. The same is done with the picture itself
+        // (white to black, black to white): the difference between the two middles is how much
+        // earlier than the picture the command has to go, which is what "Laser off / on early by"
+        // need. Four kinds: picture off, light off, picture on, light on. The answer time of every
+        // command is kept, so the light's real timing can be compared with what Auto learns.
+        void RunLaserTiming()
+        {
+            string stamp = DateTime.Now.ToString("yyyy-MM-dd_HHmmss", CultureInfo.InvariantCulture);
+            csv = new StringBuilder();
+            List<string> report = new List<string>();
+            Spotread sp = new Spotread(clock);
+            reader = sp;
+            string adb = MediaPlayer.AdbPath();   // next to the program, else where the player fetched it
+            // 1.17.4: the projector chosen in the player (Laser projector): TITAN or Valerion
+            bool valerion = Native.ReadIni(seedIni, "MediaPlayer", "LaserDevice", "0").Trim() == "1";
+            // 1.17.5: the fixed address, else the one the player found
+            string ip = Native.ReadIni(seedIni, "MediaPlayer", valerion ? "ValerionAdbIp" : "TitanAdbIp", "").Trim();
+            if (ip.Length == 0) ip = Native.ReadIni(seedIni, "MediaPlayer", valerion ? "ValerionFoundIp" : "TitanFoundIp", "").Trim();
+            bool noIp = ip.Length == 0;
+            MScene white = new MScene { Id = "white", Bg = 255, Patch = -1 }, black = new MScene { Id = "black", Bg = 0, Patch = -1 };
+            string Off = "", On = "";
+            bool lightOff = false;
+            try
+            {
+                string pj = valerion ? "Valerion" : "TITAN";
+                Status("Connecting to the " + pj + " at " + ip + "...");
+                string why = noIp ? "its address is not known yet (the player finds it when it connects to the projector)" : TitanLaser.Open(adb, ip, valerion);
+                if (why != null) { report.Add(pj + " not reached: " + why); throw new OperationCanceledException(); }
+                Off = TitanLaser.OffCmd; On = TitanLaser.OnCmd;
+                report.Add("Projector: " + pj + " at " + ip);
+                double ms0;
+                TitanLaser.Exec(On, 3000, out ms0);
+                Status("Starting the meter...");
+                sp.Exe = Spotread.Find(seedIni);
+                if (sp.Exe.Length == 0) { report.Add("ArgyllCMS spotread.exe was not found."); throw new OperationCanceledException(); }
+                // 1.17.1: -Y A = a fixed reading time. Without it the i1Display reads dark for 6-8 s and
+                // bright for 0.4 s (1.17's run), which spoils the timing.
+                sp.Args = (MeterArgs(true) + " -Y A").Trim();
+                string key = Native.ReadIni(seedIni, "Meter", "ReadKey", "space").Trim();
+                sp.Key = key.Equals("space", StringComparison.OrdinalIgnoreCase) || key.Length == 0 ? " " : key.Substring(0, 1);
+                clock.Restart();
+                string err;
+                if (!sp.Start(out err)) { sp.Dispose(); sp.OneShot = true; report.Add("Kept spotread running: failed (" + err + "); one spotread per reading (timing less exact)."); }
+                Screen scr = Screen.FromControl(this);
+                csv.AppendFormat(CultureInfo.InvariantCulture, "# ClipGuard Meter 1.17.5 laser timing run {0}\n", stamp);
+                csv.AppendFormat(CultureInfo.InvariantCulture, "# screen {0}x{1} {2}; spotread {3} {4}; one-shot {5}; TITAN {6}\n",
+                    ClientSize.Width, ClientSize.Height, scr.DeviceName, sp.Exe, sp.Args, sp.OneShot ? 1 : 0, ip);
+                csv.AppendFormat("# spotread said: {0}\n", sp.Banner.Replace("\n", " "));
+                csv.Append("kind,rep,d_set,t_start,t_end,t_event,t_event_end,rel_event,answer_ms,ok,X,Y,Z,error\n");
+
+                // levels: light on (white), light off (white), picture black (light on)
+                Show(white); Thread.Sleep(2500);
+                MReading hiR = Reader.Read(30000);
+                if (!hiR.Ok) { report.Add("The meter gave no reading (" + hiR.Error + ")."); throw new OperationCanceledException(); }
+                TitanLaser.Exec(Off, 3000, out ms0); lightOff = true; Thread.Sleep(1500);
+                MReading offR = Reader.Read(30000);
+                TitanLaser.Exec(On, 3000, out ms0); lightOff = false; Thread.Sleep(1500);
+                Show(black); Thread.Sleep(1500);
+                MReading blkR = Reader.Read(30000);
+                double durHi = hiR.T1 - hiR.T0, durOff = offR.T1 - offR.T0, durBlk = blkR.T1 - blkR.T0;
+                csv.AppendFormat(CultureInfo.InvariantCulture, "# levels: white {0:0.###} cd/m2, light off (white) {1:0.###}, black picture {2:0.###}\n", hiR.Y, offR.Y, blkR.Y);
+                csv.AppendFormat(CultureInfo.InvariantCulture, "# reading times: white {0:0.###} s, light off {1:0.###} s, black picture {2:0.###} s\n", durHi, durOff, durBlk);
+                report.Add(string.Format(CultureInfo.InvariantCulture, "White {0:0.##} cd/m2; light off {1:0.####}; black picture {2:0.####}. Reading times: white {3:0.00} s, light off {4:0.00} s, black {5:0.00} s.", hiR.Y, offR.Y, blkR.Y, durHi, durOff, durBlk));
+                if (!hiR.Ok || !offR.Ok || !blkR.Ok) { report.Add("A level reading failed (spotread may not take -Y A on this meter): " + hiR.Error + " / " + offR.Error + " / " + blkR.Error); throw new OperationCanceledException(); }
+                if (hiR.Y - Math.Max(offR.Y, blkR.Y) < 1.0) { report.Add("White and dark read almost the same: is the meter on the screen, and the light really going off?"); throw new OperationCanceledException(); }
+                // 1.17.2: dark must read longer than bright: that difference is what the test goes by
+                if (Math.Min(durOff, durBlk) < durHi + 0.5) { report.Add(string.Format(CultureInfo.InvariantCulture, "Stopped: dark and bright read about as long ({0:0.00} / {1:0.00} s against {2:0.00} s); this test needs dark to read longer. Nothing else was run.", durOff, durBlk, durHi)); throw new OperationCanceledException(); }
+
+                // 1.17.2: the meter looks at the light once at the start of each reading and reads for about
+                // 0.4 s if it sees light, for 2 s or more if it sees dark (1.17's run). So the reading's length
+                // says sharply whether the switch had happened by that first look. Each kind is homed in on
+                // with two staircases (one starting early, one late): after each reading the send moment
+                // moves toward the switch point, the step halving at each turn (200 ms down to 10 ms).
+                double longIfOver = (durHi + Math.Min(durOff, durBlk)) / 2;
+                csv.AppendFormat(CultureInfo.InvariantCulture, "# a reading counts as dark at its first look when it takes over {0:0.###} s\n", longIfOver);
+                string[] kinds = { "pic_off", "light_off", "pic_on", "light_on" };
+                Dictionary<string, int> reps = new Dictionary<string, int>();
+                int done = 0, total = 8 * 12;
+                DateTime started = DateTime.Now;
+                // one reading: the event d seconds from the reading's start; true when the switch had
+                // happened by the meter's first look, null when the reading failed
+                Func<string, double, bool?> trial = (kind, d) =>
+                {
+                    if (cancel) throw new OperationCanceledException();
+                    string rk = kind + d.ToString(CultureInfo.InvariantCulture);
+                    int rep; reps.TryGetValue(rk, out rep); reps[rk] = rep + 1;
+                    double left = done == 0 ? 0 : (DateTime.Now - started).TotalSeconds / done * (total - done);
+                    done++;
+                    Status(string.Format(CultureInfo.InvariantCulture, "Laser timing: {0} of {1} ({2}, {3:+0.000;-0.000} s)   about {4:0} min left   Esc = stop", done, total, kind, d, Math.Ceiling(left / 60)));
+                    // the state before: the light on with white (off kinds), off with white (light_on), black (pic_on)
+                    if (kind == "light_on") { Show(white); if (!lightOff) { TitanLaser.Exec(Off, 3000, out ms0); lightOff = true; } Thread.Sleep(1200); }
+                    else
+                    {
+                        if (lightOff) { TitanLaser.Exec(On, 3000, out ms0); lightOff = false; Thread.Sleep(1500); }
+                        Show(kind == "pic_on" ? black : white); Thread.Sleep(kind == "pic_on" ? 1200 : 900);
+                    }
+                    // the event, d seconds from the reading's start (before it when d < 0)
+                    double tEv = -1, tEvEnd = -1, ans = -1;
+                    Action ev = () =>
+                    {
+                        tEv = clock.Elapsed.TotalSeconds;
+                        if (kind == "pic_off") { Show2(black); tEvEnd = clock.Elapsed.TotalSeconds; }
+                        else if (kind == "pic_on") { Show2(white); tEvEnd = clock.Elapsed.TotalSeconds; }
+                        else
+                        {
+                            double ms; string r = TitanLaser.Exec(kind == "light_off" ? Off : On, 3000, out ms);
+                            tEvEnd = clock.Elapsed.TotalSeconds; ans = r == null ? -1 : ms;
+                            lightOff = kind == "light_off";
+                        }
+                    };
+                    MReading m;
+                    double tWant;
+                    if (d < 0)
+                    {
+                        // 1.17.3: the event runs on its own thread, so the reading starts -d after it was sent
+                        // and not after the projector answered (1.17.2 waited for the answer, ~0.5 s, so sends
+                        // between -0.5 s and 0 were never tried)
+                        double tGo = clock.Elapsed.TotalSeconds;
+                        Thread th = new Thread(() => ev());
+                        th.IsBackground = true;
+                        th.Start();
+                        tWant = tGo - d;
+                        while (clock.Elapsed.TotalSeconds < tWant - 0.002) Thread.Sleep(1);
+                        m = Reader.Read(30000);
+                        th.Join(4000);
+                    }
+                    else
+                    {
+                        double t0 = clock.Elapsed.TotalSeconds;
+                        Thread th = new Thread(() => { while (clock.Elapsed.TotalSeconds < t0 + d - 0.001) Thread.Sleep(1); ev(); });
+                        th.IsBackground = true;
+                        th.Start();
+                        m = Reader.Read(30000);
+                        th.Join(4000);
+                    }
+                    csv.AppendFormat(CultureInfo.InvariantCulture, "{0},{1},{2:0.###},{3:0.####},{4:0.####},{5:0.####},{6:0.####},{7:0.####},{8:0.#},{9},{10:0.#####},{11:0.#####},{12:0.#####},{13}\n",
+                        kind, rep, d, m.T0, m.T1, tEv, tEvEnd, m.T0 > 0 && tEv > 0 ? tEv - m.T0 : -99, ans, m.Ok ? 1 : 0, m.X, m.Y, m.Z, m.Error.Replace(",", ";"));
+                    if (!m.Ok || tEv < 0) return null;
+                    bool longRead = m.T1 - m.T0 > longIfOver;
+                    return kind.EndsWith("off") ? longRead : !longRead;
+                };
+                // the staircases, run interleaved in random order
+                List<string> sk = new List<string>();
+                List<double> sd = new List<double>(), sstep = new List<double>();
+                List<int> slast = new List<int>();
+                foreach (string k in kinds) foreach (double start in new[] { -0.8, 0.6 }) { sk.Add(k); sd.Add(start); sstep.Add(0.2); slast.Add(0); }
+                Random rnd = new Random();
+                for (int round = 0; round < 12; round++)
+                {
+                    List<int> order = new List<int>(); for (int i = 0; i < sk.Count; i++) order.Add(i);
+                    for (int i = order.Count - 1; i > 0; i--) { int j = rnd.Next(i + 1); int t = order[i]; order[i] = order[j]; order[j] = t; }
+                    foreach (int i in order)
+                    {
+                        bool? changed = trial(sk[i], Math.Round(sd[i], 3));
+                        if (changed == null) continue;
+                        int dir = changed.Value ? 1 : -1;   // switched by the first look: send later next time; not yet: earlier
+                        if (slast[i] != 0 && dir != slast[i]) sstep[i] = Math.Max(0.01, sstep[i] / 2);
+                        slast[i] = dir;
+                        sd[i] = Math.Max(-1.5, Math.Min(1.0, sd[i] + dir * sstep[i]));
+                    }
+                }
+                if (lightOff) { TitanLaser.Exec(On, 3000, out ms0); lightOff = false; }
+                LaserTimingReport(csv.ToString(), longIfOver, report);
+            }
+            catch (OperationCanceledException) { if (cancel) report.Add("Stopped."); }
+            catch (Exception ex) { report.Add("Error: " + ex.Message); }
+            finally
+            {
+                try { if (lightOff) { double ms; TitanLaser.Exec(On, 3000, out ms); } } catch (Exception) { }
+                sp.Dispose();
+                Show(new MScene { Id = "idle", Bg = 16, Patch = -1 });
+            }
+            string summary = string.Join("\n", report.ToArray());
+            if (csv != null && csv.Length > 0)
+            {
+                csv.Append("# report: ").Append(summary.Replace("\n", " | ")).Append("\n");
+                string local = Path.Combine(appDir, "meter_" + stamp + ".csv");
+                try { File.WriteAllText(local, csv.ToString()); } catch (Exception) { }
+                summary += File.Exists(local) ? "\n\nSaved as " + local : "\n\nThe readings could not be saved in " + appDir;
+            }
+            SetIdle("Laser timing\n\n" + summary + "\n\n" + Intro());
+        }
+
+        // Shows a scene without the 60 ms wait (the event's time is taken around it)
+        void Show2(MScene sc)
+        {
+            scene = sc;
+            try { Invoke((Action)(() => { Invalidate(); Update(); })); } catch (Exception) { }
+        }
+
+        // 1.17.2: for each kind, the send moment where the switch lands on the meter's first look: a
+        // logistic curve fitted to all its readings (switched by the first look or not, against the send
+        // moment). Its spread is how much that kind's timing varies from one switch to the next. The
+        // light's lag behind the picture = the picture's point - the light's point.
+        static void LaserTimingReport(string data, double longIfOver, List<string> report)
+        {
+            Dictionary<string, List<double[]>> pts = new Dictionary<string, List<double[]>>();
+            Dictionary<string, List<double>> answers = new Dictionary<string, List<double>>();
+            foreach (string line in data.Split('\n'))
+            {
+                if (line.Length == 0 || line[0] == '#' || line.StartsWith("kind")) continue;
+                string[] f = line.Split(',');
+                if (f.Length < 12 || f[9] != "1") continue;
+                double rel, t0, t1, a;
+                if (!double.TryParse(f[7], NumberStyles.Float, CultureInfo.InvariantCulture, out rel) || rel < -50) continue;
+                double.TryParse(f[3], NumberStyles.Float, CultureInfo.InvariantCulture, out t0);
+                double.TryParse(f[4], NumberStyles.Float, CultureInfo.InvariantCulture, out t1);
+                double.TryParse(f[8], NumberStyles.Float, CultureInfo.InvariantCulture, out a);
+                bool longRead = t1 - t0 > longIfOver;
+                bool changed = f[0].EndsWith("off") ? longRead : !longRead;
+                if (!pts.ContainsKey(f[0])) { pts[f[0]] = new List<double[]>(); answers[f[0]] = new List<double>(); }
+                pts[f[0]].Add(new[] { rel, changed ? 1.0 : 0.0 });
+                if (a > 0) answers[f[0]].Add(a);
+            }
+            Dictionary<string, double> mid = new Dictionary<string, double>(), spread = new Dictionary<string, double>();
+            foreach (string k in new[] { "pic_off", "light_off", "pic_on", "light_on" })
+            {
+                if (!pts.ContainsKey(k) || pts[k].Count < 8) { report.Add(k + ": too few readings"); continue; }
+                // P(switched by the first look) = 1 / (1 + exp((d - b) / w)): the best b and w on a grid
+                double bestLl = double.NegativeInfinity, bb = 0, bw = 0.05;
+                for (double b = -1.5; b <= 1.0; b += 0.002)
+                    for (double w = 0.005; w <= 0.3; w *= 1.25)
+                    {
+                        double ll = 0;
+                        foreach (double[] q in pts[k])
+                        {
+                            double p = 1 / (1 + Math.Exp((q[0] - b) / w));
+                            p = Math.Min(1 - 1e-4, Math.Max(1e-4, p));
+                            ll += q[1] > 0.5 ? Math.Log(p) : Math.Log(1 - p);
+                        }
+                        if (ll > bestLl) { bestLl = ll; bb = b; bw = w; }
+                    }
+                mid[k] = bb; spread[k] = bw * 1.8;   // 1.8 w = the logistic's standard deviation
+                // 1.17.3: the switch point must have readings close on both sides, or it is a guess
+                double below = double.NegativeInfinity, above = double.PositiveInfinity;
+                foreach (double[] q in pts[k]) { if (q[0] <= bb) below = Math.Max(below, q[0]); else above = Math.Min(above, q[0]); }
+                if (bb - below > 0.06 || above - bb > 0.06)
+                {
+                    report.Add(string.Format(CultureInfo.InvariantCulture, "{0}: NOT MEASURED: no readings between {1:+0;-0} and {2:+0;-0} ms, the switch point is somewhere in that gap", k, below * 1000, above * 1000));
+                    mid.Remove(k);
+                    continue;
+                }
+                answers[k].Sort();
+                string an = answers[k].Count > 0 ? string.Format(CultureInfo.InvariantCulture, ", command answered in {0:0} ms (median of {1})", answers[k][answers[k].Count / 2], answers[k].Count) : "";
+                report.Add(string.Format(CultureInfo.InvariantCulture, "{0}: switch point {1:+0;-0} ms, varies about +-{2:0} ms, {3} readings{4}", k, bb * 1000, spread[k] * 1000, pts[k].Count, an));
+            }
+            foreach (string w in new[] { "off", "on" })
+            {
+                if (!mid.ContainsKey("pic_" + w) || !mid.ContainsKey("light_" + w)) continue;
+                double lag = (mid["pic_" + w] - mid["light_" + w]) * 1000;   // how much later than a picture sent at the same moment the light changes
+                double sd = Math.Sqrt(spread["pic_" + w] * spread["pic_" + w] + spread["light_" + w] * spread["light_" + w]) * 1000;
+                report.Add(string.Format(CultureInfo.InvariantCulture, ">>> Light {0}: changes {1:0} ms {2} a picture sent at the same moment (each switch varies about +-{3:0} ms). \"Laser {0} early by\" = about {4:0} ms. <<<",
+                    w, Math.Abs(lag), lag >= 0 ? "after" : "BEFORE", sd, Math.Max(0, Math.Round(lag / 50) * 50)));
+            }
+        }
+
+
         StringBuilder csv;
         double settleSec = 3.0;
 
@@ -1011,6 +1317,7 @@ namespace ClipGuard
             List<string> report = new List<string>();
             Spotread sp = new Spotread(clock);
             reader = sp;
+            bool sent = false;
             try
             {
                 Status("Starting the meter...");
@@ -1179,7 +1486,7 @@ namespace ClipGuard
                 csv.Append("# report: ").Append(summary.Replace("\n", " | ")).Append("\n");
                 string local = Path.Combine(appDir, "meter_" + stamp + ".csv");
                 try { File.WriteAllText(local, csv.ToString()); } catch (Exception) { }
-                summary += "\n\nSaved as " + local;
+                summary += File.Exists(local) ? "\n\nSaved as " + local : "\n\nThe readings could not be saved in " + appDir;
             }
             SetIdle((mode == 0 ? "Test run" : (mode == 1 ? "Full run" : (mode == 2 ? "Transitions run" : (mode == 3 ? "Clip test" : (mode == 4 ? "Frame test" : (mode == 5 ? "Histogram test" : (mode == 7 ? "Fall test" : (mode == 8 ? "Colour test" : "Threshold map")))))))) + " finished.\n\n" + summary + "\n\nT = test run   S = full run   R = transitions   G = clip test   F = frame test   H = histogram test   B = threshold map   D = fall test   K = colour test   Esc = quit");
         }
@@ -1745,47 +2052,6 @@ namespace ClipGuard
             report.Add("Clip test complete.");
         }
 
-        void ClipTest(List<string> report)
-        {
-            const int bg = 16;
-            const double area = 0.0003;
-            int[] levels = { -1, 64, 96, 128, 160, 192, 208, 224, 240, 255 };
-            int reps = 2, total = levels.Length * reps, done = 0;
-            DateTime t0 = DateTime.Now;
-            Dictionary<int, double> sum = new Dictionary<int, double>();
-            Dictionary<int, int> cnt = new Dictionary<int, int>();
-            for (int r = 0; r < reps; r++)
-                foreach (int lv in levels)
-                {
-                    if (cancel) throw new OperationCanceledException();
-                    done++;
-                    double per = done > 1 ? (DateTime.Now - t0).TotalSeconds / (done - 1) : 17;
-                    Status(string.Format(CultureInfo.InvariantCulture, "Clip test: {0}/{1}, about {2:0} min left", done, total, per * (total - done + 1) / 60));
-                    MScene sc = new MScene { Id = lv < 0 ? "bg_only" : "light" + lv, Bg = bg, Patch = lv, PatchArea = lv < 0 ? 0 : area };
-                    Show(sc);
-                    Thread.Sleep(15000);
-                    for (int k = 0; k < 3; k++)
-                    {
-                        if (cancel) throw new OperationCanceledException();
-                        MReading m = Reader.Read(60000);
-                        Row("G", sc, r, -1, m);
-                        if (m.Ok)
-                        {
-                            double v; sum[lv] = (sum.TryGetValue(lv, out v) ? v : 0) + m.Y;
-                            int c; cnt[lv] = (cnt.TryGetValue(lv, out c) ? c : 0) + 1;
-                        }
-                    }
-                }
-            StringBuilder sb = new StringBuilder("Centre reading (cd/m2):");
-            foreach (int lv in levels)
-            {
-                int c;
-                if (cnt.TryGetValue(lv, out c) && c > 0)
-                    sb.AppendFormat(CultureInfo.InvariantCulture, "  {0} {1:0.####}", lv < 0 ? "bg" : lv.ToString(CultureInfo.InvariantCulture), sum[lv] / c);
-            }
-            report.Add(sb.ToString());
-            report.Add("Clip test complete.");
-        }
 
         // Shows a scene, waits for the dimming to settle, reads once.
         MReading Settled(string step, MScene sc, double waitSec)

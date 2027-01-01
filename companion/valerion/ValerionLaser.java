@@ -18,28 +18,27 @@ import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-// ClipGuard Laser for the Valerion VisionMaster Max (ClipGuard Media Player 1.16.0, experimental): EBL+. The player works out the laser every frame needs and
-// this program sets it on the projector. Nothing is installed: the player copies the jar over and starts it through the projector's own USB debugging
-// connection (app_process, shell rights) each time it connects, and it ends with the player.
+// ClipGuard Laser for the Valerion VisionMaster Max (private, 16 Dec 2026): EBL+, what the laser app does for DBLE+ on the TITAN (companion/src, LaserService:
+// the same protocol, the same rules). The Valerion isn't rooted and an installed app may not reach its video service, so this isn't installed: the player copies
+// it over and starts it through the projector's own debugging connection (app_process, shell rights) each time it connects.
 //
-// What it uses, all seen in the projector's own log or its own settings file:
+// What it uses, all seen in the projector's own log (16 Dec 2026) or its own settings file:
 //   video service setItem (call 2), item data 30 = a message to the laser board; message 0x8C, 13 bytes: 0, red, green, blue current (low byte first), six zeros.
-//   /vendor/tvconfig/laser_config/DLP_SSI.ini: the currents of the menu's laser levels. Never more than the menu level's own.
+//   /vendor/tvconfig/laser_config/DLP_SSI.ini: the stock currents of the menu's laser levels 0-10, two tables. Never more than the menu level's own.
 //   setItem high_dynamic: EBL (0 off, 1 low, 4 medium, 2 high); it is off while the laser is held and goes back to what it was.
-//   its log (logcat): the laser's temperature about once a second (getLaserTemperature, index 2, whole C), every message to the laser board (SetLaserCmd: ours
-//   and its own) and the currents it takes for a menu level (MapLaserElectricity). No read commands to the laser board.
-// The colours: the light of each laser against its current (KI, KL), metered on one VisionMaster Max or on this projector (UNIT, from a calibration), and against
-//   the temperature (see lightAt). The projector's white doesn't follow the temperature; here every level keeps the colour the white has at T0.
+//   its log (logcat): the laser's temperature about once a second (getLaserTemperature, index 2, whole C), every message to the laser board (SetLaserCmd: ours and
+//   its own) and the currents it takes for a menu level (MapLaserElectricity). No read commands to the laser board.
+// The colours: the light of each laser against its current, metered (KI, KL), and against the temperature (see lightAt). The stock white doesn't follow the
+//   temperature (its log: "temp drift: 0"); here every level keeps the colour the white has at T0.
 // Its own heat protection lowers the laser at 55 C: at HOT the laser is given back and not taken again until it is under COOL.
 //
-// Protocol (one line each way, TCP 5599, KEY first). Commands X <due ms> p <n>:
+// Protocol: as LaserService (one line each way, TCP 5599, KEY first). Only p 0 / 1 / 2 / 5 / 6 are taken:
+//   p 6 <temperature x100>: the temperature the white was set at (2.244.20, from the LUT; 30-50 C)
 //   p 1 take, p 5 <share x 1,000,000>, p 2 state, p 0 give back; 5 s without a line while holding: given back by itself.
-//   p 6 <temperature x100>: the temperature the white was set at (from the LUT; 30-50 C)
 //   p 1, p 2, p 5 answer OK <ms late> <us> <r> <g> <b> <temperature x100> <corrected at x100> <times the projector had changed them> <r> <g> <b it had put in> 0 0
-//   UNIT <current:light,...;green;blue>: this projector's own lasers (only while not holding); UNIT alone: the ones in here again
 // Ends by itself after 10 minutes without a client. One file, its state while holding: /data/local/tmp/clipguard-valerion.state
 public class ValerionLaser {
-    static final int PORT = 5599, VERSION = 105;   // 105 (ClipGuard Media Player 1.20.0): the laser colour corrections measured by ClipGuard Meter (p 7: Color shift correction and Deep dimming color correction, twelve levels from 1.5x to 20x); Deepest dimming down to 20x: no lowest current of ours any more (LEAST 0); 104: the lead eases in (EASE)
+    static final int PORT = 5599, VERSION = 108;   // 108 (29 Dec): 5x and 7x added: twelve levels, p 7 with thirty-six factors (six, twelve and thirty still taken); 107: the correction at ten levels, 1.5x to 20x (p 7 with six, twelve or thirty factors); 106: the correction at 8x, 12x, 16x and 20x (p 7 with six or twelve factors); no lowest current of ours any more (LEAST 0), so 16x and 20x are reached; 103: the lead eases in (EASE); 104 (28 Dec): Deep dimming color correction (p 7); 105: p 7 in memory only, nothing saved here; the state answer ends with the lasers at their lowest current
     static final String SVC = "vendor.vt.hs_av_service.IHisSystemApiAidl/default";
     static final File STATE = new File("/data/local/tmp/clipguard-valerion.state");
     static final double HOT = 53, COOL = 50;
@@ -48,23 +47,23 @@ public class ValerionLaser {
     // The projector has two tables of currents, one for each of its colour modes (its log: DlpMode 1 "Overlap", 0 "CLO"), and takes one by the picture mode. Which one, and
     // the menu level, is read from its log at every take (fresh). These are only the outer limits: the lowest level and the highest of either.
     static final int[] LOWEST = { 375, 365, 400 }, MOST = { 930, 993, 963 };
-    // 105: no lowest current of ours (was 165 / 155 / 160, the deepest ever sent until then: 12x with the laser at 30 C; metered without a laser error down
-    // to 195 / 169 / 181 at 40 C). 16x and 20x need less than that. Under the table's last metered mark its last stretch runs on; ClipGuard Meter's
-    // correction at the level (p 7) then sets what the meter reads.
+    // 106: no lowest current of ours (was 165 / 155 / 160, the deepest ever sent until then: 12x with the laser at 30 C; metered without a laser error down
+    // to 195 / 169 / 181 at 40 C). 16x and 20x need less than that. Under the model's last metered mark (KL's end: red 4.0%, green 8.5%, blue 10.4% of
+    // level 10's light) its last stretch runs on; ClipGuard Meter's correction at the level (p 7) then sets what the meter reads. NOT metered under 12x yet.
     static final int[] LEAST = { 0, 0, 0 };
+//@MODEL  (made by the 16 Dec 2026 meter runs, see LALD-DESIGN 11)
     // KI / KL: the light of each laser (red, green, blue; 1 = menu level 10's) against its current at TR. With the temperature T: the light of the current
     // moved by KB x (T - TR), times 1 + KA x (T - TR) (a warmer laser starts later and gives less; red most).
     static final double TR = 42;
-    static volatile double T0 = 41;   // the temperature the white was set at: its colour is the one kept. The player says it (p 6): the LUT's laser_temp
+    static volatile double T0 = 41;   // the temperature the white was set at: its colour is the one kept. The player says it (p 6): the chosen LUT's laser_temp
     static final double FOLLOW = 0.1, LAG = 3.0, LOADT = 700.0;
-    static final double[][] KI0 = { { 905, 834, 763, 692, 621, 550, 479, 422, 375, 349, 320, 292, 264, 242, 224, 207, 195 },
+    static final double[][] KI = { { 905, 834, 763, 692, 621, 550, 479, 422, 375, 349, 320, 292, 264, 242, 224, 207, 195 },
         { 955, 877, 798, 720, 642, 564, 485, 423, 365, 337, 306, 276, 246, 223, 204, 185, 172 },
         { 955, 880, 805, 731, 656, 581, 506, 446, 400, 372, 341, 311, 281, 258, 239, 220, 207 } };
-    static final double[][] KL0 = { { 1.0000, 0.9211, 0.8389, 0.7491, 0.6548, 0.5560, 0.4586, 0.3808, 0.2976, 0.2565, 0.2144, 0.1866, 0.1404, 0.1082, 0.0784, 0.0552, 0.0401 },
+    static final double[][] KL = { { 1.0000, 0.9211, 0.8389, 0.7491, 0.6548, 0.5560, 0.4586, 0.3808, 0.2976, 0.2565, 0.2144, 0.1866, 0.1404, 0.1082, 0.0784, 0.0552, 0.0401 },
         { 1.0000, 0.9179, 0.8393, 0.7607, 0.6772, 0.5866, 0.4948, 0.4215, 0.3403, 0.3049, 0.2679, 0.2270, 0.1863, 0.1544, 0.1265, 0.1024, 0.0851 },
         { 1.0000, 0.9169, 0.8301, 0.7438, 0.6549, 0.5620, 0.4731, 0.3966, 0.3439, 0.3111, 0.2749, 0.2373, 0.1979, 0.1724, 0.1475, 0.1221, 0.1037 } };
     static final double[] KA = { -0.017500, -0.001500, -0.002500 }, KB = { 2.0000, 0.8000, 0.8000 };
-    static volatile double[][] KI = KI0, KL = KL0;   // changed only while the laser is not held
     static double lightAt(int c, double i, double t) {   // straight between the marks; past the ends their stretch goes on
         double[] k = KI[c], l = KL[c]; int j = 1; double x = i - KB[c] * (t - TR);
         while (j < k.length - 1 && x < k[j]) j++;
@@ -80,12 +79,19 @@ public class ValerionLaser {
     static int[] currentsFor(int[] w, double share, double t) {
         double k = 1; int[] o = new int[3];
         for (int c = 0; c < 3; c++) k = Math.min(k, lightAt(c, w[c], t) / lightAt(c, w[c], T0));
-        for (int c = 0; c < 3; c++) o[c] = (int) Math.max(LEAST[c], Math.min(w[c], Math.floor(curAt(c, share * k * kAt(c, share) * lightAt(c, w[c], T0), t) + 0.5)));   // 105: * the measured correction
+        for (int c = 0; c < 3; c++) o[c] = (int) Math.max(LEAST[c], Math.min(w[c], Math.floor(curAt(c, share * k * kAt(c, share) * lightAt(c, w[c], T0), t) + 0.5)));   // 104: * the measured correction
         return o;
     }
-    // 105: the laser colour corrections (p 7): each laser's light at a level times its factor, measured by ClipGuard Meter AT that level on this projector
-    // (Color shift correction: 1.5x 2x 3x 4x 5x 6x 7x 8x 10x 12x; Deep dimming color correction: 8x 12x 16x 20x). Twelve levels, red / green / blue each:
-    // thirty-six. Held in memory only: the player keeps them in its settings and sends them before every take. Nothing is saved on the projector.
+    // 104: p 7 <r g b at 8x> <r g b at 12x> (x 1,000,000, 0.5-2.0) = each laser's light at 8x and 12x
+    // times these, measured by ClipGuard Meter at those levels on this projector. 105: held in memory only (the player keeps it in clipguard.ini and sends it at every take;
+    // the file 104 kept, DEEP, is deleted at the start). Between full laser (1)
+    // and 8x, and 8x and 12x: blended by the log of the share. The Valerion's own, never the TITAN's.
+    static final File DEEP = new File("/data/local/tmp/clipguard-valerion.deep");
+    // 107: ten levels, 1.5x 2x 3x 4x 6x 8x 10x 12x 16x 20x, three factors each (red, green, blue): thirty.
+    // p 7 takes six (8x, 12x), twelve (8x, 12x, 16x, 20x) or thirty. Six or twelve given: the other levels are filled so that the result is
+    // exactly what it was before (deepFill: 1.5x-6x on the log blend between full laser and 8x, 10x between 8x and 12x; six: 16x = 20x = 12x).
+    // 108: twelve levels, thirty-six factors. Thirty (the ten levels of the version before) are still taken: 5x and 7x are then on the
+    // log blend between their neighbours, which is what that version gave.
     static final double[] DX = { 1.5, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16, 20 };
     static volatile double[] DK = new double[36];
     static { double[] one = new double[36]; java.util.Arrays.fill(one, 1.0); DK = one; }
@@ -120,33 +126,7 @@ public class ValerionLaser {
         }
         return d;
     }
-    // This projector's own lasers: per laser 8 to 20 points, currents and lights both going down. Taken only when they are like the measured ones (every light, as a
-    // share of the first point's, within 0.6 to 1.6 times theirs): the currents stay inside LEAST and the white's own either way.
-    static String unit(String s) {
-        synchronized (curGate) {
-            if (mix != null) return "ERR holding";
-            if (s.length() == 0) { if (KI != KI0) log("EBL+: the laser numbers in the program"); KI = KI0; KL = KL0; return "OK"; }
-            try {
-                String[] q = s.split(";"); if (q.length != 3) return "ERR three lasers needed";
-                double[][] ki = new double[3][], kl = new double[3][], oi = KI, ol = KL; KI = KI0; KL = KL0;
-                String bad = null;
-                for (int c = 0; c < 3 && bad == null; c++) {
-                    String[] p = q[c].split(","); int n = p.length;
-                    if (n < 8 || n > 20) { bad = n + " points"; break; }
-                    ki[c] = new double[n]; kl[c] = new double[n];
-                    for (int j = 0; j < n; j++) {
-                        String[] v = p[j].split(":"); ki[c][j] = Double.parseDouble(v[0]); kl[c][j] = Double.parseDouble(v[1]);
-                        if (!(ki[c][j] > LEAST[c] * 0.9) || !(ki[c][j] < MOST[c] * 1.05) || !(kl[c][j] > 0) || j > 0 && !(ki[c][j] < ki[c][j - 1] && kl[c][j] < kl[c][j - 1])) { bad = "laser " + c + " point " + j; break; }
-                        double like = lightAt(c, ki[c][j], TR) / lightAt(c, ki[c][0], TR), is = kl[c][j] / kl[c][0];
-                        if (!(is > 0.6 * like) || !(is < 1.6 * like)) { bad = "laser " + c + " at " + ki[c][j] + ": " + is + ", expected about " + like; break; }
-                    }
-                }
-                if (bad != null) { KI = oi; KL = ol; log("EBL+: the projector's own laser numbers refused: " + bad); return "ERR " + bad; }
-                KI = ki; KL = kl; log("EBL+: this projector's own laser numbers");
-                return "OK";
-            } catch (RuntimeException e) { return "ERR bad numbers"; }
-        }
-    }
+//@END
     // ---- the projector -------------------------------------------------------------------------------------------------------------
     static final ArrayDeque<String> LOG = new ArrayDeque<>();
     static void log(String s) {
@@ -222,9 +202,9 @@ public class ValerionLaser {
     static volatile double tempNow = T0, tempAt = T0;   // followed smoothly; at the last correction
     static double curShare = 1.0, loadSlow = 1.0;   // the share set; its slow average
     // the laser's own temperature: the sensor follows late, so a share over / under its slow average is warmer / cooler than the sensor says.
-    // 104 (meter run on a VisionMaster Max, 24 Dec 2026): the laser gets there over about EASE s, not at once (held at 27% after full: red's
-    // light rose 1.9% in 13 s, 5.7% in 31 s, 16% in 2 min while the sensor went 42 -> 37 C; LAG at once was 4.6 points ahead at the change,
-    // right from ~30 s on). So lead eases to LAG x (share - slow average) once a second and the share asked for doesn't move it at once.
+    // Version 103 (24 Dec 2026, meter run 10:00): the laser gets there over about EASE s, not at once (held at 27% after full: red's light rose
+    // 1.9% in 13 s, 5.7% in 31 s, 16% in 2 min while the sensor went 42 -> 37 C; LAG at once was 4.6 points ahead at the change, right from
+    // ~30 s on). So lead eases to LAG x (share - slow average) once a second and the share asked for doesn't move it at once.
     static final double EASE = 20.0;
     static double lead = 0.0;
     static double own(double share) { return tempAt + lead; }
@@ -273,7 +253,8 @@ public class ValerionLaser {
     static String now(long late, long us) {
         int[] m = mix, s = chkSeen;
         if (m == null) return "ERR not holding";
-        return "OK " + late + " " + us + " " + m[0] + " " + m[1] + " " + m[2] + " " + Math.round(Math.max(0, tempRaw) * 100) + " " + Math.round(tempAt * 100) + " " + chkOther + " " + s[0] + " " + s[1] + " " + s[2] + " 0 0";
+        int low = (m[0] <= LEAST[0] ? 1 : 0) | (m[1] <= LEAST[1] ? 2 : 0) | (m[2] <= LEAST[2] ? 4 : 0);   // 105: the lasers held at their lowest current now (1 red, 2 green, 4 blue), for the meter's report
+        return "OK " + late + " " + us + " " + m[0] + " " + m[1] + " " + m[2] + " " + Math.round(Math.max(0, tempRaw) * 100) + " " + Math.round(tempAt * 100) + " " + chkOther + " " + s[0] + " " + s[1] + " " + s[2] + " 0 0 " + low;
     }
     static String take(long late) {
         synchronized (takeGate) {
@@ -285,7 +266,7 @@ public class ValerionLaser {
             if (t >= COOL) { log("EBL+ NOT started: the laser is at " + t + " C"); return "ERR too hot"; }
             int e = readEbl();
             if (e < 0) { log("EBL+ NOT started: EBL wasn't read"); return "ERR EBL wasn't read"; }
-            // Fresh at every take: EBL going off makes the projector take the menu level's currents again and say which (about 0.4 s). Off already: on for a moment first.
+            // Fresh at every take (as the TITAN's): EBL going off makes the projector take the menu level's currents again and say which (about 0.4 s). Off already: on for a moment first.
             long from = System.currentTimeMillis();
             if (e == 0) { setEbl(2); nap(500); from = System.currentTimeMillis(); }
             boolean off = setEbl(0);
@@ -297,7 +278,7 @@ public class ValerionLaser {
             keep();
             boolean ok;
             synchronized (curGate) { int[] m = currentsFor(white, 1.0, own(1.0)); ok = !stopTake && setCur(m); if (ok) { mix = m; curShare = 1.0; lastSet = lastMsg = System.currentTimeMillis(); chkOther = 0; chkSeen = new int[3]; } }
-            if (!ok) { putBack(stopTake ? "stopped by the player" : "the currents weren't taken"); return "ERR " + (stopTake ? "stopped" : "not set"); }
+            if (!ok) { putBack(stopTake ? "stopped by the player" : "the currents weren't taken"); return "ERR " + (stopTake ? "stopped" : "setcurrent"); }
             log("EBL+ holds the laser: " + t + " C, laser level " + menu + ", white " + white[0] + ";" + white[1] + ";" + white[2] + ", EBL was " + e);
             return now(late, 0);
         }
@@ -308,7 +289,7 @@ public class ValerionLaser {
             if (mix == null) return "ERR not holding";
             int[] m = currentsFor(white, share, own(share));
             if (m[0] != mix[0] || m[1] != mix[1] || m[2] != mix[2]) {
-                if (!setCur(m)) { log("EBL+ laser " + String.format(Locale.US, "%.1f", share * 100) + "% not set"); return "ERR not set"; }
+                if (!setCur(m)) { log("EBL+ laser " + String.format(Locale.US, "%.1f", share * 100) + "% not set"); return "ERR setcurrent"; }
                 mix = m; lastSet = System.currentTimeMillis();
             }
             curShare = share;
@@ -337,7 +318,7 @@ public class ValerionLaser {
                 if (t > 0) tempNow += (t - tempNow) * FOLLOW;   // whole degrees, smoothed: the colour glides instead of stepping
                 final double was = lead;
                 synchronized (curGate) { loadSlow += (curShare - loadSlow) / LOADT; lead += (LAG * (curShare - loadSlow) - lead) * (1 - Math.exp(-1.0 / EASE)); }
-                moved += Math.abs(lead - was);   // 104: the eased lead, so the colour follows the laser's own pace in small steps
+                moved += Math.abs(lead - was);   // 103: the eased lead, so the colour follows the laser's own pace in small steps
                 if ((Math.abs(tempNow - tempAt) >= 0.2 || moved >= 0.2 || again) && !levelWithin(30)) synchronized (curGate) {
                     if (mix != null) { tempAt = tempNow; moved = 0; again = false; int[] m = currentsFor(white, curShare, own(curShare)); if ((m[0] != mix[0] || m[1] != mix[1] || m[2] != mix[2]) && setCur(m)) { mix = m; lastSet = now; } }
                 }
@@ -367,7 +348,6 @@ public class ValerionLaser {
                 lastMsg = System.currentTimeMillis();
                 if (line.equals("PING")) send(out, "OK");
                 else if (line.equals("TIME")) send(out, "OK " + System.currentTimeMillis());
-                else if (line.equals("UNIT") || line.startsWith("UNIT ")) send(out, unit(line.substring(4).trim()));
                 else if (line.startsWith("X ")) send(out, call(line));
                 else if (line.startsWith("Q ")) queue(out, line);
                 else if (line.startsWith("C ")) {
@@ -414,15 +394,16 @@ public class ValerionLaser {
         String[] p = line.trim().split(" +");
         long due; int code, a = -1;
         try { due = Long.parseLong(p[1]); if (!p[2].equals("p")) return "ERR call not allowed"; code = Integer.parseInt(p[3]); if (p.length > 4) a = Integer.parseInt(p[4]); } catch (RuntimeException e) { return "ERR bad command"; }
-        if (code == 7) {   // 105: the laser colour corrections, at once
-            if (p.length != 10 && p.length != 16 && p.length != 34 && p.length != 40) return "ERR call not allowed";
+        if (code == 7) {   // 104: Deep dimming color correction, at once
+            if (p.length != 10 && p.length != 16 && p.length != 34 && p.length != 40) return "ERR call not allowed";   // 106: six (8x, 12x) or twelve (8x, 12x, 16x, 20x); 107: or thirty (1.5x to 20x)
             double[] g = new double[p.length - 4];
             try { for (int i = 0; i < g.length; i++) { int v = Integer.parseInt(p[4 + i]); if (v < 500000 || v > 2000000) return "ERR call not allowed"; g[i] = v / 1e6; } } catch (RuntimeException e) { return "ERR bad command"; }
             double[] d = deepFill(g);
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < 36; i++) sb.append(i == 0 ? "" : ",").append(String.format(Locale.US, "%.4f", d[i]));
+            String s = sb.toString();
             synchronized (curGate) { DK = d; again = true; }
-            log("EBL+: the laser colour corrections: " + sb);
+            log("deep dimming color correction set: " + s);
             return "OK 0 0";
         }
         if (!((code == 0 || code == 1 || code == 2) && p.length == 4 || code == 5 && p.length == 5 && a >= 1 && a <= 1000000 || code == 6 && p.length == 5 && a >= 3000 && a <= 5000)) return "ERR call not allowed";
@@ -438,6 +419,7 @@ public class ValerionLaser {
 
     public static void main(String[] a) throws Exception {
         for (int i = 0; i + 1 < a.length; i++) if (a[i].equals("key")) key = a[i + 1];
+        try { if (DEEP.exists() && DEEP.delete()) System.out.println("deep dimming color correction: the file 104 kept here is deleted (the player keeps it now)"); } catch (Throwable t) { }   // 105
         if (key.length() < 16) { System.out.println("no key"); return; }
         ServerSocket ss = new ServerSocket();
         ss.setReuseAddress(true);

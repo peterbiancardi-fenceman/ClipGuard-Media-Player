@@ -1,29 +1,3 @@
-﻿// ClipGuard 2.53.0 launcher (formerly DBLEFix; no window; drives the
-// renderer's on-screen overlay). Built three times from this file:
-//   ClipGuard       public, for any PC
-//   ClipGuard+      public, /define:PLUS: for higher-end PCs: adds High
-//                   Performance look-ahead and the Upscaler (FSRCNNX)
-//   ClipGuard Media Player  /define:TEST;PLAYER;STANDALONE;PUBLIC
-//
-// Unplugged loads its renderer from <folder of Unplugged.exe>\filters, so the
-// ClipGuard build has to run from a folder of its own. This program keeps one
-// under %LOCALAPPDATA%\ClipGuard\Unplugged: the top-level files and the filters
-// folder are copied from the installed Unplugged, every other folder is a
-// junction (a link, no copy), and filters\unplugged_vr.ax is replaced with the
-// ClipGuard build. The copy is refreshed when Unplugged or the renderer
-// changes. The installed Unplugged is only read, never changed.
-//
-// After starting Unplugged it stays running in the background (no window): it
-// shares the settings with the renderer through shared memory and registers
-// the shortcuts (F7-F11, arrows) that drive the renderer's on-screen overlay.
-// Settings are saved to filters\clipguard.ini in the copy. It exits with
-// Unplugged.
-//
-// F11 saves a log (the last 30 s of readout numbers and a screenshot) and
-// opens its folder.
-//
-//
-// Written for C# 5 so it builds with the csc.exe that ships with Windows.
 
 #if TEST
 #define PLUS
@@ -192,6 +166,27 @@ namespace ClipGuard
                 return 0;
             }
 
+#if TEST
+            // Unplugged is closed: install a newer build if there is one, then
+            // start the new ClipGuard.exe (it carries on from here).
+            Updater.DeleteOld();
+            if (!updated)
+            {
+                Cursor.Current = Cursors.WaitCursor;
+                bool installed = Updater.Run(appDir, seedIni);
+                Cursor.Current = Cursors.Default;
+                if (installed)
+                {
+                    instanceMutex.ReleaseMutex();
+                    instanceMutex.Close();
+                    ProcessStartInfo upd = new ProcessStartInfo(Path.Combine(appDir, "ClipGuard.exe"), "/updated");
+                    upd.WorkingDirectory = appDir;
+                    upd.UseShellExecute = false;
+                    Process.Start(upd);
+                    return 0;
+                }
+            }
+#endif
 
             string srcDir = FindUnplugged(seedIni);
             if (srcDir == null)
@@ -468,7 +463,7 @@ namespace ClipGuard
     // 2.92.0: the graphics card's output range (Full / Limited), as NVIDIA's control panel sets
     // it, read through NVAPI's colour control for the display the player is on. 0 when there is
     // no NVIDIA driver or it can't be read, so the banner says nothing rather than guess.
-    // 1.2.0: an NVIDIA custom resolution (NVAPI, IDs and layouts from NVIDIA's nvapi.h):
+    // 2.129.0: an NVIDIA custom resolution (NVAPI, IDs and layouts from NVIDIA's nvapi.h):
     // NvAPI_DISP_GetTiming works out the timing (CVT reduced blanking, the timing both test
     // projectors accepted at 48 Hz), NvAPI_DISP_TryCustomDisplay shows it without saving,
     // then SaveCustomDisplay keeps it (on this monitor only) or RevertCustomDisplayTrial
@@ -576,28 +571,37 @@ namespace ClipGuard
         static IdByNameFn idByName;
         static ColorFn color;
 
-        public static int Read()
+        static bool Init()
         {
-            try
+            lock (typeof(NvRange))
             {
                 if (!tried)
                 {
                     tried = true;
                     IntPtr pi = QueryInterface(0x0150E828), pn = QueryInterface(0xAE457190), pc = QueryInterface(0x92F9D80D);
-                    if (pi == IntPtr.Zero || pn == IntPtr.Zero || pc == IntPtr.Zero) return 0;
-                    if (((InitFn)Marshal.GetDelegateForFunctionPointer(pi, typeof(InitFn)))() != 0) return 0;
+                    if (pi == IntPtr.Zero || pn == IntPtr.Zero || pc == IntPtr.Zero) return false;
+                    if (((InitFn)Marshal.GetDelegateForFunctionPointer(pi, typeof(InitFn)))() != 0) return false;
                     idByName = (IdByNameFn)Marshal.GetDelegateForFunctionPointer(pn, typeof(IdByNameFn));
                     color = (ColorFn)Marshal.GetDelegateForFunctionPointer(pc, typeof(ColorFn));
                     ok = true;
                 }
-                if (!ok) return 0;
-                Screen sc = null;
-                try { IntPtr w = Native.GetForegroundWindow(); if (w != IntPtr.Zero) sc = Screen.FromHandle(w); } catch { }
-                if (sc == null) sc = Screen.PrimaryScreen;
+                return ok;
+            }
+        }
+
+        // 2.100.0: at the player's start: RGB, 10-bit, full range on this display (NV_COLOR_DATA
+        // v5: format byte 8, colorimetry 9, dynamic range 10, bpc int 12 (3 = 10-bit), selection
+        // policy int 16 (0 = user), desktop depth int 20; v4 is the same without the depth).
+        // Returns false only when the card refused the change.
+        // 2.181.0: 8-bit instead (bpc 2), for a link that gives no picture at 10-bit
+        public static bool ForceRgbFull(string device, bool eightBit)
+        {
+            int bpc = eightBit ? 2 : 3;
+            try
+            {
+                if (!Init()) return true;
                 uint id;
-                if (idByName(sc.DeviceName, out id) != 0) return 0;
-                // NV_COLOR_DATA v5 (24 bytes), then v4 (20): cmd 1 = get; data.dynamicRange at byte 10:
-                // 0 = VESA (full), 1 = CEA (limited)
+                if (idByName(device, out id) != 0) return true;
                 foreach (int[] v in new[] { new[] { 5, 24 }, new[] { 4, 20 } })
                 {
                     IntPtr buf = Marshal.AllocHGlobal(32);
@@ -608,28 +612,33 @@ namespace ClipGuard
                         Marshal.WriteInt16(buf, 4, (short)v[1]);
                         Marshal.WriteByte(buf, 6, 1);
                         if (color(id, buf) != 0) continue;
-                        int dr = Marshal.ReadByte(buf, 10);
-                        return dr == 0 ? 1 : dr == 1 ? 2 : 0;
+                        if (Marshal.ReadByte(buf, 8) == 0 && Marshal.ReadByte(buf, 10) == 0 && Marshal.ReadInt32(buf, 12) == bpc) return true;
+                        Marshal.WriteInt32(buf, 0, v[1] | (v[0] << 16));
+                        Marshal.WriteInt16(buf, 4, (short)v[1]);
+                        Marshal.WriteByte(buf, 6, 2);       // set
+                        Marshal.WriteByte(buf, 8, 0);       // RGB
+                        Marshal.WriteByte(buf, 10, 0);      // full (VESA)
+                        Marshal.WriteInt32(buf, 12, bpc);   // 10-bit (3) or 8-bit (2)
+                        Marshal.WriteInt32(buf, 16, 0);     // the user's choice, kept
+                        return color(id, buf) == 0;
                     }
                     finally { Marshal.FreeHGlobal(buf); }
                 }
             }
-            catch (Exception) { ok = false; }
-            return 0;
+            catch (Exception) { }
+            return true;
         }
 
-        // 0.9.6: the BT.2020 flag only: the colorimetry byte (9) of the card's current colour
+        // 2.106.2: the BT.2020 flag only: the colorimetry byte (9) of the card's current colour
         // data goes to BT.2020 (8 for RGB, 9 for YCbCr); format, depth, range and the user's
         // choice are written back exactly as read. The picture is not touched: the display is
         // only told the signal's colours are BT.2020, as madVR does. False when refused.
-        public static bool SendBt2020(string device) { return SendColorimetry(device, true); }
-        // 0.9.6: the flag follows Output gamut: BT.2020 (8 RGB / 9 YCbCr) or BT.709 (0 RGB / 2 YCbCr)
+        // 2.108.0: the flag follows Output gamut: BT.2020 (8 RGB / 9 YCbCr) or BT.709 (0 RGB / 2 YCbCr)
         public static bool SendColorimetry(string device, bool bt2020)
         {
             try
             {
-                if (!tried) Read();
-                if (!ok) return true;
+                if (!Init()) return true;
                 uint id;
                 if (idByName(device, out id) != 0) return true;
                 foreach (int[] v in new[] { new[] { 5, 24 }, new[] { 4, 20 } })
@@ -657,6 +666,152 @@ namespace ClipGuard
             catch (Exception) { }
             return true;
         }
+
+        // 2.100.0: what Reference mode locks: digital vibrance and hue at their defaults.
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int HandleByNameFn([MarshalAs(UnmanagedType.LPStr)] string name, out IntPtr h);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int InfoFn(IntPtr h, uint output, IntPtr info);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int LevelFn(IntPtr h, uint output, int level);
+        public static void ResetVibranceHue(string device)
+        {
+            try
+            {
+                if (!Init()) return;
+                IntPtr ph = QueryInterface(0x35C29134);
+                if (ph == IntPtr.Zero) return;
+                IntPtr h;
+                if (((HandleByNameFn)Marshal.GetDelegateForFunctionPointer(ph, typeof(HandleByNameFn)))(device, out h) != 0) return;
+                IntPtr gd = QueryInterface(0x4085DE45), sd = QueryInterface(0x172409B4);
+                if (gd != IntPtr.Zero && sd != IntPtr.Zero)
+                {
+                    IntPtr b = Marshal.AllocHGlobal(16);
+                    try
+                    {
+                        Marshal.WriteInt32(b, 0, 16 | (1 << 16));
+                        if (((InfoFn)Marshal.GetDelegateForFunctionPointer(gd, typeof(InfoFn)))(h, 0, b) == 0 && Marshal.ReadInt32(b, 4) != 0)
+                            ((LevelFn)Marshal.GetDelegateForFunctionPointer(sd, typeof(LevelFn)))(h, 0, 0);
+                    }
+                    finally { Marshal.FreeHGlobal(b); }
+                }
+                IntPtr gh = QueryInterface(0x95B64341), shf = QueryInterface(0xF5A0F22C);
+                if (gh != IntPtr.Zero && shf != IntPtr.Zero)
+                {
+                    IntPtr b = Marshal.AllocHGlobal(12);
+                    try
+                    {
+                        Marshal.WriteInt32(b, 0, 12 | (1 << 16));
+                        if (((InfoFn)Marshal.GetDelegateForFunctionPointer(gh, typeof(InfoFn)))(h, 0, b) == 0 && Marshal.ReadInt32(b, 4) != Marshal.ReadInt32(b, 8))
+                            ((LevelFn)Marshal.GetDelegateForFunctionPointer(shf, typeof(LevelFn)))(h, 0, Marshal.ReadInt32(b, 8));
+                    }
+                    finally { Marshal.FreeHGlobal(b); }
+                }
+            }
+            catch (Exception) { }
+        }
+
+        public static int Read()
+        {
+            try
+            {
+                if (!Init()) return 0;
+                Screen sc = null;
+                try { IntPtr w = Native.GetForegroundWindow(); if (w != IntPtr.Zero) sc = Screen.FromHandle(w); } catch { }
+                if (sc == null) sc = Screen.PrimaryScreen;
+                uint id;
+                if (idByName(sc.DeviceName, out id) != 0) return 0;
+                // NV_COLOR_DATA v5 (24 bytes), then v4 (20): cmd 1 = get; data.dynamicRange at byte 10:
+                // 0 = VESA (full), 1 = CEA (limited)
+                foreach (int[] v in new[] { new[] { 5, 24 }, new[] { 4, 20 } })
+                {
+                    IntPtr buf = Marshal.AllocHGlobal(32);
+                    try
+                    {
+                        for (int i = 0; i < 32; i++) Marshal.WriteByte(buf, i, 0);
+                        Marshal.WriteInt32(buf, 0, v[1] | (v[0] << 16));
+                        Marshal.WriteInt16(buf, 4, (short)v[1]);
+                        Marshal.WriteByte(buf, 6, 1);
+                        if (color(id, buf) != 0) continue;
+                        int dr = Marshal.ReadByte(buf, 10);
+                        return dr == 0 ? 1 : dr == 1 ? 2 : 0;
+                    }
+                    finally { Marshal.FreeHGlobal(buf); }
+                }
+            }
+            catch (Exception) { ok = false; }
+            return 0;
+        }
+    }
+
+    // 2.254.0: Output as HDR (test). NVAPI's HDR colour control, IDs and layout from NVIDIA's nvapi.h /
+    // nvapi_interface.h (read 27 Dec 2026): NvAPI_Disp_HdrColorControl 0x351DA224, NV_HDR_COLOR_DATA_V2 52 bytes
+    // (version, cmd, hdrMode, static metadata id: ints at 0-12; mastering data: 12 x u16 at 16-38, primaries and
+    // white in 1/50000, max luminance in cd/m2, min in 0.0001 cd/m2, MaxCLL, MaxFALL in cd/m2; colour format,
+    // dynamic range, bpc: ints at 40-48). NV_HDR_MODE_UHDA_PASSTHROUGH (5) tells the display the signal is HDR10
+    // (PQ, BT.2020, ST 2086) and sends the pixel values unchanged: the renderer has already made the picture
+    // HDR10. NVIDIA marks that mode experimental (not for production). Windows HDR is not used. Off: NV_HDR_MODE_OFF.
+    static class NvHdr
+    {
+        [DllImport("nvapi64.dll", EntryPoint = "nvapi_QueryInterface", CallingConvention = CallingConvention.Cdecl)]
+        static extern IntPtr QueryInterface(uint id);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int InitFn();
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int IdByNameFn([MarshalAs(UnmanagedType.LPStr)] string name, out uint id);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int HdrFn(uint id, IntPtr data);
+        static bool tried, ok;
+        static IdByNameFn idByName;
+        static HdrFn hdr;
+
+        static bool Init()
+        {
+            lock (typeof(NvHdr))
+            {
+                if (!tried)
+                {
+                    tried = true;
+                    try
+                    {
+                        IntPtr pi = QueryInterface(0x0150E828), pn = QueryInterface(0xAE457190), ph = QueryInterface(0x351DA224);
+                        if (pi == IntPtr.Zero || pn == IntPtr.Zero || ph == IntPtr.Zero) return false;
+                        if (((InitFn)Marshal.GetDelegateForFunctionPointer(pi, typeof(InitFn)))() != 0) return false;
+                        idByName = (IdByNameFn)Marshal.GetDelegateForFunctionPointer(pn, typeof(IdByNameFn));
+                        hdr = (HdrFn)Marshal.GetDelegateForFunctionPointer(ph, typeof(HdrFn));
+                        ok = true;
+                    }
+                    catch (Exception) { ok = false; }   // no NVIDIA driver (nvapi64.dll missing)
+                }
+                return ok;
+            }
+        }
+
+        // HDR10 flag on (passthrough) or off on the display. whiteNits: the picture's white in the signal, sent as
+        // MaxCLL and MaxFALL (the mastering display: BT.2020, D65, 1000 / 0.005 cd/m2). "" when done, else why not.
+        public static string Set(string device, bool on, int whiteNits)
+        {
+            try
+            {
+                if (!Init()) return "not an NVIDIA graphics card (or its driver has no NVAPI)";
+                uint id;
+                int rc = idByName(device, out id);
+                if (rc != 0) return "NVAPI does not know the display (" + rc + ")";
+                IntPtr b = Marshal.AllocHGlobal(52);
+                try
+                {
+                    for (int i = 0; i < 52; i++) Marshal.WriteByte(b, i, 0);
+                    Marshal.WriteInt32(b, 0, 52 | (2 << 16));      // NV_HDR_COLOR_DATA_VER2
+                    Marshal.WriteInt32(b, 4, 1);                   // NV_HDR_CMD_SET
+                    Marshal.WriteInt32(b, 8, on ? 5 : 0);          // NV_HDR_MODE_UHDA_PASSTHROUGH / NV_HDR_MODE_OFF
+                    Marshal.WriteInt32(b, 12, 0);                  // NV_STATIC_METADATA_TYPE_1
+                    int w = Math.Max(1, Math.Min(10000, whiteNits));
+                    int[] md = { 35400, 14600, 8500, 39850, 6550, 2300, 15635, 16450, 1000, 50, w, w };   // BT.2020 R G B, D65, 1000, 0.005, MaxCLL, MaxFALL
+                    for (int i = 0; i < md.Length; i++) Marshal.WriteInt16(b, 16 + 2 * i, unchecked((short)md[i]));
+                    Marshal.WriteInt32(b, 40, 0);                  // NV_COLOR_FORMAT_RGB
+                    Marshal.WriteInt32(b, 44, 0);                  // NV_DYNAMIC_RANGE_VESA (full)
+                    Marshal.WriteInt32(b, 48, 3);                  // NV_BPC_10
+                    rc = hdr(id, b);
+                    return rc == 0 ? "" : "the driver refused (" + rc + ")";
+                }
+                finally { Marshal.FreeHGlobal(b); }
+            }
+            catch (Exception ex) { return ex.Message; }
+        }
     }
 
     // ---- shared memory with the renderer --------------------------------------
@@ -669,7 +824,7 @@ namespace ClipGuard
             OOverlayOn = 28, OPinned = 32, OSelected = 36, OLastKey = 40, OExeTick = 44,
             ORendTick = 48, OPicture = 52, OSceneNits = 56, OAmount = 60, OCeiling = 64, OKneeEff = 68,
             OOutputPQ = 72, OSrcMax = 76, OClipFrac = 80, OBottomBar = 84, OColorProtect = 88, OFullPct = 92, OTextSkip = 96, OHotSpot = 108, OFixShape = 120, OGrid = 128, OLookAhead = 132,
-            OLogRequest = 136, OLogDone = 140, OLogState = 144, OLogStateTick = 148, OHotBelow = 152, OGradedSpot = 156, OBuildKind = 160, OTestMarker = 164, OSpotMask = 168, OInfo = 172, OGpuLoad = 176, ODimFire = 180, OUpscaler = 184, OEdition = 188, OPlaySource = 192, ODither = 196, OProjector = 200, OLutOff = 204, OLut = 208, OSource = 212, OSsr = 216, OFel = 220, OOutGamma = 224, ODoviEl = 228, OOutRange = 232, ODepthDetail = 236, ODepthEdges = 240, ODepthWide = 244, ODepthView = 248;
+            OLogRequest = 136, OLogDone = 140, OLogState = 144, OLogStateTick = 148, OHotBelow = 152, OGradedSpot = 156, OBuildKind = 160, OTestMarker = 164, OSpotMask = 168, OInfo = 172, OGpuLoad = 176, ODimFire = 180, OUpscaler = 184, OEdition = 188, OPlaySource = 192, ODither = 196, OProjector = 200, OLutOff = 204, OLut = 208, OSource = 212, OSsr = 216, OFel = 220, OOutGamma = 224, ODoviEl = 228, OOutRange = 232, ODepthDetail = 236, ODepthEdges = 240, ODepthWide = 244, ODepthView = 248, ODbleStrength = 252;
 
         readonly MemoryMappedFile map;
         readonly MemoryMappedViewAccessor view;
@@ -704,15 +859,17 @@ namespace ClipGuard
             view.Write(ODepthEdges, s.DepthLevel);
             view.Write(ODepthWide, s.DepthLevel / 2);
             view.Write(ODepthView, 0);
+            view.Write(ODbleStrength, (s.DbleHigh + 1) | ((s.DbleLow + 1) << 8));   // 2.101.0: 0 (old player) = 50 / 50
+            view.Write(OFel, s.Fel);   // 2.87.0 (Test only): Dolby Vision P7 FEL composition
             view.Write(OEdition, Edition.Plus ? 1 : 0);
-            // 2.64.1 (Player): 2 = Video Processor, 3 = Media Player.
+            // 2 = Video Processor, 3 = Media Player.
             view.Write(OPlaySource, s.PlayerSource == 2 ? 2 : (s.PlayerSource == 1 ? 3 : 0));
             view.Write(ODither, s.Dither);
             view.Write(OProjector, s.Projector);
             view.Write(OLutOff, s.LutOff ? 1 : 0);
-            view.Write(OLut, 0);   // 1.1.0: ClipGuard's LUT row is gone; the player's Calibration LUT is used
+            view.Write(OLut, 0);   // 2.124.0: ClipGuard's LUT row is gone; the player's Calibration LUT is used
             view.Write(OSource, s.Source);
-            view.Write(OInfo, s.Info ? 1 : 0);
+            view.Write(OInfo, s.Info ? (s.InfoMore ? 2 : 1) : 0);   // 2.264.0: 2 = with the detail tiles (F6 twice)
             view.Write(OGrid, s.Grid);
             view.Write(OLookAhead, s.EffectiveLookAhead());
             view.Write(OOverlayOn, s.OverlayOn ? 1 : 0);
@@ -730,7 +887,7 @@ namespace ClipGuard
         public void SetGpuLoad(float v) { view.Write(OGpuLoad, v); }
         public void SetOutRange(int v) { view.Write(OOutRange, v); }   // 2.92.0: 0 not known, 1 RGB Full, 2 RGB Limited
 
-        // Log (F11): 0 none, 1 saving, 4 failed, 6 saved.
+        // Log (F11): 0 none, 1 saving, 2 sending, 3 sent, 4 failed, 5 no token.
         public void RequestLog(uint id) { view.Write(OLogRequest, id); }
         public uint LogDone { get { return view.ReadUInt32(OLogDone); } }
         // Hot spot test video: (count << 8) | part, written by the renderer when it sees an end-of-part code.
@@ -829,16 +986,6 @@ namespace ClipGuard
             return int.TryParse(map[i].Substring(2), NumberStyles.Integer, CultureInfo.InvariantCulture, out n) ? (Keys)n : Keys.None;
         }
 
-        public static string Describe(string code)
-        {
-            if (string.IsNullOrEmpty(code)) return "(skipped)";
-            int n;
-            if (!int.TryParse(code.Substring(2), NumberStyles.Integer, CultureInfo.InvariantCulture, out n)) return code;
-            if (code.StartsWith("A:", StringComparison.Ordinal)) return "app command " + n.ToString(CultureInfo.InvariantCulture);
-            Keys k = (Keys)n;
-            string mods = ((k & Keys.Control) != 0 ? "Ctrl+" : "") + ((k & Keys.Alt) != 0 ? "Alt+" : "") + ((k & Keys.Shift) != 0 ? "Shift+" : "");
-            return mods + (k & Keys.KeyCode).ToString();
-        }
     }
 #endif
 
@@ -856,12 +1003,15 @@ namespace ClipGuard
         public double HotBelow = 3.0;     // hot spot only in pictures darker than this % (0 = off)
         public int FixShape = 1;          // 0 = Normal, 1 = Anchor
         public bool Info;                 // info banner along the top of the picture (F6); off at each start
+        public bool InfoMore;             // 2.264.0: F6 a second time: the banner with its detail tiles; a third time: off
         public int SpotMask = 1;          // Hot spot mask: 0 = Patch, 1 = Pixel (only the light, feathered)
         public bool DimFire;              // Dim fire: false = clearly orange or red lights (flames, candles) are left alone
         public int Upscaler = 0;          // Upscaler: 0 = Normal, 1 = FSRCNNX, 2 = ArtCNN C4F32 (2.85.0) (neural 2x for 1080p on a 4K screen)
         public int Ssr = 0;               // 2.85.0: SSimSuperRes after scaling (1 = on)
         public int OutGamma = 0;          // 2.88.1: the projector's gamma: 0 = 2.2 (Unplugged's), 1 = 2.4, 2 = BT.1886
+        public int DbleHigh = 50, DbleLow = 50;   // 2.101.0: Titan DBLE High / Low strength, 0-100 (50 = the measured model)
         public int DepthLevel = 0;        // 2.94.0: Depth 0-100 (0 = off, micro contrast back); 2.95.0: named ClipBee, off by default (25 recommended)
+        public int Fel = 1;               // 2.87.0 (Test only): Dolby Vision P7 FEL composition (1 = on)
         public int Dither = 0;            // Dither: 0 = Static, 1 = Temporal (the pattern moves every frame) (2.45.0)
         public bool LutOff = false;       // 2.48.2: F5, calibration LUT off for comparing (not saved: always starts on)
         public int Projector = 0;         // Projector: 0 = Universal (Reactive), 1 = Titan Noir Max DBLE High (Predictive) (2.46.0), 3 = DBLE Low (2.60.0); Valerion (2) removed in 2.51.2
@@ -874,7 +1024,7 @@ namespace ClipGuard
         public bool Pinned = false;
         public int VpLookAhead = 4;       // 2.64.1 (Player): Look-ahead for Video Processor (capture); LookAhead is the Media Player's
         // not saved
-        public bool CapFiles;             // 1.14.0 (Player): Capture sound This PC: capture works like files (its look-ahead too)
+        public bool CapFiles;             // public 1.14.0 (Player): Capture sound This PC: capture works like files (its look-ahead too)
         public int PlayerSource = 0;      // 2.64.1 (Player): 0 none, 1 Media Player (a film), 2 Video Processor (capture)
         public bool OverlayOn = false;
         public int Selected = 0;
@@ -884,7 +1034,7 @@ namespace ClipGuard
         // Menu rows: ClipGuard (not +) has no Upscaler row. The last row is "Restart & update".
         // 2.63.1: the Test-only Source row is gone (the ClipGuard+ Player opens the Media Player).
         public const int RowUpscaler = 15;
-        public const int RowLut = 18;   // 1.1.0: the LUT row is gone
+        public const int RowLut = 18;   // 2.124.0: the LUT row is gone in every edition
         public static int Rows { get { return 22 - 1 - (Edition.Plus ? 0 : 1); } }
         public static int RowOf(int shown)
         {
@@ -893,17 +1043,17 @@ namespace ClipGuard
             return shown;
         }
 
-        // What the renderer is told: Video Processor's look-ahead while it captures.
         public int EffectiveLookAhead()
         {
-            // 1.8.0: High Performance (12) and Ultra High Performance (24) for everyone; capture at most 12
-            return PlayerSource == 2 && !CapFiles ? Math.Min(12, NormLookAhead(VpLookAhead)) : LookAhead;   // 1.14.0: This PC: the files' look-ahead
+            // public 1.8.0: High Performance (12), Ultra High Performance (24) and 48 frames for everyone; capture at most 12
+            // (public 1.14.0: Capture sound This PC: the files' look-ahead)
+            return PlayerSource == 2 && !CapFiles ? Math.Min(12, NormLookAhead(VpLookAhead)) : LookAhead;
         }
 
         public static Settings Load(string ini)
         {
             Settings s = new Settings();
-            s.Enabled = Read(ini, "Enabled", 1) > 0.5;   // 1.20.0: starts as it was left (before: always on, F8 off for the session only)
+            s.Enabled = Read(ini, "Enabled", 1) > 0.5;   // 2.253.1: starts as it was left (before: always on, F8 off for the session only)
             s.Strength = Clamp(Read(ini, "Strength", 0.35), 0.0, 1.0);
             s.TriggerPct = Clamp(Read(ini, "FixStartPct", 10.0), 1.0, 50.0);
             s.FullPct = Clamp(Read(ini, "FullEffectPct", 3.0), 0.5, s.TriggerPct - 0.5);
@@ -919,18 +1069,19 @@ namespace ClipGuard
             s.Upscaler = Edition.Plus ? (int)Clamp(Math.Round(Read(ini, "Upscaler", 0)), 0, 2) : 0;
             s.Ssr = Edition.Plus ? (int)Clamp(Math.Round(Read(ini, "SSimSuperRes", 0)), 0, 1) : 0;
             s.OutGamma = (int)Clamp(Math.Round(Read(ini, "OutputGamma", 0)), 0, 2);
-            s.DepthLevel = (int)Clamp(Math.Round(Read(ini, "ClipBee", 0)), 0, 100);   // 2.95.0 (was "Depth")
+            s.DepthLevel = (int)Clamp(Math.Round(Read(ini, "ClipBee", 0)), 0, 100);
+            s.DbleHigh = (int)Clamp(Math.Round(Read(ini, "DbleHighStrength", 50)), 0, 100);   // 2.101.0
+            s.DbleLow = (int)Clamp(Math.Round(Read(ini, "DbleLowStrength", 50)), 0, 100);   // 2.95.0 (was "Depth")
+            s.Fel = (int)Clamp(Math.Round(Read(ini, "DolbyVisionFEL", 1)), 0, 1);
             s.HotSpotLast = Clamp(Read(ini, "HotSpotLast", s.HotSpot > 0.0 ? s.HotSpot : 0.6), 0.05, 1.0);
             s.Grid = (int)Clamp(Read(ini, "Grid", 1), 0, 1);
-            s.LookAhead = NormLookAhead((int)Math.Round(Read(ini, "LookAhead", 4)));
-            // 1.8.0: High Performance and Ultra High Performance are open to everyone
+            s.LookAhead = NormLookAhead((int)Math.Round(Read(ini, "LookAhead", Edition.Plus ? 24 : 4)));   // 2.167.1: Ultra High Performance by default (ClipGuard+)
             s.Dither = (int)Clamp(Math.Round(Read(ini, "Dither", 0)), 0, 1);
             int pj = (int)Clamp(Math.Round(Read(ini, "Projector", 0)), 0, 3);
             // 2.51.2: 0 = Universal (Reactive), 1 = Titan Noir Max DBLE High (Predictive); Valerion (2) becomes Universal with the Valerion LUT.
             // 2.60.0: 3 = Titan Noir Max DBLE Low (Predictive).
             s.Projector = (pj == 1 || pj == 3) ? pj : 0;
             s.Lut = (int)Clamp(Math.Round(Read(ini, "Lut", pj == 3 ? 1 : pj)), 0, 2);
-            // 2.64.1: Video Processor's look-ahead (4 frames).
             s.VpLookAhead = NormLookAhead((int)Math.Round(Read(ini, "VideoProcessorLookAhead", 4)));
             s.View = (int)Clamp(Read(ini, "View", 0), 0, 3);
             s.Pinned = Read(ini, "OverlayPinned", 0) > 0.5;
@@ -954,7 +1105,10 @@ namespace ClipGuard
             W(ini, "HotSpotMask", SpotMask.ToString(CultureInfo.InvariantCulture));
             W(ini, "DimFire", DimFire ? "1" : "0");
             W(ini, "OutputGamma", OutGamma.ToString(CultureInfo.InvariantCulture));
-            W(ini, "ClipBee", DepthLevel.ToString(CultureInfo.InvariantCulture));   // 2.95.0
+            W(ini, "ClipBee", DepthLevel.ToString(CultureInfo.InvariantCulture));
+            W(ini, "DbleHighStrength", DbleHigh.ToString(CultureInfo.InvariantCulture));   // 2.101.0
+            W(ini, "DbleLowStrength", DbleLow.ToString(CultureInfo.InvariantCulture));   // 2.95.0
+            W(ini, "DolbyVisionFEL", Fel.ToString(CultureInfo.InvariantCulture));
             if (Edition.Plus)
             {
                 W(ini, "Upscaler", Upscaler.ToString(CultureInfo.InvariantCulture));
@@ -984,8 +1138,14 @@ namespace ClipGuard
         }
 
         // 0, 2, 4 or 6 frames (1 = "on" from 2.12.0 = 2).
-        public static int NormLookAhead(int v) { return v <= 0 ? 0 : (v <= 2 ? 2 : (v <= 4 ? 4 : (v <= 6 ? 6 : (v <= 12 ? 12 : (v <= 24 ? 24 : 48))))); }   // 12 = High Performance, 24 = Ultra High Performance (1.8.0)
-        // 1.8.0: Off, 2, 4, 6, 12 (High Performance), 24 (Ultra High Performance), stopping at the ends
+        // 2.167.0: Off, 2, 4, 6, 12 (High Performance), 24 (Ultra High Performance), stopping at the ends
+        public static int LaStep(int v, int dir)
+        {
+            int[] steps = { 0, 2, 4, 6, 12, 24, 48 };   // 2.240.3: + 48
+            int i = Array.IndexOf(steps, NormLookAhead(v)); if (i < 0) i = 0;
+            return steps[Math.Max(0, Math.Min(steps.Length - 1, i + (dir > 0 ? 1 : -1)))];
+        }
+        // public 1.8.0: the same steps, never past max (12 for Video Processor, 48 for films)
         public static int LaStep(int v, int dir, int max)
         {
             int[] steps = { 0, 2, 4, 6, 12, 24, 48 };
@@ -993,6 +1153,7 @@ namespace ClipGuard
             int n = Math.Max(0, Math.Min(steps.Length - 1, i + (dir > 0 ? 1 : -1)));
             return Math.Min(steps[n], max);
         }
+        public static int NormLookAhead(int v) { return v <= 0 ? 0 : (v <= 2 ? 2 : (v <= 4 ? 4 : (v <= 6 ? 6 : (v <= 12 ? 12 : (v <= 24 ? 24 : 48))))); }   // 2.240.3: + 48   // 12 = High Performance, 24 = Ultra High Performance (2.167.0)
 
         public static double Clamp(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
     }
@@ -1066,7 +1227,8 @@ namespace ClipGuard
         uint logId;
         string logStamp;
         DateTime logStart;
-        bool logBusy;
+        bool logBusy, logSending;
+        volatile int logResult;
 
         public ControlForm(string iniPath, string seedIni)
         {
@@ -1091,6 +1253,7 @@ namespace ClipGuard
             focusTimer.Start();
             gpuTimer = new System.Threading.Timer(GpuSample, null, 500, 500);
         }
+
 
         // Info banner "GPU load": the card's load as Windows counts it (the 3D
         // figure in Task Manager), read twice a second while the banner shows.
@@ -1290,7 +1453,8 @@ namespace ClipGuard
                     break;
                 case HK_F6:
                     // Info banner on/off; the overlay stays as it is.
-                    s.Info = !s.Info;
+                    // 2.264.0: off -> the banner -> with its detail tiles -> off
+                    if (!s.Info) { s.Info = true; s.InfoMore = false; } else if (!s.InfoMore) s.InfoMore = true; else { s.Info = false; s.InfoMore = false; }
                     infoDue = DateTime.MaxValue;   // 2.84.0: stays up until F6 / Home again
                     break;
                 case HK_F9:
@@ -1388,13 +1552,28 @@ namespace ClipGuard
             logStamp = DateTime.Now.ToString("yyyy-MM-dd_HHmmss", CultureInfo.InvariantCulture) + suffix;
             logStart = DateTime.Now;
             logBusy = true;
+            logSending = false;
+            logResult = 0;
             shared.SetLogState(1);
             shared.RequestLog(logId);
+#if PLAYER
+            if (media != null) media.PausedRedraw(3000);   // 2.102.1: a paused film draws a frame, so the log is saved
+#endif
         }
 
         void PollLog()
         {
             if (!logBusy) return;
+            if (logSending)
+            {
+                int r = logResult;
+                if (r != 0)
+                {
+                    shared.SetLogState(r);
+                    logBusy = false;
+                }
+                return;
+            }
             if (shared.LogDone == logId)
             {
                 string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "logs");
@@ -1402,7 +1581,7 @@ namespace ClipGuard
                 string stamp = logStamp;
                 // Public: keep it as <date>.csv and <date>.png, and open the folder.
                 bool ok = SaveLog(dir, stem, stamp, false);
-                shared.SetLogState(ok ? 6 : 4);
+                shared.SetLogState(ok ? 6 : 7);   // 7: "Log: could not be saved" (4 is the private edition's "sending failed")
                 logBusy = false;
                 if (ok)
                 {
@@ -1411,7 +1590,7 @@ namespace ClipGuard
             }
             else if ((DateTime.Now - logStart).TotalSeconds > 20)
             {
-                shared.SetLogState(4); // the renderer did not save it (nothing playing?)
+                shared.SetLogState(7); // the renderer did not save it (nothing playing?)
                 logBusy = false;
             }
         }
@@ -1422,6 +1601,9 @@ namespace ClipGuard
             try
             {
                 if (File.Exists(stem + ".csv")) File.Copy(stem + ".csv", Path.Combine(dir, stamp + ".csv"), true);
+#if TEST
+                try { File.WriteAllBytes(Path.Combine(dir, stamp + ".dp.csv"), DpTrace.Csv()); } catch (Exception) { }   // 2.250.8: DBLE+ / EBL+ levels and the app's answers
+#endif
                 if (File.Exists(stem + ".bmp"))
                 {
                     using (Bitmap bmp = new Bitmap(stem + ".bmp"))
@@ -1429,7 +1611,7 @@ namespace ClipGuard
                     if (!keep) File.Delete(stem + ".bmp");
                 }
                 if (!keep && File.Exists(stem + ".csv")) File.Delete(stem + ".csv");
-                // 1.8.0: laser off on black's last 300 lines (laser.log) next to it
+                // public 1.8.0: laser off on black's last 300 lines (laser.log) next to it
                 try
                 {
                     string lz = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "MediaPlayer", "laser.log");
@@ -1447,6 +1629,59 @@ namespace ClipGuard
             }
             catch (Exception) { return false; }
         }
+#if TEST
+        static byte[] EngineLines()
+        {
+            try
+            {
+                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".unplugged", "logs", "engine.log");
+                if (!File.Exists(path)) return null;
+                string text;
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    long from = Math.Max(0, fs.Length - 4 * 1024 * 1024);
+                    fs.Seek(from, SeekOrigin.Begin);
+                    using (StreamReader sr = new StreamReader(fs, Encoding.UTF8)) text = sr.ReadToEnd();
+                }
+                int s = text.LastIndexOf("==== s3engine session", StringComparison.Ordinal);
+                if (s >= 0) text = text.Substring(s);
+                List<string> keep = new List<string>();
+                foreach (string l in text.Split('\n'))
+                    if (l.StartsWith("==== ", StringComparison.Ordinal) || l.Contains("[DVTUNNEL]") || l.Contains("[DECKLINK]") || l.Contains("[LOWLAT]") || l.Contains("[CAPTURE AUDIO]")) keep.Add(l.TrimEnd('\r'));
+                if (keep.Count > 400) keep = keep.GetRange(keep.Count - 400, 400);
+                // 2.123.0: the graphics card's temperature and fan speed when the log was sent.
+                string gpu = GpuTemp.ReadNow();
+                keep.Insert(0, "# GPU: " + (gpu.Length > 0 ? gpu : "not available"));
+                // the player's own notes, last 80 lines (player.log)
+                try
+                {
+                    string ft = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "MediaPlayer", "player.log");
+                    if (File.Exists(ft))
+                    {
+                        string[] fl = File.ReadAllLines(ft);
+                        keep.Add("# Player (player.log, last 80 lines)");
+                        for (int i = Math.Max(0, fl.Length - 80); i < fl.Length; i++) keep.Add("[PLAYER] " + fl[i]);
+                    }
+                }
+                catch (Exception) { }
+                // 2.162.0: laser off on black, last 80 steps (laser.log; 2.164.0)
+                try
+                {
+                    string pj = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "MediaPlayer", "laser.log");
+                    if (File.Exists(pj))
+                    {
+                        string[] pl = File.ReadAllLines(pj);
+                        keep.Add("# Laser (laser.log, last 80 lines)");
+                        for (int i = Math.Max(0, pl.Length - 80); i < pl.Length; i++) keep.Add("[LASER] " + pl[i]);
+                    }
+                }
+                catch (Exception) { }
+                return Encoding.UTF8.GetBytes(string.Join("\r\n", keep.ToArray()) + "\r\n");
+            }
+            catch (Exception) { return null; }
+        }
+
+#endif
 
         // Take the plain arrow keys while the overlay shows; give them back after.
         void UpdatePlainArrows()
@@ -1499,7 +1734,7 @@ namespace ClipGuard
                 case 13: s.Grid = 1 - s.Grid; break;
                 case 14:
                     if (s.PlayerSource == 2 && !s.CapFiles) { s.VpLookAhead = Settings.LaStep(s.VpLookAhead, dir, 12); break; }
-                    s.LookAhead = Settings.LaStep(s.LookAhead, dir, 48);   // 1.8.0: Off, 2, 4, 6, High Performance, Ultra High Performance
+                    s.LookAhead = Settings.LaStep(s.LookAhead, dir, 48);   // public 1.8.0: Off, 2, 4, 6, High Performance, Ultra High Performance, 48
                     break;
                 case 15: if (Edition.Plus) s.Upscaler = (s.Upscaler + (dir < 0 ? 2 : 1)) % 3; break;   // 2.85.0: Normal, FSRCNNX, ArtCNN
                 case 16: s.Dither = 1 - s.Dither; break;
@@ -1585,11 +1820,12 @@ namespace ClipGuard
 #if PLAYER
         // ---- 2.64.1: the player's ClipGuard tab and source (Media Player / Video Processor) ----
         public void SetPlayerSource(int src) { if (s.PlayerSource != src) { s.PlayerSource = src; Changed(); } }
-        public void SetCaptureFiles(bool on) { if (s.CapFiles != on) { s.CapFiles = on; Changed(); } }   // 1.14.0
+        public void SetCaptureFiles(bool on) { if (s.CapFiles != on) { s.CapFiles = on; Changed(); } }   // public 1.14.0
+        public void SendLog() { StartLog(); }   // 2.267.0: F11's, for the tablet app
         // 2.83.0: the remote's Home button: the same as F6 (ClipGuard's info banner on / off).
         public void ToggleClipGuardBanner()
         {
-            s.Info = !s.Info;
+            if (!s.Info) { s.Info = true; s.InfoMore = false; } else if (!s.InfoMore) s.InfoMore = true; else { s.Info = false; s.InfoMore = false; }   // 2.264.0: as F6
             infoDue = DateTime.MaxValue;   // 2.84.0: stays up until F6 / Home again
             Changed();
             UpdatePlainArrows();
@@ -1600,7 +1836,10 @@ namespace ClipGuard
 
         // The tab's rows: the F7 rows (Upscaler is on the Picture tab, View and Menu stay in F7),
         // with the two look-aheads.
-        static readonly int[] TabRows = { 0, 17, -1, -2, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16 };   // 2.172.0: the look-aheads right after Projector
+        // 2.261.0: without "Look-ahead (Video Processor)" (-2): its value was never used (EffectiveLookAhead; capture has used the Media Player
+        // look-ahead since 2.194.0). The setting itself stays in the file, untouched.
+        // public edition: "Look-ahead (Video Processor)" (-2) stays: there capture uses it (at most 12), see EffectiveLookAhead
+        static readonly int[] TabRows = { 0, 17, -1, -2, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16 };
         static readonly string[] TabRowNames = { "ClipGuard", "Projector", "Look-ahead (Media Player)", "Look-ahead (Video Processor)",
             "Strength", "Fix shape", "Fix starts below", "Full effect below",
             "Highlight start", "Colour protect", "Text skip", "Hot spot", "Hot spot below", "Hot spot mask", "Graded spot", "Dim fire", "Grid",
@@ -1640,7 +1879,7 @@ namespace ClipGuard
         public void TabRowStep(int i, int dir)
         {
             int r = TabRows[i];
-            if (r == -1) s.LookAhead = Settings.LaStep(s.LookAhead, dir, 48);   // 1.8.0
+            if (r == -1) s.LookAhead = Settings.LaStep(s.LookAhead, dir, 48);   // public 1.8.0
             else if (r == -2) s.VpLookAhead = Settings.LaStep(s.VpLookAhead, dir, 12);
             else
             {
@@ -1663,6 +1902,21 @@ namespace ClipGuard
         // 2.94.0: Depth, one level 0-100
         public int DepthLevel() { return s.DepthLevel; }
         public void SetDepthLevel(int v) { v = Math.Max(0, Math.Min(100, v)); if (s.DepthLevel != v) { s.DepthLevel = v; Changed(); } }
+        // 2.101.0: DBLE strength for the Titan mode in use (High or Low); -1 in Universal
+        public int ProjectorMode() { return s.Projector; }
+        public int DbleStrength() { return s.Projector == 1 ? s.DbleHigh : (s.Projector == 3 ? s.DbleLow : -1); }
+        public void SetDbleStrength(int v)
+        {
+            v = Math.Max(0, Math.Min(100, v));
+            if (s.Projector == 1 && s.DbleHigh != v) { s.DbleHigh = v; Changed(); }
+            else if (s.Projector == 3 && s.DbleLow != v) { s.DbleLow = v; Changed(); }
+        }
+        // 2.100.0: the startup greeting: 0 = Universal (Reactive), 1 = Titan Noir Max DBLE High
+        public void SetProjector(int v) { if (v != 0 && v != 1 && v != 3) v = 0; if (s.Projector != v) { s.Projector = v; Changed(); } }
+        public bool Fel() { return s.Fel == 1; }   // 2.87.0 (Test only)
+        public int DoviEl() { try { return shared.DoviEl; } catch (Exception) { return 0; } }   // 2.89.0 (Test only)
+        public bool ClipGuardBanner() { return s.Info; }   // 2.87.1: the FEL tests turn it on
+        public void SetFel(bool on) { int v = on ? 1 : 0; if (s.Fel != v) { s.Fel = v; Changed(); } }
 #endif
 
         public void MediaClosed()
@@ -1687,6 +1941,21 @@ namespace ClipGuard
             shared.Retire();
             shared.Dispose();
             base.OnFormClosed(e);
+        }
+    }
+
+
+    // 2.122.1: the Dolby Vision tunnel's state, from the engine's stats (player builds set it):
+    // -1 off, 0 YUV capture, 1 RGB without Dolby Vision, 2 decoding Dolby Vision, 3 black.
+    static class DvSignal
+    {
+        public static volatile int Mode = -1;
+        public static string Relabel(string color)
+        {
+            int c = color.IndexOf(", ", StringComparison.Ordinal);
+            string first = c < 0 ? color : color.Substring(0, c);
+            if (first == "HDR10" || first == "HDR" || first == "SDR") return "Dolby Vision (TV-led)" + (c < 0 ? "" : color.Substring(c));
+            return "Dolby Vision (TV-led), " + color;
         }
     }
 
@@ -1739,4 +2008,16 @@ namespace ClipGuard
         }
     }
 
+    // ---- GitHub: updates and logs -----------------------------------------------
+    // The token comes only from clipguard.ini next to ClipGuard.exe ([GitHub] Token=).
+
+    // Public build: logs and meter readings are kept on this PC only; updates come as a new Setup from the Releases page.
+    static class Updater
+    {
+        public static string Root = "";
+        public static bool Nested = false;
+        public static string[] Required = new string[0];
+        public static void DeleteOld() { }
+        public static bool Run(string appDir, string seedIni) { return false; }
+    }
 }

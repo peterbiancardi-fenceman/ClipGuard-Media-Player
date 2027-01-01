@@ -26,6 +26,9 @@ Bundled components, each under its own licence:
       Trained by the Unplugged developer; distributed with his permission under
       the GPL v3.
 
+  Unplugged DTM Gen 2 tone models (filters\gamma_*.plxgb, highlight_*.plxgb,
+  shadow_*.plxgb; Settings > Zion ML Grade > Tone models)
+      GPL v3. From https://github.com/spedagadi/unplugged-dtm, unchanged.
   YOLO segmentation models (filters\yolo26n-seg_op21.onnx, filters\yolo26n-sem.onnx)
       Ultralytics YOLO, AGPL v3. Copyright Ultralytics.
       https://github.com/ultralytics/ultralytics -- the AGPL v3 text is at
@@ -34,12 +37,18 @@ Bundled components, each under its own licence:
   FSRCNNX upscaler (in the renderer)
       LGPL v3. https://github.com/igv/FSRCNN-TensorFlow
 
+  ArtCNN C4F32 upscaler (in the renderer)
+      MIT licence. By Joao Chrisostomo and Kacper Michajlow.
+      https://github.com/Artoriuz/ArtCNN
   RAVU-Zoom-AR r3 upscaler and its lookup tables (in the renderer)
       LGPL v3. Copyright bjin. https://github.com/bjin/mpv-prescalers
 
   SSimDownscaler (in the renderer)
       LGPL v3. By igv. https://gist.github.com/igv/36508af3ffc84410fe39761d6969be10
 
+  SSimSuperRes (in the renderer)
+      LGPL v3. By Shiandow; ported from the mpv shader at
+      https://gist.github.com/igv/2364ffa6e81540f29cb7ab4c9bc05b6b
   JointBilateral and CfL chroma upsampling (in the renderer)
       MIT licence. Copyright (c) 2023 Joao Chrisostomo (Artoriuz).
       https://github.com/Artoriuz/glsl-joint-bilateral
@@ -48,7 +57,8 @@ Bundled components, each under its own licence:
   ONNX Runtime (filters\onnxruntime.dll)
       MIT licence. Copyright (c) Microsoft Corporation.
 
-  YuNet face detection model (built into the renderer, for EBL+'s Lift: AI per area)
+  YuNet face detection model (built into the renderer, for DBLE+'s and EBL+'s
+  Lift: AI per area)
       MIT licence. Copyright (c) 2020 Shiqi Yu. From OpenCV Zoo:
       https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet
       The licence text is in YuNet-LICENSE.txt.
@@ -91,6 +101,9 @@ Bundled components, each under its own licence:
       from the vs-mlrt release the user downloads.
       https://github.com/hzwer/Practical-RIFE, https://github.com/AmusementClub/vs-mlrt
 
+  Inter font (fonts\Inter-*.ttf), for the menus and the info banner
+      SIL Open Font License 1.1. Copyright (c) 2016 The Inter Project Authors.
+      https://github.com/rsms/inter -- the licence text is in Inter-LICENSE.txt.
 Trademarks: Plex, Dolby, DTS, Blackmagic Design, DeckLink, PlayStation and the
 names of projectors are trademarks of their owners, named only to describe what
 the player works with. ClipGuard Media Player is not made, endorsed or supported

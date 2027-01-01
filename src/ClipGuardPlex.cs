@@ -1,4 +1,4 @@
-﻿// ClipGuard Media Player (2.52.0, ClipGuard Test package only).
+// ClipGuard Media Player (2.52.0, ClipGuard Test package only).
 //
 // Browses the Plex libraries (all servers of the account, or one) and plays a
 // film in Unplugged (with ClipGuard) through the Plex server: direct play of the
@@ -43,7 +43,7 @@ namespace ClipGuard
     {
         public string Name = "", Id = "", Uri = "", Token = "";
         public bool Owned;
-        public bool Down;
+        public bool Down;   // 2.244.7: didn't answer last time: remembered, its films not asked for, tried again every 2 minutes
     }
 
     // 2.55.0: one version of a film (Plex keeps each copy as its own Media).
@@ -71,6 +71,8 @@ namespace ClipGuard
         public string Container = "", VCodec = "", VProfile = "", Dovi = "";
         public long Bitrate, VBitrate, BitDepth;
         public bool Indexes;   // 2.57.0: Plex has preview thumbnails for it
+        public double Aspect;  // 2.105.0: the film's aspect from Plex (2.35, 1.78...), 0 = not given
+        public double Fps;     // 2.139.0: the video's frame rate from Plex, 0 = not given
         public List<PStream> Audios = new List<PStream>(), Subs = new List<PStream>();
         public string Label()
         {
@@ -83,6 +85,10 @@ namespace ClipGuard
         }
     }
 
+    // 2.98.0: details screen: a cast member and a rating (Rotten Tomatoes critics / audience, IMDb, TMDB)
+    sealed class CastM { public string Name = "", Role = "", Thumb = ""; }
+    sealed class Score { public string Kind = "", Text = ""; public bool Good; }
+
     sealed class Movie
     {
         public Server Srv;
@@ -90,17 +96,24 @@ namespace ClipGuard
         public int VerIdx;
         public string Key = "", Title = "", Thumb = "", Art = "", Summary = "", Rating = "", File = "", PartKey = "", Res = "";
         public string Hdr = "", Audio = "", Edition = "";
+        public double Fps;     // 2.139.0: frame rate (HFR label above 30)
         public string Dovi = "", DvEl = "";   // 2.89.0: Dolby Vision profile ("7.6"), enhancement layer ("FEL" / "MEL", once played)
-        public string Lib = "";   // 1.17.0: the name of the Plex library it is in (Movies / TV Shows can show one library at a time)
         public int Year;
         public long Duration, Offset, AddedAt;
         public int ViewCount;
         public bool Detailed;
         public List<Chap> Chapters = new List<Chap>();   // 2.57.0
         public string Logo = "";                          // 2.57.0: Plex's clear logo, when it has one
+        // 2.98.0: details screen: director, writers, cast and ratings
+        public bool Info;
+        public string Directors = "", Writers = "", Genres = "", Studio = "";   // 2.99.0: genres, studio
+        public List<Movie> Similar;                                              // 2.99.0: More like this
+        public List<CastM> Cast = new List<CastM>();
+        public List<Score> Scores = new List<Score>();
         // 2.68.0: TV: the item's type (movie, show, season, episode) and where it sits.
         public string Type = "movie", ShowTitle = "", ShowKey = "", SeasonKey = "", ShowThumb = "";
         public int SeasonNum, EpNum, LeafCount, ViewedLeafCount;
+        public string Lib = "";   // 1.17.0: the name of the Plex library it is in (Movies / TV Shows can show one library at a time)
         public string Poster { get { return Type == "episode" && ShowThumb.Length > 0 ? ShowThumb : Thumb; } }
         public string Code { get { return "S" + SeasonNum.ToString(CultureInfo.InvariantCulture) + " E" + EpNum.ToString(CultureInfo.InvariantCulture); } }
     }
@@ -246,7 +259,7 @@ namespace ClipGuard
 #if STANDALONE
             rq.Headers["X-Plex-Version"] = PlayerProgram.MediaPlayerVersion;
 #else
-            rq.Headers["X-Plex-Version"] = "1.0.0";
+            rq.Headers["X-Plex-Version"] = "2.52.0";
 #endif
             rq.Headers["X-Plex-Client-Identifier"] = ClientId;
             rq.Headers["X-Plex-Platform"] = "Windows";
@@ -299,6 +312,13 @@ namespace ClipGuard
             object v = Get(o, key);
             if (v == null) return 0;
             try { return Convert.ToInt64(v, CultureInfo.InvariantCulture); } catch (Exception) { return 0; }
+        }
+
+        public static double Dbl(object o, string key)
+        {
+            object v = Get(o, key);
+            if (v == null) return 0;
+            try { return Convert.ToDouble(v, CultureInfo.InvariantCulture); } catch (Exception) { return 0; }
         }
 
         public static bool Bool(object o, string key)
@@ -359,9 +379,11 @@ namespace ClipGuard
                 string res = Str(md, "videoResolution");
                 v.Res = res == "4k" ? "4K" : (res.Length > 0 && char.IsDigit(res[0]) ? res + "p" : res.ToUpperInvariant());
                 v.Container = Str(md, "container");
+                v.Aspect = Dbl(md, "aspectRatio");   // 2.105.0
                 v.Bitrate = Num(md, "bitrate");
                 v.VCodec = Str(md, "videoCodec");
                 v.VProfile = Str(md, "videoProfile");
+                v.Fps = FpsOf(Str(md, "videoFrameRate"));   // 2.139.0: "24p", "60p", "NTSC", "PAL" (the stream's exact rate below wins)
                 object[] parts = Arr(md, "Part");
                 if (parts.Length > 0)
                 {
@@ -379,6 +401,7 @@ namespace ClipGuard
                         {
                             v.VBitrate = Num(st, "bitrate");
                             v.BitDepth = Num(st, "bitDepth");
+                            if (Dbl(st, "frameRate") > 1.0) v.Fps = Dbl(st, "frameRate");   // 2.139.0
                             if (Get(st, "DOVIProfile") != null)
                                 v.Dovi = Num(st, "DOVIProfile").ToString(CultureInfo.InvariantCulture) + (Get(st, "DOVIBLCompatID") != null ? "." + Num(st, "DOVIBLCompatID").ToString(CultureInfo.InvariantCulture) : "");
                         }
@@ -432,6 +455,60 @@ namespace ClipGuard
                 if (Str(im, "type") == "clearLogo" && Str(im, "url").Length > 0) { mv.Logo = Str(im, "url"); break; }
         }
 
+        // 2.98.0: the details screen's director, writers, cast, ratings and clear logo.
+        public static void FillInfo(Movie mv, object m)
+        {
+            mv.Directors = Tags(m, "Director", 2);
+            mv.Writers = Tags(m, "Writer", 3);
+            mv.Genres = Tags(m, "Genre", 3).Replace(", ", "  \u00b7  ");
+            mv.Studio = Str(m, "studio");
+            List<CastM> cast = new List<CastM>();
+            foreach (object r in Arr(m, "Role"))
+            {
+                if (cast.Count >= 8) break;
+                string n = Str(r, "tag");
+                if (n.Length > 0) cast.Add(new CastM { Name = n, Role = Str(r, "role"), Thumb = Str(r, "thumb") });
+            }
+            mv.Cast = cast;
+            List<Score> sc = new List<Score>();
+            foreach (object r in Arr(m, "Rating")) AddScore(sc, Str(r, "image"), Dbl(r, "value"));
+            AddScore(sc, Str(m, "ratingImage"), Dbl(m, "rating"));
+            AddScore(sc, Str(m, "audienceRatingImage"), Dbl(m, "audienceRating"));
+            string[] order = { "rt", "rta", "imdb", "tmdb" };
+            sc.Sort(delegate(Score a, Score b) { return Array.IndexOf(order, a.Kind).CompareTo(Array.IndexOf(order, b.Kind)); });
+            mv.Scores = sc;
+            if (mv.Logo.Length == 0)
+                foreach (object im in Arr(m, "Image"))
+                    if (Str(im, "type") == "clearLogo" && Str(im, "url").Length > 0) { mv.Logo = Str(im, "url"); break; }
+            mv.Info = true;
+        }
+        static string Tags(object m, string key, int max)
+        {
+            List<string> l = new List<string>();
+            foreach (object t in Arr(m, key)) { string n = Str(t, "tag"); if (n.Length > 0 && !l.Contains(n) && l.Count < max) l.Add(n); }
+            return string.Join(", ", l.ToArray());
+        }
+        static void AddScore(List<Score> sc, string img, double v)
+        {
+            if (img.Length == 0 || v <= 0) return;
+            Score s = new Score();
+            string pct = Math.Round(v * 10).ToString(CultureInfo.InvariantCulture) + "%";
+            if (img.StartsWith("rottentomatoes://", StringComparison.OrdinalIgnoreCase))
+            {
+                if (img.IndexOf("ripe", StringComparison.OrdinalIgnoreCase) >= 0 || img.IndexOf("rotten", StringComparison.OrdinalIgnoreCase) >= 0)
+                { s.Kind = "rt"; s.Good = img.IndexOf("ripe", StringComparison.OrdinalIgnoreCase) >= 0; }
+                else if (img.IndexOf("upright", StringComparison.OrdinalIgnoreCase) >= 0 || img.IndexOf("spilled", StringComparison.OrdinalIgnoreCase) >= 0)
+                { s.Kind = "rta"; s.Good = img.IndexOf("upright", StringComparison.OrdinalIgnoreCase) >= 0; }
+                else return;
+                s.Text = pct;
+            }
+            else if (img.StartsWith("imdb://", StringComparison.OrdinalIgnoreCase)) { s.Kind = "imdb"; s.Text = v.ToString("0.0", CultureInfo.InvariantCulture); s.Good = true; }
+            else if (img.StartsWith("themoviedb://", StringComparison.OrdinalIgnoreCase)) { s.Kind = "tmdb"; s.Text = pct; s.Good = true; }
+            else return;
+            foreach (Score o in sc) if (o.Kind == s.Kind) return;
+            sc.Add(s);
+        }
+
         // 2.92.0: the version of a film played last (by its file's part key), so a film with
         // more than one version opens and resumes on that one. Kept in lastver.txt.
         static Dictionary<string, string> lastVer;
@@ -480,6 +557,18 @@ namespace ClipGuard
             Ver v = mv.Versions[mv.VerIdx];
             mv.Res = v.Res; mv.Hdr = v.Hdr; mv.Audio = v.Audio; mv.PartKey = v.PartKey; mv.File = v.File;
             mv.Dovi = v.Dovi;
+            mv.Fps = v.Fps;   // 2.139.0
+        }
+
+        // 2.139.0: Plex's Media videoFrameRate as a number (0 = not known)
+        public static double FpsOf(string t)
+        {
+            if (string.IsNullOrEmpty(t)) return 0;
+            if (t == "NTSC") return 29.97;
+            if (t == "PAL") return 25;
+            string n = t.TrimEnd('p', 'P', 'i', 'I');
+            double d;
+            return double.TryParse(n, NumberStyles.Float, CultureInfo.InvariantCulture, out d) ? d : 0;
         }
 
         // 2.52.1: the format, e.g. "TrueHD Atmos 7.1" (displayTitle is often just the language).
@@ -510,7 +599,7 @@ namespace ClipGuard
         }
     }
 
-    // 1.1.0: the graphics card's temperature and fan speed for the Info card, read every
+    // 2.123.0: the graphics card's temperature and fan speed for the Info card, read every
     // 2 s on a timer thread through NVIDIA's management library (nvml.dll, installed with the
     // driver). Read-only: nothing here changes the card. No NVIDIA card or no nvml.dll: no row.
     static class GpuTemp
@@ -553,7 +642,7 @@ namespace ClipGuard
             if (timer != null) { timer.Dispose(); timer = null; }   // called with gate held
         }
 
-        // 1.1.0: a fresh reading now (for the F11 log), whatever the Info card has done.
+        // 2.123.0: a fresh reading now (for the F11 log), whatever the Info card has done.
         public static string ReadNow()
         {
             lock (gate) PollLocked();
@@ -585,7 +674,7 @@ namespace ClipGuard
         public interface IPlayerHost
         {
             void SetPlayerSource(int src);   // 0 none, 1 Media Player, 2 Video Processor
-            void SetCaptureFiles(bool on);   // 1.14.0: Capture sound This PC: capture works like files
+            void SetCaptureFiles(bool on);   // public 1.14.0: Capture sound This PC: capture works like files
             int TabRowCount();
             string TabRowName(int i);
             string TabRowValue(int i);
@@ -598,6 +687,15 @@ namespace ClipGuard
             void SetOutGamma(int v);
             int DepthLevel();                 // 2.94.0: Depth 0-100 (0 off)
             void SetDepthLevel(int v);
+            void SetProjector(int v);
+            int DbleStrength();               // 2.101.0: Titan DBLE High / Low strength 0-100 (-1 in Universal)
+            void SetDbleStrength(int v);
+            int ProjectorMode();              // 2.101.0: 0 Universal, 1 Titan DBLE High, 3 Titan DBLE Low         // 2.100.0: the startup greeting (0 Universal, 1 Titan DBLE High)
+            bool Fel();                       // 2.87.0 (Test only): Dolby Vision P7 FEL
+            int DoviEl();                     // 2.89.0 (Test only): the playing file's Dolby Vision EL, 1 MEL, 2 FEL
+            void SetFel(bool on);
+            bool ClipGuardBanner();           // 2.87.1: is the top banner up
+            void SendLog();                   // 2.267.0: save and send a log, as F11 (for the tablet app)
             void ToggleClipGuardBanner();     // 2.83.0: F6, from the Home button
         }
         IPlayerHost PHost { get { return host as IPlayerHost; } }
@@ -609,6 +707,9 @@ namespace ClipGuard
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
         [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hWnd);
+        [DllImport("user32.dll")] static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);   // 2.144.0
+        [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+        [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
         [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hWnd, uint cmd);
         delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
@@ -736,8 +837,14 @@ namespace ClipGuard
         // Playing
         Process player;
         Movie playing;
+        volatile int tabSt, tabWhy, tabCur, tabTemp;   // 2.266.0: the laser loop's DBLE+ state, for the tablet app (as ViewShared.dpOn / dpWhy / dpCur / dpTemp)
         DateTime playStarted = DateTime.MinValue;   // 2.89.0
         bool lipSync;
+        const double ValAfterMs = -33;   // 2.244.17: the Valerion's (metered, LALD-DESIGN 11)
+        double DpAfter() { return LaserDevice() == 1 ? ValAfterMs : DpAfterMs; }
+        const double DpAfterMs = -5;   // 2.244.9: DBLE+'s level is due this long after its frame's refresh (first value, from one phone video: not final)
+        volatile bool laserGrey;   // 2.244.8 (private): the grey laser test plays (ViewShared.dpTest)
+        volatile int dpTestMs;   // 2.244.13: the grey laser test's own ms on top of DpAfterMs (Up / Down); films never use it
         int lipDelta;
         long lastPos = -1, lastDur;
         int lastState = -1;
@@ -757,7 +864,15 @@ namespace ClipGuard
             int th;
             if (Ini("ThemeLook", "") != "2") { SetIni("Theme", "5"); SetIni("ThemeLook", "2"); }   // 2.173.0: the new look once (Slate); Settings > Theme still changes it
             ApplyTheme(int.TryParse(Ini("Theme", "0"), NumberStyles.Integer, CultureInfo.InvariantCulture, out th) ? th : 0);   // 2.75.0
-            ApplyLowLatency();   // 1.1.0
+#if PLAYER && PUBLIC
+            CarryFrom1x();   // public 2.0.0
+#endif
+#if PLAYER && TEST
+            ApplyDvTunnel();   // 2.122.0
+#endif
+#if PLAYER && TEST
+            ApplyLowLatency();   // 2.126.0
+#endif
             BackColor = Bg;
             Plex.ClientId = Ini("PlexClientId", "");
             if (Plex.ClientId.Length < 8) { Plex.ClientId = Guid.NewGuid().ToString(); SetIni("PlexClientId", Plex.ClientId); }
@@ -770,9 +885,12 @@ namespace ClipGuard
             remote = Remote.Load(seedIni);
 
             Text = "ClipGuard Media Player";
+            FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
-            WindowStyle(this);   // 1.4.0: full screen, or a normal window (Settings > Windowed)
+            Bounds = UnpluggedScreen().Bounds;   // real pixels: ClipGuard is DPI aware in the Test build (2.52.1)
             BackColor = Bg;
+            TopMost = true;
+            WindowStyle(this);   // 1.4.0: full screen, or a normal window (Settings > Windowed)
             KeyPreview = true;
             DoubleBuffered = true;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
@@ -781,16 +899,16 @@ namespace ClipGuard
             playTimer.Interval = 1000;
             playTimer.Tick += delegate { PlayTick(); FileInfoTick(); };
 #if PLAYER
-            playTimer.Tick += delegate { if (paused && playing != null && DateTime.Now < pausedRedrawUntil) UnpluggedSettings.Redraw(); };   // 0.9.4
+            playTimer.Tick += delegate { if (paused && playing != null && DateTime.Now < pausedRedrawUntil) UnpluggedSettings.Redraw(); };   // 2.102.0
 #endif
 #if PLAYER
             UnpluggedSettings.ExpertOn = () => Ini("MenuExpert", "0") == "1";   // 2.190.0
             if (PHost != null) { IPlayerHost ph = PHost; UnpluggedSettings.GetFsr = ph.NeuralUpscaler; UnpluggedSettings.SetFsr = ph.SetNeuralUpscaler; }
 #if PLAYER
             UnpluggedSettings.GetCg = ChromaCg;   // 2.111.0
-            UnpluggedSettings.SetCg = delegate(int v) { SetIni("ChromaGuided", Math.Max(0, Math.Min(2, v)).ToString(CultureInfo.InvariantCulture)); PublishView(); };
-            UnpluggedSettings.GetSsim = SsimDown;   // 0.9.6
+            UnpluggedSettings.GetSsim = SsimDown;   // 2.114.0
             UnpluggedSettings.SetSsim = delegate(int v) { SetIni("SsimDown", v == 1 ? "1" : "0"); PublishView(); };
+            UnpluggedSettings.SetCg = delegate(int v) { SetIni("ChromaGuided", Math.Max(0, Math.Min(2, v)).ToString(CultureInfo.InvariantCulture)); PublishView(); };
 #endif
             // 2.66.0: the LUT moved from ClipGuard's LUT row to Picture > Calibration LUT; the
             // Titan / Valerion LUT that was chosen there is chosen here, once.
@@ -828,7 +946,7 @@ namespace ClipGuard
             // while the player covers the screen, it comes back (not while a panel is open).
             focusTimer = new System.Windows.Forms.Timer();
             focusTimer.Interval = 300;
-            focusTimer.Tick += delegate { KeepFocus(); MenuAudioTick(); T48Tick(); LibraryWatchTick(); };   // 2.86.1: menu sound stream; 1.2.0: the 48 Hz test
+            focusTimer.Tick += delegate { KeepFocus(); MenuAudioTick(); T48Tick(); LibraryWatchTick(); };   // 2.86.1: menu sound stream; 2.129.0: the 48 Hz test; 2.152.0: new films
             focusTimer.Start();
 #endif
 
@@ -851,9 +969,30 @@ namespace ClipGuard
             if (fg != IntPtr.Zero) GetWindowThreadProcessId(fg, out pid);
             bool overlayHasIt = ovl != null && ovl.IsHandleCreated && fg == ovl.Handle;
             if (!overlayHasIt && fg != IntPtr.Zero && pid == (uint)System.Diagnostics.Process.GetCurrentProcess().Id) return;
-            SetForegroundWindow(want.Handle);
-            want.Activate();
+            if (overlayHasIt) { SetForegroundWindow(want.Handle); want.Activate(); return; }
+            // 2.144.0: Windows refuses SetForegroundWindow from a program that isn't in front, so
+            // join the front window's input for the call and tap Alt first (both usual ways past it).
+            uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out pid) : 0, me = GetCurrentThreadId();
+            bool joined = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
+            try
+            {
+                keybd_event(0x12, 0, 0, UIntPtr.Zero);       // Alt down
+                keybd_event(0x12, 0, 2, UIntPtr.Zero);       // Alt up
+                BringWindowToTop(want.Handle);
+                SetForegroundWindow(want.Handle);
+                want.Activate();
+            }
+            finally { if (joined) AttachThreadInput(me, fgThread, false); }
+            IntPtr now = GetForegroundWindow();
+            uint nowPid = 0;
+            if (now != IntPtr.Zero) GetWindowThreadProcessId(now, out nowPid);
+            bool ok = now == want.Handle || nowPid == (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+            string who = "";
+            if (!ok) { try { who = nowPid != 0 ? System.Diagnostics.Process.GetProcessById((int)nowPid).ProcessName : "no window"; } catch (Exception) { who = "pid " + nowPid; } }
+            if (ok) { if (focusMissWho != null) { PlayerLog.Write("[FOCUS] got it back from " + focusMissWho); focusMissWho = null; } }
+            else if (who != focusMissWho) { PlayerLog.Write("[FOCUS] couldn't take the focus: " + who + " has it"); focusMissWho = who; }
         }
+        string focusMissWho;
 #endif
 
         // The settings panel owned by this window (a visible top-level window it owns).
@@ -870,137 +1009,107 @@ namespace ClipGuard
 
         // ---- settings in clipguard.ini next to ClipGuard.exe ([MediaPlayer]) --------
         string Ini(string key, string def) { return Native.ReadIni(seedIni, "MediaPlayer", key, def).Trim(); }
-        void SetIni(string key, string val) { try { Native.WritePrivateProfileString("MediaPlayer", key, val, seedIni); } catch (Exception) { } }
 
-        // 1.8.0: Laser off on black (XGIMI TITAN over ADB). The renderer measures every frame as it enters
-        // the look-ahead and says when the light should be off (Local\ClipGuard_laser_v1); this loop
-        // sends the TITAN's screen off / on (DisplayManager 168) over adb. Its log is laser.log.
-        static readonly string[] LaserModeNames = { "Off", "TITAN (ADB)", "Valerion (not available yet)" };
+        // 2.163.0: the TITAN laser test row (TitanLaser, below)
+        volatile string laserState = "";
+        volatile bool laserBusy;
+        int TitanTestMethod() { int v; return int.TryParse(Ini("TitanTestMethod", "0"), out v) && v >= 0 && v < TitanLaser.MethodNames.Length ? v : 0; }   // 2.164.1
+        void LaserAdbKey()
+        {
+            int method = TitanTestMethod();
+            if (laserBusy) return;
+            laserBusy = true;
+            bool val = LaserDevice() == 1;
+            string adb = AdbPath();
+            laserState = "Connecting to the " + PjName + "...";
+            Thread t = new Thread(() =>
+            {
+                try { string why0 = LaserEnsure(adb, s2 => { laserState = s2; PjRepaint(); });   // 2.168.7
+                    laserState = why0 ?? TitanLaser.Test(adb, LaserIp(), method, s2 => { laserState = s2; PjRepaint(); }, val); }
+                catch (Exception ex) { laserState = "Failed: " + ex.Message; TitanLaser.Log("test failed: " + ex); }
+                finally { laserBusy = false; PjRepaint(); }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+#if PLAYER
+        bool FilmHeld()
+        {
+            if (playing != null) return paused || OverlayWanted();
+            return false;
+        }
+#endif
+        // 2.168.2: the shortest black that is switched: Auto (0) = long enough for the light to be back for the
+        // picture (about 0.8 s), or 200-600 ms (shorter blacks switch too; the next shot starts dark for a moment)
+        // 2.168.8: per projector (Valerion's key ends in V), up to 1.5 s
+        static readonly int[] LaserShortSteps = { 0, 200, 300, 400, 500, 600, 700, 800, 1000, 1200, 1500 };
+        int LaserShort() { int v; return int.TryParse(Ini(LK("LaserShort"), "300"), out v) && Array.IndexOf(LaserShortSteps, v) >= 0 ? v : 300; }   // 2.168.3: default 0.3 s
         int LaserMode() { int v; return int.TryParse(Ini("LaserOff", "0"), out v) && v >= 0 && v <= 2 ? v : 0; }
-        // How early on and off are sent: Auto (0) = the TITAN's own call times, learned as it plays and
-        // kept between sessions, or a fixed 200-1000 ms in steps of 50
-        // 1.8.1: off goes out at the first black frame (0 ms early) and on 450 ms early by default, from
+        // 2.165.0: the look-ahead used (0-6 frames, default 6) and the shortest black that turns the light off
+        // (1-5 s, default 2): the TITAN's screen off takes about 0.4-0.6 s and on 0.5-0.8 s (2.164.2's test)
+        // 2.166.0: how early on and off are sent: Auto (0) = the TITAN's own call times, measured as it
+        // plays (start: on 650 ms, off 450 ms), or a fixed 200-1000 ms in steps of 50
+        // 2.167.4: off goes out at the first black frame (0 ms early) and on 450 ms early by default, from
         // DeusJon's 240 fps camera measurements on the TITAN (laser off reaches the screen almost at once,
         // laser on about 0.45 s; the command's answer takes about 0.6 s, so timing from the answer was early).
         // Off: 0-1000 ms. On: Auto (-1, the answer times as learned) or 0-1000 ms.
-        int LaserOnSet() { int v; return int.TryParse(Ini("LaserOnEarly", "450"), out v) && (v == -1 || (v >= 0 && v <= 1000)) ? v : 450; }
-        // 1.8.2: off can also be late (negative): the TITAN's light goes off about 0.15-0.2 s before a picture
+        // 2.167.6: defaults from ClipGuard Meter J (13:42): light on 542 ms after a picture sent at the same moment
+        // (+-64), light off 244 ms before it (+-84). On 650 ms early, off 350 ms late: on lands ~110 ms before the
+        // picture, off ~100 ms into the black, nearly always. New ini keys, so these defaults take effect.
+        int LaserOnSet() { int v; return int.TryParse(Ini("LaserOnTime2", "650"), out v) && (v == -1 || (v >= 0 && v <= 1000)) ? v : 650; }
+        // 2.167.5: off can also be late (negative): the TITAN's light goes off about 0.15-0.2 s before a picture
         // sent at the same moment (ClipGuard Meter's J test), so off waits until 250 ms of the black has been
         // shown by default, landing late rather than early. -500 (late) to 1000 (early) ms.
-        int LaserOffSet() { int v; return int.TryParse(Ini("LaserOffTime", "-250"), out v) && v >= -500 && v <= 1000 ? v : -250; }
-        int LaserOnMs() { int v = LaserOnSet(); return v >= 0 ? v : (int)Math.Round(TitanLaser.AvgOnMs); }
-        // 1.9.0: set in whole frames, what the renderer works in (no rounding). Media Player: on 12 frames early
-        // (about 0.5 s at 24p), off on the first black frame (0). Video Processor: its own off timing, 1 frame
-        // late at the earliest (with no look-ahead each frame's measure comes back a frame after it is shown).
-        int LaserOnFrames() { int v; return int.TryParse(Ini(LK("LaserOnFrames"), "12"), out v) && v >= 0 && v <= 23 ? v : 12; }
-        int LaserOffFramesMp() { int v; return int.TryParse(Ini(LK("LaserOffFramesMp"), "0"), out v) && v >= -12 && v <= 24 ? v : 0; }
-        int LaserOffVp() { int v; return int.TryParse(Ini(LK("LaserOffFramesVp"), "-1"), out v) && v >= -12 && v <= -1 ? v : -1; }
-        bool LaserVp() { return Ini("LaserVp", "0") == "1"; }
-        int LaserShort() { int v; return int.TryParse(Ini("LaserShort", "300"), out v) && (v == 0 || (v >= 200 && v <= 600)) ? v : 300; }
-        static string LaserFramesText(int fo) { string ms = Math.Round(Math.Abs(fo) * 1000 / 23.976).ToString(CultureInfo.InvariantCulture); return fo == 0 ? "0 frames (on the first black frame)" : Math.Abs(fo) + (Math.Abs(fo) == 1 ? " frame " : " frames ") + (fo < 0 ? "late" : "early") + "  (" + ms + " ms at 24p)"; }
-        int LaserOffMs() { return LaserOffSet(); }
-        // 1.11.0: DBLE off at cuts (TITAN, Projector Titan Noir Max DBLE High (Predictive), films with look-ahead):
-        // the renderer says when (Local\\ClipGuard_laser_v1, word 7), the loop switches DBLE over adb. Off early by:
-        // frames before the frame that needs the laser (0-22 with the 24-frame hold, where the renderer measures
-        // each frame as it enters the hold; ClipGuard's own model sees 10 frames ahead with a shorter hold).
-        // Back on after: frames after it (0-72; 32 = DBLE's own 1.3 s rise at 24p).
-        bool DbleCut() { return Ini("DbleCut", "0") == "1"; }
-        // 2.171.0: DBLE only in dark scenes (TITAN, test): DBLE is on only while the banner's DBLE level stays under the
-        // threshold (ViewShared.dbleDark); the renderer decides, the loop switches DBLE the same way as for cuts.
-        bool DbleDark() { return Ini("DbleDark", "0") == "1"; }
-        int DbleDarkBelow() { int v; return int.TryParse(Ini("DbleDarkBelow", "120"), out v) && v >= 5 && v <= 250 ? v : 120; }   // 2.171.1: default 120 (was 65)
-        int DbleCutLead() { int v; return int.TryParse(Ini("DbleCutLead", "22"), out v) && v >= 0 && v <= 22 ? v : 22; }
-        int DbleCutBack() { int v; return int.TryParse(Ini("DbleCutBack", "32"), out v) && v >= 0 && v <= 72 ? v : 32; }
-        // 1.15.0: Valerion EBL: the same two switches as the TITAN's DBLE, with their own values (taken from the DBLE rows
-        // the first time)
-        int EblInt(string key, int dflt, int lo, int hi)
-        {
-            string v0 = Ini(key, "");
-            int v;
-            if (v0.Length == 0) { SetIni(key, dflt.ToString(CultureInfo.InvariantCulture)); return dflt; }
-            return int.TryParse(v0, out v) && v >= lo && v <= hi ? v : dflt;
-        }
-        bool EblCut() { return Ini("EblCut", "0") == "1"; }
-        int EblCutLead() { return EblInt("EblCutLead", DbleCutLead(), 0, 22); }
-        int EblCutBack() { return EblInt("EblCutBack", DbleCutBack(), 0, 72); }
-        bool EblDark() { return Ini("EblDark", "0") == "1"; }
-        int EblDarkBelow() { return EblInt("EblDarkBelow", DbleDarkBelow(), 5, 250); }
-        // 1.15.0: Custom EBL (experimental, use at your own risk): the player sends its own ClipPixel, Aperture and
-        // Speed to the Valerion's laser board on top of EBL High. Off, or closing the player, puts High back.
-        bool EblCustom() { return Ini("EblCustom", "0") == "1"; }
-        static readonly string[] EblValKeys = { "EblClipPixel", "EblAp1", "EblAp2", "EblAp3", "EblAp4", "EblSpeed" };
-        static readonly int[] EblValHigh = { 10000, 32, 0, 254, 0, 4 };   // the Valerion's own High
-        static readonly int[] EblValDefault = { 5000, 16, 0, 126, 0, 16 };   // the starting values (Aperture 2 and 4 always 0, as at every stock level)
-        static readonly int[] EblRows = { 0, 1, 3, 5 };   // the settable values, in menu / E bar order
-        static readonly int[] EblValMax = { 30000, 254, 254, 254, 254, 16 };
-        static readonly int[] EblValStep = { 500, 4, 4, 4, 4, 1 };
-        int EblVal(int i) { if (i == 2 || i == 4) return 0; int v; return int.TryParse(Ini(EblValKeys[i], ""), out v) && v >= 0 && v <= EblValMax[i] ? v : EblValDefault[i]; }
-        string EblValSig() { StringBuilder b = new StringBuilder(EblCustom() ? "1" : "0"); for (int i = 0; i < 6; i++) b.Append(',').Append(EblVal(i)); return b.ToString(); }
-        static string FramesMs(int f) { return f + (f == 1 ? " frame" : " frames") + "  (" + Math.Round(f * 1000 / 23.976).ToString(CultureInfo.InvariantCulture) + " ms at 24p)"; }
-        static int StepMs(int v, int dir, bool auto) { int lo = auto ? -50 : -500; int n = (1000 - lo) / 50 + 1; int i = (v - lo) / 50; i = ((i + (dir < 0 ? -1 : 1)) % n + n) % n; int r = lo + i * 50; return auto && r < 0 ? -1 : r; }   // on: Auto, 0 ... 1000; off: -500 (late) ... 1000
-        // The TITAN's address: TitanAdbIp in clipguard.ini when set, else the one found on the network
-        // 1.10.0: which projector (0 TITAN, 1 Valerion), each with its own address (fixed in clipguard.ini, or found)
+        // 2.168.3: off is set in whole frames (negative = late), what the renderer works in: no rounding.
+        // Default 2 frames late (what "50 ms late" really was at 24p, rounded up to 2 frames, and looked right).
+        // 2.168.6: which projector: 0 TITAN, 1 Valerion; its address; the timing rows are kept per projector (Valerion's keys end in V)
         int LaserDevice() { return Ini("LaserDevice", "0") == "1" ? 1 : 0; }
+        // 2.168.7: the address: fixed in clipguard.ini (TitanAdbIp / ValerionAdbIp), else the one found on the network
         string PjName { get { return LaserDevice() == 1 ? "Valerion" : "TITAN"; } }
         string FoundKey { get { return LaserDevice() == 1 ? "ValerionFoundIp" : "TitanFoundIp"; } }
-        string TitanManualIp() { return Ini(LaserDevice() == 1 ? "ValerionAdbIp" : "TitanAdbIp", ""); }
-        string TitanIp() { string m = TitanManualIp(); return m.Length > 0 ? m : Ini(FoundKey, ""); }
-        // 1.10.0: the timing rows are kept per projector (the Valerion's keys end in V)
-        string LK(string key) { return LaserDevice() == 1 ? key + "V" : key; }
-        // adb.exe: next to the player if there, else Google's platform tools, downloaded once into
-        // %LOCALAPPDATA%\ClipGuard\adb the first time the TITAN is used (not shipped with the player)
-        static string AdbDir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "adb"); } }
-        string AdbPath()
-        {
-            string local = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "adb", "adb.exe");
-            return File.Exists(local) ? local : Path.Combine(AdbDir, "adb.exe");
-        }
-        static string AdbDownload(Action<string> state)
-        {
-            string zip = Path.Combine(Path.GetTempPath(), "cg-platform-tools-" + Guid.NewGuid().ToString("N") + ".zip");
-            try
-            {
-                state("Downloading adb from Google (once)...");
-                TitanLaser.Log("adb: downloading Google's platform tools");
-                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-                using (WebClient wc = new WebClient()) wc.DownloadFile("https://dl.google.com/android/repository/platform-tools-latest-windows.zip", zip);
-                Directory.CreateDirectory(AdbDir);
-                using (System.IO.Compression.ZipArchive za = System.IO.Compression.ZipFile.OpenRead(zip))
-                {
-                    foreach (string n in new[] { "adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll", "NOTICE.txt" })
-                    {
-                        System.IO.Compression.ZipArchiveEntry e = za.GetEntry("platform-tools/" + n);
-                        if (e != null) System.IO.Compression.ZipFileExtensions.ExtractToFile(e, Path.Combine(AdbDir, n), true);
-                        else if (n != "NOTICE.txt") return n + " was not in Google's download";
-                    }
-                }
-                TitanLaser.Log("adb: ready in " + AdbDir);
-                return null;
-            }
-            catch (Exception ex) { TitanLaser.Log("adb: download failed: " + ex.Message); return "could not download adb from Google (" + ex.Message + ")"; }
-            finally { try { File.Delete(zip); } catch (Exception) { } }
-        }
-        volatile string laserState = "", titanSearch = "";
-        volatile string pjWrongSaid = "";   // 1.17.0: the other projector already pointed out on screen
-        volatile bool laserBusy;
-        void PjRepaint() { try { if (IsHandleCreated) BeginInvoke(new Action(Invalidate)); } catch (Exception) { } }
-        // 1.15.0: the ClipGuard Laser app on the TITAN: install / remove from the menu, state for the menu row
+        string LaserManualIp() { return Ini(LaserDevice() == 1 ? "ValerionAdbIp" : "TitanAdbIp", ""); }
+        string LaserIp() { string m = LaserManualIp(); return m.Length > 0 ? m : Ini(FoundKey, ""); }
+        volatile string pjSearch = "";
+        // 2.232.0: the ClipGuard Laser app (dblefix/companion): install / remove from the menu, state for the menu row
         volatile string laserAppBusy = "";   // what the row shows after Right / Left (the step, then the result)
         volatile bool laserAppRun;
         DateTime laserAppShown = DateTime.MinValue;
         string LaserAppText()
         {
             if (laserAppBusy.Length > 0 && (laserAppRun || DateTime.Now < laserAppShown)) return laserAppBusy;
-            if (LaserDevice() == 1) return !EblPlusSet() ? "Valerion: starts by itself with EBL+" : LaserApp.Path_ == 1 ? "Valerion: working, " + LaserApp.LastMs.ToString("0", CultureInfo.InvariantCulture) + " ms" : "Valerion: not answering yet (Right: start it again)";
+            if (LaserDevice() == 1) return !DpOf(1) ? "Valerion: starts by itself with EBL+" : LaserApp.Path_ == 1 ? "Valerion: working, " + LaserApp.LastMs.ToString("0", CultureInfo.InvariantCulture) + " ms" : "Valerion: not answering yet (Right: start it again)";   // 2.244.17
             if (Ini("LaserApp", "0") != "1") return "Not installed (Right: install)";
-            if (LaserApp.Path_ == 1) return "Working";
+            if (LaserApp.Path_ == 1) return "Working, " + LaserApp.LastMs.ToString("0", CultureInfo.InvariantCulture) + " ms";
             if (LaserApp.Path_ == 2) return "Installed, not answering: ADB in use";
             return "Installed (not used yet)";
+        }
+        // 2.269.0: the Settings row "Copy picture settings into Game mode" (TitanLaser.GameCopy), on its own thread; the row shows the result
+        volatile string gameCopyMsg = ""; volatile bool gameCopyRun, gameCopyBack; DateTime gameCopyShown = DateTime.MinValue;
+        void GameIniLoad()
+        {
+            if (TitanLaser.GmFilmSave != null) return;
+            TitanLaser.GmFilm = Ini("TitanFilmPicture", ""); TitanLaser.GmStock = Ini("TitanGameStock", ""); TitanLaser.GmOn = Ini("TitanGameCopied", "0") == "1";   // 2.270.0: + the Game picture's own values, and whether the copy is the current state
+            TitanLaser.GmStockSave = delegate (string s) { SetIni("TitanGameStock", s); }; TitanLaser.GmOnSave = delegate (bool on) { SetIni("TitanGameCopied", on ? "1" : "0"); };
+            TitanLaser.GmFilmSave = delegate (string s) { SetIni("TitanFilmPicture", s); };
+        }
+        void GameCopyKey(bool back)
+        {
+            if (gameCopyRun) return;
+            GameIniLoad();
+            gameCopyRun = true; gameCopyBack = back; gameCopyMsg = back ? "Putting the stock Game picture back ..." : "Copying ..."; PjRepaint();
+            Thread t = new Thread(delegate ()
+            {
+                string msg;
+                try { msg = back ? TitanLaser.GameRestore() : TitanLaser.GameCopy(); } catch (Exception ex) { msg = "Game mode copy: " + ex.Message; }
+                gameCopyMsg = msg; gameCopyShown = DateTime.Now.AddSeconds(20); gameCopyRun = false; PjRepaint();
+            });
+            t.IsBackground = true; t.Start();
         }
         void LaserAppKey(int dir)
         {
             if (laserAppRun) return;
-            if (LaserDevice() != 0) { valAppUp = false; laserAppBusy = EblPlusSet() ? "Valerion: starting it again ..." : "Valerion: turn EBL+ on, it starts by itself"; laserAppShown = DateTime.Now.AddSeconds(5); PjRepaint(); return; }
+            if (LaserDevice() != 0) { valAppUp = false; laserAppBusy = DpOf(1) ? "Valerion: starting it again ..." : "Valerion: turn EBL+ on, it starts by itself"; laserAppShown = DateTime.Now.AddSeconds(5); PjRepaint(); return; }   // 2.244.17
             laserAppRun = true;
             laserAppBusy = dir > 0 ? "Installing ..." : "Removing ...";
             PjRepaint();
@@ -1018,14 +1127,15 @@ namespace ClipGuard
             t.IsBackground = true;
             t.Start();
         }
-        // the Valerion: our program (ClipGuardValerion.jar) is copied over and started through the debugging connection, with the
+        // 2.244.17: the Valerion: our program (ClipGuardValerion.jar) is copied over and started through the debugging connection, with the
         // rights that has (app_process): nothing is installed. Once for each connection, with a new key each time. Null when it answers.
         volatile bool valAppUp;
         string ValAppStart()
         {
             string jar = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ClipGuardValerion.jar");
             if (!File.Exists(jar)) return "ClipGuardValerion.jar is missing from the player folder";
-            // 1.18.0: asked again right before the copy (a player set to Valerion once copied this program to a TITAN). Only a Valerion gets it.
+            // 2.250.5: asked again right before the copy: 24 Dec 06:41 the player, set to Valerion at the power-on pick, copied this
+            // program to the TITAN (its log said "model: XGIMI TITAN Noir Max" just before). Only a Valerion gets it.
             string pm = TitanLaser.AdbRun("shell getprop ro.product.model", 5000) ?? "";
             if (pm.IndexOf("VisionMaster", StringComparison.OrdinalIgnoreCase) < 0 && pm.IndexOf("VALERION", StringComparison.OrdinalIgnoreCase) < 0)
             {
@@ -1052,12 +1162,18 @@ namespace ClipGuard
             if (!TitanLaser.Ready || TitanLaser.Valerion) return "Laser app: the TITAN isn't connected over ADB, so it can't be installed";
             string apk = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ClipGuardLaser.apk");
             if (!File.Exists(apk)) return "Laser app: ClipGuardLaser.apk is missing from the player folder";
-            // a new key at every install (the one before stops working); saved once the app has been started with it
+            // 2.244.7: a new key at every install (the one before stops working); saved once the app has been started with it
             byte[] kb = new byte[16];
             using (System.Security.Cryptography.RandomNumberGenerator rng = System.Security.Cryptography.RandomNumberGenerator.Create()) rng.GetBytes(kb);
             string key = BitConverter.ToString(kb).Replace("-", "").ToLowerInvariant();
+#if PLAYER
+            DpLetGo();   // 2.244.0: the old app gives the laser back before it is replaced
+#endif
             LaserApp.Close();
             string r = TitanLaser.AdbRun("install -r \"" + apk + "\"", 90000);
+#if PLAYER
+            dpStop = false;
+#endif
             if (r.IndexOf("Success", StringComparison.OrdinalIgnoreCase) < 0) return "Laser app: install failed: " + (r.Length > 0 ? r : "no answer");
             // keep it running in the background (not stopped to save power), then start it with the key
             TitanLaser.AdbRun("shell dumpsys deviceidle whitelist +com.clipguard.laser", 8000);
@@ -1075,30 +1191,72 @@ namespace ClipGuard
         string LaserAppRemove()
         {
             TitanLaser.Log("Laser app: remove started");
+#if PLAYER
+            DpLetGo();   // 2.244.0: the laser back first
+#endif
             LaserApp.On = false; LaserApp.Close();
             SetIni("LaserApp", "0");
+#if PLAYER
+            dpStop = false;
+#endif
             if (!TitanLaser.Ready || TitanLaser.Valerion) return "Laser app: turned off here; the TITAN isn't connected, so it's still on the projector (remove it there under Apps, or here again later)";
             string r = TitanLaser.AdbRun("uninstall com.clipguard.laser", 30000);
             return r.IndexOf("Success", StringComparison.OrdinalIgnoreCase) >= 0 ? "Laser app removed from the projector" : "Laser app: turned off here; uninstall answered: " + (r.Length > 0 ? r : "nothing");
         }
-        // Finds the TITAN (needs the address for the test and the loop). Null when found.
-        string TitanEnsure(Action<string> state)
+
+        // adb.exe: next to the player if there, else Google's platform tools, downloaded once into
+        // %LOCALAPPDATA%\ClipGuard\adb the first time the TITAN is used (not shipped with the player)
+        internal static string AdbDir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "adb"); } }
+        internal static string AdbPath()
         {
-            string adb = AdbPath();
+            string local = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "adb", "adb.exe");
+            return File.Exists(local) ? local : Path.Combine(AdbDir, "adb.exe");
+        }
+        internal static string AdbDownload(Action<string> state)
+        {
+            string zip = Path.Combine(Path.GetTempPath(), "cg-platform-tools-" + Guid.NewGuid().ToString("N") + ".zip");
+            try
+            {
+                state("Downloading adb from Google (once)...");
+                TitanLaser.Log("adb: downloading Google's platform tools");
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                using (WebClient wc = new WebClient()) wc.DownloadFile("https://dl.google.com/android/repository/platform-tools-latest-windows.zip", zip);
+                Directory.CreateDirectory(AdbDir);
+                using (System.IO.Compression.ZipArchive za = System.IO.Compression.ZipFile.OpenRead(zip))
+                {
+                    foreach (string n in new[] { "adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll", "NOTICE.txt" })
+                    {
+                        System.IO.Compression.ZipArchiveEntry e = za.GetEntry("platform-tools/" + n);
+                        if (e != null) System.IO.Compression.ZipFileExtensions.ExtractToFile(e, Path.Combine(AdbDir, n), true);
+                        else if (n != "NOTICE.txt") return n + " was not in Google's download";
+                    }
+                }
+                TitanLaser.Log("adb: ready in " + AdbDir);
+                return null;
+            }
+            catch (Exception ex) { TitanLaser.Log("adb: download failed: " + ex.Message); return "could not download adb from Google (" + ex.Message + ")"; }
+            finally { try { File.Delete(zip); } catch (Exception) { } }
+        }
+        volatile string pjWrongSaid = "";   // 1.17.0: the other projector already pointed out on screen
+        volatile int valMax;   // 0 not looked at yet, 1 the projector has the VisionMaster Max's laser table, 2 another one: EBL+ stays off
+        // Connects to the chosen projector: the remembered address first, else searches the network. Null when ready.
+        string LaserEnsure(string adb, Action<string> state)
+        {
             if (!File.Exists(adb)) { string dw = AdbDownload(state); if (dw != null) return dw; adb = AdbPath(); }
-            string ip = TitanIp();
+            bool val = LaserDevice() == 1;
+            string ip = LaserIp();
             if (ip.Length > 0)
             {
-                state("Connecting to " + ip + "...");
-                string why = TitanLaser.Open(adb, ip, LaserDevice() == 1);
+                state("Connecting to the " + PjName + " at " + ip + "...");
+                string why = TitanLaser.Open(adb, ip, val);
                 if (why == null) return null;
-                if (TitanManualIp().Length > 0) return why;
+                if (LaserManualIp().Length > 0) return why;
                 SetIni(FoundKey, "");
             }
             state("Looking for the " + PjName + " on the network...");
-            titanSearch = "searching";
-            string found = TitanLaser.Find(adb, LaserDevice() == 1);
-            titanSearch = "";
+            pjSearch = "searching"; PjRepaint();
+            string found = TitanLaser.Find(adb, val);
+            pjSearch = ""; PjRepaint();
             if (found == null && TitanLaser.WrongPj.Length > 0)
             {
                 // 1.17.0: a reminder on screen (once per start of the player for each projector found) that the setting is likely wrong
@@ -1110,133 +1268,209 @@ namespace ClipGuard
 #endif
                 return "Found a " + other + ", but this is set to " + PjName;
             }
-            if (found == null) return TitanLaser.LastFindWhy.Length > 0 ? TitanLaser.LastFindWhy : "no " + PjName + " found on the network (" + (LaserDevice() == 1 ? "USB debugging" : "ADB over network") + " on, same network as this PC?)";
+            if (found == null) return TitanLaser.LastFindWhy.Length > 0 ? TitanLaser.LastFindWhy : "no " + PjName + " found on the network (" + (val ? "USB debugging" : "ADB over network") + " on, same network as this PC?)";
             SetIni(FoundKey, found);
             return null;
         }
-        void LaserAdbKey()
-        {
-            if (laserBusy) return;
-            laserBusy = true;
-            laserState = "Starting...";
-            Thread t = new Thread(() =>
-            {
-                try
-                {
-                    string why = TitanEnsure(s2 => { laserState = s2; PjRepaint(); });
-                    laserState = why ?? TitanLaser.Test(s2 => { laserState = s2; PjRepaint(); });
-                }
-                catch (Exception ex) { laserState = "Failed: " + ex.Message; TitanLaser.Log("test failed: " + ex); }
-                finally { laserBusy = false; PjRepaint(); }
-            });
-            t.IsBackground = true;
-            t.Start();
-        }
-        // 1.16.0: EBL+ (Valerion VisionMaster Max, experimental): the player sets the laser for every frame itself, through a small program on the
-        // projector (ClipGuardValerion.jar, companion\valerion), from the player's start to its end. Its own EBL is off for that time.
-        bool EblPlusSet() { return Ini("EblPlus", "0") == "1"; }
-        bool EblPlus() { return EblPlusSet() && LaserDevice() == 1; }
-        // while EBL+ is on, EBL off at cuts and EBL only in dark scenes are ignored, whatever their saved setting (it has its own rule for every scene)
-        bool EblCutUsed() { return EblCut() && LaserDevice() == 1 && !EblPlus(); }
-        bool EblDarkUsed() { return EblDark() && LaserDevice() == 1 && !EblPlus(); }
-        int DpLift() { string t = Ini("EblPlusLift", "2").Trim(); return t == "1" ? 1 : t == "2" ? 2 : 0; }   // 0 the whole picture, 1 per area, 2 AI per area (1.16.2; 1.17.0: AI per area unless chosen otherwise)
-        static readonly string[] DpLifts = { "Whole picture", "Per area", "AI per area" };
-        // 1.20.0: also 16x and 20x, but only once the Deep dimming color correction has been run and saved (DeepHas: its twelve factors in
-        // DeepFixValerion); without it a kept 16 / 20 counts as 12, so the renderer never gets more than 12x.
-        static readonly int[] DpDeeps = { 5, 8, 10, 12, 16, 20 };         // the deepest dimming, x-times
-        bool DeepHas() { return Ini("DeepFixValerion", "").Split(',').Length == 12; }
-        bool ShiftHas() { return ShiftFix.HasColor(Ini("ColorFixValerion", "")); }
-        int DpDeep()
-        {
-            int v;
-            if (!int.TryParse(Ini("EblPlusDeep", "8"), out v) || Array.IndexOf(DpDeeps, v) < 0) return 8;
-            if (v > 12 && !DeepHas()) v = 12;
-            return v;
-        }
-        // 1.20.0: Tone models: 0 = Gen 1 (as before), 1 = Gen 2 (ViewShared.mlGen)
-        int MlGen() { return Ini("MlGen", "0") == "1" ? 1 : 0; }
-#if PLAYER
-        const string DeepFirst = "Run the deep dimming color correction first.";
-        void DpDeepStep(int dir)
-        {
-            int n = DpDeeps[Math.Max(0, Math.Min(DpDeeps.Length - 1, Array.IndexOf(DpDeeps, DpDeep()) + (dir < 0 ? -1 : 1)))];
-            if (n > 12 && !DeepHas()) { message = DeepFirst; Invalidate(); return; }
-            SetIni("EblPlusDeep", n.ToString(CultureInfo.InvariantCulture)); PublishView();
-        }
-        // 1.20.0: the laser colour corrections (Color shift correction, Deep dimming color correction) are kept here, in clipguard.ini, and
-        // sent to the program (p 7) before every take of the laser. Nothing kept: nothing sent. False: it was not taken.
-        bool DpDeepSend()
-        {
-            string dt = Ini("DeepFixValerion", "");
-            double[] k = ShiftFix.Compose(ShiftFix.ParseColor(Ini("ColorFixValerion", "")), ShiftFix.Parse(dt, 12));
-            if (k == null) return true;
-            int[] a = new int[k.Length];
-            for (int i = 0; i < k.Length; i++) a[i] = (int)Math.Round(k[i] * 1e6);
-            double ms; int[] rp;
-            string r = LaserApp.Call('p', 7, a, out ms, out rp);
-            bool ok = r != null && r.StartsWith("OK");
-            TitanLaser.Log("EBL+: the laser colour corrections " + ShiftFix.Text(k) + (ok ? " sent" : " NOT taken: " + (r ?? "no answer")));
-            return ok;
-        }
-#endif
-        // 1.18.0: Stay dark, how much small bright areas may lift the laser (ViewShared.dpDark): 0 Off (as before: half the area rule,
-        // half the brightest 0.05%), 1 Mild (the area rule alone), 2 Strong (and a bright area counts 3x smaller), 3 Max (10x smaller)
-        static readonly string[] DpDarks = { "Off", "Mild", "Strong", "Max" };
-        int DpDark() { int v; return int.TryParse(Ini("EblStayDark", "0"), out v) && v >= 0 && v <= 3 ? v : 0; }
-        // 1.19.0: Smooth deep scenes (ViewShared.dpSmooth): 0 Off, 1 Mild, 2 Strong. The renderer gives the dark areas a share of the
-        // lift per area as the dimming gets deeper (none at 2x, up to half / three quarters at 12x). Default Off
-        static readonly string[] DpSmooths = { "Off", "Mild", "Strong" };
-        int DpSmooth() { int v; return int.TryParse(Ini("EblSmooth", "0"), out v) && v >= 0 && v <= 2 ? v : 0; }
-        // 1.19.0: Ignore subtitles (ViewShared.subIgn): the dimming's measurements leave out the bars and the bottom 14% of the picture,
-        // laser off on black doesn't. Each its own: EBL / EBL+ (the Valerion), DBLE (the TITAN). Default Off
-        bool EblIgnSubs() { return Ini("EblIgnoreSubs", "0") == "1"; }
-        bool DbleIgnSubs() { return Ini("DbleIgnoreSubs", "0") == "1"; }
-        static int DpShareMicro(int sh) { return Math.Max(1, Math.Min(1000000, (int)Math.Round(sh / 65535.0 * 1000000.0))); }   // a light share x 65535 (the renderer's plan) as the program takes it
-        const double DpAfterMs = -33;   // a level is due this long after its frame's refresh (measured: the light follows about that much later)
-        void TitanSearchKey()
+        // Enter on the address row, a projector change, or the power-on pick: forget the found address and search again
+        void LaserSearchKey()
         {
             if (laserBusy) return;
             laserBusy = true;
             SetIni(FoundKey, "");
+            string adb = AdbPath();
             Thread t = new Thread(() =>
             {
-                try { string why = TitanEnsure(s2 => { titanSearch = "searching"; PjRepaint(); }); if (why != null) TitanLaser.Log(why); }
+                try { string why = LaserEnsure(adb, s2 => { }); TitanLaser.Log(why == null ? "found " + PjName + " at " + LaserIp() : "search: " + why); }
                 catch (Exception ex) { TitanLaser.Log("search failed: " + ex.Message); }
-                finally { titanSearch = ""; laserBusy = false; PjRepaint(); }
+                finally { pjSearch = ""; laserBusy = false; PjRepaint(); }
             });
             t.IsBackground = true;
             t.Start();
         }
+        string LK(string key) { return LaserDevice() == 1 ? key + "V" : key; }
+        // 2.168.10: default 1 frame early on the TITAN (its switch is done ~100 ms after the call, tested 5 Dec), 0 on the Valerion
+        int LaserOffDefault() { return LaserDevice() == 1 ? 0 : 1; }
+        int LaserOffSet() { int v; return int.TryParse(Ini(LK("LaserOffFramesMp"), ""), out v) && v >= -12 && v <= 24 ? v : LaserOffDefault(); }   // 2.168.4: Media Player, default 0 (on the first black frame)
+        // 2.168.4: the Video Processor's own off timing: 1 frame late at the earliest (its newest measure is a frame behind the shown one)
+        // 2.168.4: on early by, whole frames (default 12: about 500 ms at 24p)
+        int LaserOnFrames() { int v; return int.TryParse(Ini(LK("LaserOnFrames"), "8"), out v) && v >= 0 && v <= 23 ? v : 8; }   // 2.168.10: default 8 (both projectors, by eye 5 Dec)
+        static string LaserFramesText(int fo) { string ms = Math.Round(Math.Abs(fo) * 1000 / 23.976).ToString(CultureInfo.InvariantCulture); return fo == 0 ? "0 frames (on the first black frame)" : Math.Abs(fo) + (Math.Abs(fo) == 1 ? " frame " : " frames ") + (fo < 0 ? "late" : "early") + "  (" + ms + " ms at 24p)"; }
+        int LaserOffMs() { return LaserOffSet(); }   // 2.168.3: frames (the view's laserMin)
+        // 2.169.0: DBLE off at cuts (TITAN, Titan Noir Max DBLE High (Predictive), films with look-ahead): the
+        // renderer says when (Local\\ClipGuard_laser_v1, word 7), the loop switches DBLE over adb. Off early by:
+        // frames before the frame that needs the laser (2.170.0: 0-22 with the 24-frame hold, where the renderer
+        // measures each frame as it enters the hold; ClipGuard's own model sees 10 frames ahead with a shorter
+        // hold). Back on after: frames after it (0-72; 32 = DBLE's own 1.3 s rise at 24p).
+        bool DbleCut() { return Ini("DbleCut", "0") == "1"; }
+        // 2.171.0: DBLE only in dark scenes (TITAN, test): DBLE is on only while the banner's DBLE level stays under the
+        // threshold (ViewShared.dbleDark); the renderer decides, the loop switches DBLE the same way as for cuts.
+        bool DbleDark() { return Ini("DbleDark", "0") == "1"; }
+        int DbleDarkBelow() { int v; return int.TryParse(Ini("DbleDarkBelow", "120"), out v) && v >= 5 && v <= 250 ? v : 120; }
+        // 2.244.0: DBLE+ (TITAN, private): the laser app holds the laser from the player's start to its end
+        // 2.244.17: the Valerion's is EBL+, with its own values (keys
+        // ending in V; Lift and Deepest dimming start at the TITAN's)
+        bool DpOf(int dev) { return Ini(dev == 1 ? "DblePlusV" : "DblePlus", "0") == "1"; }
+        bool DblePlus() { return DpOf(LaserDevice()); }
+        static string DpName(bool val) { return val ? "EBL+" : "DBLE+"; }
+        // 2.244.2: while DBLE+ is on, DBLE off at cuts and DBLE only in dark scenes are ignored, whatever their
+        // saved setting (DBLE+ runs its own rule on every scene); with DBLE+ off they work as before
+        bool DpRules() { return DblePlus(); }   // 2.244.17: the TITAN's DBLE+ or the Valerion's EBL+
+        bool EblCutUsed() { return EblCut() && LaserDevice() == 1 && !DpRules(); }
+        bool EblDarkUsed() { return EblDark() && LaserDevice() == 1 && !DpRules(); }
+        bool DbleCutUsed() { return DbleCut() && LaserDevice() == 0 && !DpRules(); }
+        bool DbleDarkUsed() { return DbleDark() && LaserDevice() == 0 && !DpRules(); }
+        // 2.244.2: DBLE+'s lift: 0 Whole picture, 1 Per area, 2 (2.244.21) AI per area (ViewShared.dpLift)
+        int DpLiftOf(int dev) { string t = Ini("DpLift", "2");   // 2.246.0: AI per area unless chosen otherwise
+ t = (dev == 1 ? Ini("DpLiftV", t) : t).Trim(); return t == "1" ? 1 : t == "2" ? 2 : 0; }
+        static readonly string[] DpLifts = { "Whole picture", "Per area", "AI per area" };
+        int DpLift() { return DpLiftOf(LaserDevice()); }
+        // 2.244.15: DBLE+'s deepest dimming, x-times: 5 (as deep as stock DBLE), 8, 10 or 12 (ViewShared.dpDeep)
+        // 2.257.0: the TITAN also 16x and 20x (laser app 28; its laser was
+        // metered down to 20x). (Until 2.258.0 the Valerion stayed at 12x.)
+        // 2.258.0:
+        // one list for both projectors. Over 12x only once the Deep dimming color correction has been run and saved for that projector
+        // (DeepHas: its twelve factors, 8x to 20x, in clipguard.ini); without it a kept 16 / 20 counts as 12.
+        static readonly int[] DpDeeps = { 5, 8, 10, 12, 16, 20 };
+        bool DeepHas(int dev) { return Ini(dev == 1 ? "DeepFixValerion" : "DeepFixTitan", "").Split(',').Length == 12; }
+        int DpDeepOf(int dev)
+        {
+            int v; string t = Ini("DpDeepest", "8");
+            if (dev == 1) t = Ini("DpDeepestV", t);
+            if (!int.TryParse(t, out v) || Array.IndexOf(DpDeeps, v) < 0) return 8;
+            if (v > 12 && !DeepHas(dev)) v = 12;
+            return v;
+        }
+#if PLAYER
+        const string DeepFirst = "Run the deep dimming color correction first.";
+        void DpDeepStep(int dev, int dir)
+        {
+            int n = DpDeeps[Math.Max(0, Math.Min(DpDeeps.Length - 1, Array.IndexOf(DpDeeps, DpDeepOf(dev)) + (dir < 0 ? -1 : 1)))];
+            if (n > 12 && !DeepHas(dev)) { message = DeepFirst; Invalidate(); return; }
+            SetIni(dev == 1 ? "DpDeepestV" : "DpDeepest", n.ToString(CultureInfo.InvariantCulture)); PublishView();
+        }
+#endif
+        int DpDeep() { return DpDeepOf(LaserDevice()); }
+        // 2.251.0: Stay dark, how much small bright areas may lift the laser
+        // (ViewShared.dpDark): 0 Off (as 2.244.4: half the area rule, half the brightest 0.05%), 1 Mild (the area rule alone),
+        // 2 Strong (and a bright area counts 3x smaller), 3 Max (10x smaller). Each projector its own (DpStayDarkV), default Off
+        static readonly string[] DpDarks = { "Off", "Mild", "Strong", "Max" };
+        int DpDarkOf(int dev) { int v; return int.TryParse(Ini(dev == 1 ? "DpStayDarkV" : "DpStayDark", "0"), out v) && v >= 0 && v <= 3 ? v : 0; }
+        int DpDark() { return DpDarkOf(LaserDevice()); }
+        // 2.252.0: Smooth deep scenes (ViewShared.dpSmooth): 0 Off, 1 Mild, 2 Strong. The renderer gives the dark areas a share of the
+        // lift per area as the dimming gets deeper (none at 2x, up to half / three quarters at 12x). Each projector its own (DpSmoothV), default Off
+        static readonly string[] DpSmooths = { "Off", "Mild", "Strong" };
+        int DpSmoothOf(int dev) { int v; return int.TryParse(Ini(dev == 1 ? "DpSmoothV" : "DpSmooth", "0"), out v) && v >= 0 && v <= 2 ? v : 0; }
+        int DpSmooth() { return DpSmoothOf(LaserDevice()); }
+        // 2.253.0: Ignore subtitles (ViewShared.subIgn): the dimming's measurements leave out the bars and the bottom 14% of the picture,
+        // laser off on black doesn't. Each projector its own (IgnoreSubsV: the Valerion), default Off
+        bool SubIgnOf(int dev) { return Ini(dev == 1 ? "IgnoreSubsV" : "IgnoreSubs", "0") == "1"; }
+        // 2.242.0: DBLE only in dark scenes (TITAN) goes by the picture's average level, x10 (5-500 = 0.5-50%, steps of 0.5%)
+        static int AvgIni10(string v, int def) { int n; return int.TryParse(v, out n) && n >= 5 && n <= 500 && n % 5 == 0 ? n : def; }
+        int DbleDarkAvg() { return AvgIni10(Ini("DbleDarkAvg", "100"), 100); }
+        static string Avg10Text(int v) { return (v / 10.0).ToString("0.0", CultureInfo.InvariantCulture) + "% average"; }
+        static int DpShareMicro(int sh) { return Math.Max(1, Math.Min(1000000, (int)Math.Round(sh / 65535.0 * 1000000.0))); }   // a light share x 65535 (the renderer's plan) as the laser app takes it
+        // 2.171.1: default 120 (was 65)
+        // 2.177.0: iris in dark scenes (TITAN, test): the renderer decides from the look-ahead (ViewShared.irisDark,
+        // irisBelow; Local\\ClipGuard_laser_v1 word 9), the loop closes the iris to F7.0 over adb and opens it again.
+        // 0 Off, 1 Darker picture (iris only), 2 Deeper blacks (the renderer brightens the picture to match).
+        static readonly string[] IrisDarkNames = { "Off", "Darker picture", "Deeper blacks" };
+        int IrisDark() { int v; return int.TryParse(Ini("IrisDark", "0"), out v) && v >= 0 && v <= 2 ? v : 0; }
+        // 2.178.0: two lines, both in the banner's DBLE level (now the real level at every level): the iris closes
+        // below one and opens again only at the other or more (new ini keys: the test value of the first build is dropped)
+        int IrisCloseBelow() { int v; return int.TryParse(Ini("IrisCloseBelow", "10"), out v) && v >= 2 && v <= 60 ? v : 10; }
+        int IrisOpenAt() { int v; return int.TryParse(Ini("IrisOpenAt", "60"), out v) && v >= 20 && v <= 250 ? v : 60; }   // 2.179.0: up to 250
+        // clipguard.ini only: what F7.0 takes away, x100 (measured 6 Dec 2026: 37% of the light left = 2.7 times), and
+        // how long after the switch is wanted the picture follows it, ms
+        int IrisGain() { int v; return int.TryParse(Ini("IrisGain", "270"), out v) && v >= 100 && v <= 500 ? v : 270; }
+        int IrisGainDelay() { int v; return int.TryParse(Ini("IrisGainDelay", "700"), out v) && v >= 0 && v <= 3000 ? v : 700; }
+        // 2.180.0: how often the iris was closed / opened in this film (the switches the projector answered), for the banner
+        volatile int irisClosedN, irisOpenedN;
+        int DbleCutLead() { int v; return int.TryParse(Ini("DbleCutLead", "14"), out v) && v >= 0 && v <= 22 ? v : 14; }   // 2.170.0: up to 22, default 14
+        int DbleCutBack() { int v; return int.TryParse(Ini("DbleCutBack", "32"), out v) && v >= 0 && v <= 72 ? v : 32; }
+        // 2.201.0: Valerion EBL: the same two switches as the TITAN's DBLE, with their own values (taken from the
+        // DBLE rows the first time), and Custom EBL: the player sends its own ClipPixel, Aperture and Speed to the
+        // Valerion's laser board (video item data 30, commands 0xBD, 0xB8, 0xC0) on top of EBL High.
+        int EblInt(string key, int dflt, int lo, int hi)
+        {
+            string v0 = Ini(key, "");
+            int v;
+            if (v0.Length == 0) { SetIni(key, dflt.ToString(CultureInfo.InvariantCulture)); return dflt; }
+            return int.TryParse(v0, out v) && v >= lo && v <= hi ? v : dflt;
+        }
+        bool EblCut() { return Ini("EblCut", "0") == "1"; }
+        int EblCutLead() { return EblInt("EblCutLead", DbleCutLead(), 0, 22); }
+        int EblCutBack() { return EblInt("EblCutBack", DbleCutBack(), 0, 72); }
+        bool EblDark() { return Ini("EblDark", "0") == "1"; }
+        int EblDarkBelow() { return EblInt("EblDarkBelow", DbleDarkBelow(), 5, 250); }
+        bool EblCustom() { return Ini("EblCustom", "0") == "1"; }
+        static readonly string[] EblValKeys = { "EblClipPixel", "EblAp1", "EblAp2", "EblAp3", "EblAp4", "EblSpeed" };
+        static readonly int[] EblValHigh = { 10000, 32, 0, 254, 0, 4 };   // the Valerion's own High (DLP_SSI.ini)
+        // 2.203.0: the Custom EBL starting values (tested 10 Dec 2026). 2.203.1: ClipPixel 5000 (12000 clipped a light badly, 5000 did not).
+        // Aperture 2 and 4 are no longer settable: always 0, as at every stock level.
+        static readonly int[] EblValDefault = { 5000, 16, 0, 126, 0, 16 };
+        static readonly int[] EblRows = { 0, 1, 3, 5 };   // the settable values, in menu / E bar order
+        static readonly int[] EblValMax = { 30000, 254, 254, 254, 254, 16 };
+        static readonly int[] EblValStep = { 500, 4, 4, 4, 4, 1 };
+        int EblVal(int i) { if (i == 2 || i == 4) return 0; int v; return int.TryParse(Ini(EblValKeys[i], ""), out v) && v >= 0 && v <= EblValMax[i] ? v : EblValDefault[i]; }
+        string EblValSig() { StringBuilder b = new StringBuilder(EblCustom() ? "1" : "0"); for (int i = 0; i < 6; i++) b.Append(',').Append(EblVal(i)); return b.ToString(); }
+        static string FramesMs(int f) { return f + (f == 1 ? " frame" : " frames") + "  (" + Math.Round(f * 1000 / 23.976).ToString(CultureInfo.InvariantCulture) + " ms at 24p)"; }
 
 #if PLAYER
         Thread laserThread;
         volatile bool laserIsOff, laserGateOpen;
-        volatile bool lightDoubt;   // a light switch wasn't answered: "on" is sent until it is
-        volatile bool laserEnd;
-        volatile bool dbleIsOff;   // 1.11.0: DBLE off at cuts: DBLE is switched off right now
-        volatile bool dpIsOn, dpTaking;
-        volatile bool dpStop;      // the player is closing: EBL+ lets go
-        // while Calibrate a projector runs, EBL+ lets go and the projector's own DBLE / EBL is off; the loop does both and puts it
+        volatile bool lightDoubt;   // 2.244.7: a light switch wasn't answered: "on" is sent until it is
+        volatile bool laserEnd;     // 2.244.7: the player is closing: the loop stops
+        volatile bool dbleIsOff;   // 2.169.0: DBLE off at cuts: DBLE is switched off right now
+        volatile bool dpIsOn, dpTaking;   // 2.244.0: DBLE+: the laser app holds the laser / was asked to and hasn't answered yet
+        volatile bool dpStop;      // the laser app is being installed or removed, or the player is closing: DBLE+ lets go
+        // gives the laser back and waits until it is (up to 6 s); dpStop stays on until the caller is done
+        void DpLetGo() { dpStop = true; for (int i = 0; i < 60 && (dpIsOn || dpTaking) && laserThread != null; i++) Thread.Sleep(100); }
+        // 2.244.19: while Calibrate a projector runs, DBLE+ / EBL+ let go and the projector's own DBLE / EBL is off; the loop does both and puts it
         // back as it was when the run closes. calWas: how it was (DBLE 0 / 1, EBL its level, -1 = nothing to put back), kept in clipguard.ini
         // (CalDimWas, T or V before it) for a player that didn't get to it.
-        volatile bool pjUsed;   // the player is connected to a TITAN or Valerion, or a setting wants it to be: only then a calibration switches anything there
         volatile bool calWant, calOff; volatile int calWas = -1; volatile bool calWasV; volatile string calWhy = "";
-        // Before it takes the laser: this projector's own laser numbers when a calibration measured them (else the ones in the program), then the
-        // temperature its white was set at
-        public static string UnitFile { get { return Path.Combine(CalDir, "valerion-laser.txt"); } }
-        static bool DpStart(int t)
-        {
-            // 1.20.0: always the laser numbers in the program. The numbers a calibration of 1.16.0-1.19.2 measured for this projector
-            // (valerion-laser.txt) are no longer used: the Color shift correction, its own run, is measured on the program's own table.
-            LaserApp.Line("UNIT");
-            return DpRefSend(t);
-        }
         static bool DpRefSend(int t)
         {
             double ms; int[] rep;
             string a = LaserApp.Call('p', 6, new[] { t }, out ms, out rep);
             bool ok = a != null && a.StartsWith("OK");
             TitanLaser.Log("EBL+: the white's temperature " + (t / 100.0).ToString("0.0", CultureInfo.InvariantCulture) + " C" + (ok ? "" : " NOT taken: " + (a ?? "no answer")));
+            return ok;
+        }
+        // 2.255.0: the Deep dimming color correction (ClipGuard Meter's run) is kept in clipguard.ini
+        // alone: DeepFixTitan / DeepFixValerion, six light factors (red, green, blue at 8x, then at 12x; 0.5-2.0). The programs on the projectors
+        // hold it in memory and save nothing (laser app 27, Valerion program 105), so it is sent (p 7) before every take of the laser. Nothing
+        // saved here: nothing sent. A program too old for p 7 (TITAN app under 26, until it has been updated): not sent. False: it was not taken.
+        // 2.262.0: for the banner's "applied now" row (ViewShared.dpFix at 752): bit 0 a Color shift correction is saved for the projector in
+        // use, bit 1 a Deep dimming color correction is saved, bits 2 / 3 each was in what the laser program took last (it answered OK),
+        // bit 4 the program did not take what was sent.
+        volatile int dpFixSent = 0;
+        int DpFixBits() { int dev = TitanLaser.Valerion ? 1 : 0; return (ShiftHas(dev) ? 1 : 0) | (DeepHas(dev) ? 2 : 0) | dpFixSent; }
+        void DpFixShow(int sent) { dpFixSent = sent; try { if (viewAcc != null) viewAcc.Write(752, DpFixBits()); } catch (Exception) { } }
+        bool DpDeepSend()
+        {
+            bool v = TitanLaser.Valerion;
+            string dt = Ini(v ? "DeepFixValerion" : "DeepFixTitan", "");
+            double[] dp = ShiftFix.Parse(dt, 12) ?? ShiftFix.Parse(dt, 6), cf = ShiftFix.ParseColor(Ini(v ? "ColorFixValerion" : "ColorFixTitan", ""));
+            double[] k;
+            bool both = LaserApp.Version >= (v ? 108 : 30);
+            if (both) k = ShiftFix.Compose(cf, dp);   // 2.259.0 / 2.260.0: all twelve levels (Color shift correction + Deep dimming color correction)
+            else
+            {   // an older program: the deep dimming one alone, as before (the TITAN's app under 28: its first six)
+                k = dp;
+                if (k != null && k.Length == 12 && !v && LaserApp.Version < 28) Array.Resize(ref k, 6);
+                if (LaserApp.Version < (v ? 104 : 26)) { DpFixShow(0); return true; }
+            }
+            if (k == null) { DpFixShow(0); return true; }
+            int[] a = new int[k.Length];
+            for (int i = 0; i < k.Length; i++) a[i] = (int)Math.Round(k[i] * 1e6);
+            string[] q = { ShiftFix.Text(k) };
+            double ms; int[] rep;
+            string r = LaserApp.Call('p', 7, a, out ms, out rep);
+            bool ok = r != null && r.StartsWith("OK");
+            DpFixShow(ok ? ((both && cf != null ? 4 : 0) | (dp != null ? 8 : 0)) : 16);   // 2.262.0
+            TitanLaser.Log((v ? "EBL+" : "DBLE+") + ": the laser colour correction " + string.Join(",", q) + (ok ? " sent" : " NOT taken: " + (r ?? "no answer")));
             return ok;
         }
         // The laser's temperature through a calibration on the Valerion (every 5 s), and its average into the new LUT's .txt: over the half hour
@@ -1258,45 +1492,31 @@ namespace ClipGuard
             catch (Exception ex) { TitanLaser.Log("calibration: the laser's temperature wasn't saved with the LUT: " + ex.Message); }
         }
         // Off, and read back as off: null, else why not (the switching goes on in the background all the same)
-        // 1.18.0: the calibration program got the answer only once, at its start, so it could warn on every run although the dimming
-        // went off a moment later. Now the state goes to dimming-state.txt in the calibration folder whenever it changes ("1|..." off,
-        // "0|..." not, with why), and the calibration program reads it every 2 s.
+        // 2.250.5: the calibration program got the answer only once, at its start (24 Dec: "the projector isn't connected" at 10:09:39,
+        // though DBLE was off at 10:10:31 and kept off), so it warned on every run. Now the state goes to dimming-state.txt in the
+        // calibration folder whenever it changes ("1|..." off, "0|..." not, with why), and the calibration program reads it every 2 s.
         volatile string calStateWritten = "";
         static string CalStateFile { get { return Path.Combine(CalDir, "dimming-state.txt"); } }
         void CalDimState(bool v)
         {
             if (!calWant) return;
-            string pj = v ? "EBL+ and EBL" : "DBLE", on = v ? "Valerion" : "TITAN";
-            string t = calOff ? "1|" + pj + (v ? " are" : " is") + " off on the " + on : "0|" + pj + " on the " + on + ": " + calWhy;
+            string pj = v ? "EBL+ and EBL" : "DBLE+ and DBLE", on = v ? "Valerion" : "TITAN";
+            string t = calOff ? "1|" + pj + " are off on the " + on : "0|" + pj + " on the " + on + ": " + calWhy;
             if (t == calStateWritten) return;
             try { File.WriteAllText(CalStateFile, t, new UTF8Encoding(false)); calStateWritten = t; } catch (Exception) { }
         }
         string CalDimOff()
         {
-            calStateWritten = ""; try { File.Delete(CalStateFile); } catch (Exception) { }   // 1.18.0: nothing left from an earlier run
-            try { TitanLaser.DynContrastOff("calibration"); } catch (Exception) { }   // 1.18.0: this runs on its own thread already
+            calStateWritten = ""; try { File.Delete(CalStateFile); } catch (Exception) { }   // 2.250.5: nothing left from an earlier run
+            try { TitanLaser.DynContrastOff("calibration"); } catch (Exception) { }   // 2.250.5: this runs on its own thread already
             calWhy = "the projector isn't connected"; calOff = false; calWant = true;
             if (laserThread == null) return calWhy;
             lock (calTemps) calTemps.Clear();
             for (int i = 0; i < 350 && !calOff && !closing; i++) Thread.Sleep(100);
             TitanLaser.Log("calibration: " + (calOff ? "the laser dimming is off" : "the laser dimming is NOT known to be off: " + calWhy));
-            calLaserIp = "";
-            if (calOff && TitanLaser.Valerion)   // 1.20.0: the Color shift correction and the Deep dimming color correction talk to the EBL+ program: it has to be there
-            {
-                if (valMax == 0) valMax = TitanLaser.MaxTable();
-                if (valMax == 1)
-                {
-                    LaserApp.Key = Ini("LaserAppKeyV", "");
-                    string w = LaserApp.Key.Length > 0 && LaserApp.Ping() == null && LaserApp.Version >= 105 ? null : ValAppStart();   // 1.18.0: 104   // 1.20.0: 105
-                    valAppUp = w == null;
-                    if (w == null) calLaserIp = TitanLaser.Ip; else TitanLaser.Log("calibration: the EBL+ program isn't there for the correction runs: " + w);
-                }
-            }
             return calOff ? null : calWhy;
         }
-        volatile string calLaserIp = "";
-        volatile int valMax;   // 0 not looked at yet, 1 the projector has the VisionMaster Max's laser table, 2 another one: EBL+ stays off
-        // The program's "OK <late> <us until set> <r> <g> <b> <temperature x100> <corrected at x100>": currents and temperatures for the banner
+        // The app's "OK <late> <us until set; 0 before app 2.9.4> <r> <g> <b> <temperature x100> <corrected at x100>": currents and temperatures for the banner
         static bool DpNow(string a, out int cur, out int temp)
         {
             cur = 0; temp = 0;
@@ -1306,19 +1526,54 @@ namespace ClipGuard
             cur = ((r & 1023) << 20) | ((g & 1023) << 10) | (b & 1023); temp = ((t & 0x7FFF) << 16) | (c & 0xFFFF);
             return true;
         }
-        int dpChk;
-        void DpChecked(string a, bool taken)   // how often the projector had changed the currents since the start (the program sets ours again)
+        // 2.244.3 (laser app 2.9.2): the app reads the currents every 40 ms and sets them again only when the projector has changed
+        // them. Its answer goes on with: times changed, r g b found last, reads failed, a read's average us (0 = not known yet).
+        int dpChk, dpChkBad, dpChkUs;
+        void DpChecked(string a, bool taken)
         {
-            if (taken) dpChk = 0;
+            if (taken) dpChk = dpChkBad = dpChkUs = 0;
             string[] q = (a ?? "").Split(' ');
-            int n;
-            if (q.Length < 12 || !int.TryParse(q[8], out n)) return;
-            if (n > dpChk) TitanLaser.Log("EBL+: the projector had changed the currents to " + q[9] + "/" + q[10] + "/" + q[11] + ": ours set again (" + n + " since the start)");
-            dpChk = Math.Max(dpChk, n);
+            int n, bad, us;
+            if (q.Length < 14 || !int.TryParse(q[8], out n) || !int.TryParse(q[12], out bad) || !int.TryParse(q[13], out us)) return;
+            if (n > dpChk) TitanLaser.Log("DBLE+: the projector had changed the currents to " + q[9] + "/" + q[10] + "/" + q[11] + ": ours set again (" + n + " since the take, " + (n - dpChk) + " new)");
+            if (bad > 0 && dpChkBad == 0) TitanLaser.Log("DBLE+: the currents couldn't be read back: the app sets them again instead");
+            if (us > 0 && dpChkUs == 0) TitanLaser.Log("DBLE+: reading the currents back takes " + us + " us on average");
+            dpChk = Math.Max(dpChk, n); dpChkBad = Math.Max(dpChkBad, bad); dpChkUs = us > 0 ? us : dpChkUs;
         }
+        // TITAN, laser app 2.9.8: the white follows a fixed iris setting while DBLE+ holds. The app's answers go
+        // on with the iris, the brightness mode and the menu's laser level. At the take the white shows which of the projector's tables it
+        // is (IrisWhite); when the iris changes, that table's white for the new one goes to the app. Not known for sure = nothing is changed.
+        int irZoom = -1, irList, irIris = -1, irMenu = -1; string irLast = ""; DateTime irNext = DateTime.MinValue;
+        void DpIris(string a, bool taken)
+        {
+            string[] q = (a ?? "").Split(' ');
+            int iris, menu, r, g, b, t;
+            if (q.Length < 17 || !int.TryParse(q[14], out iris) || !int.TryParse(q[16], out menu) || !int.TryParse(q[3], out r) || !int.TryParse(q[4], out g) || !int.TryParse(q[5], out b) || !int.TryParse(q[7], out t)) return;
+            if (taken)
+            {
+                int row;
+                irZoom = -1; irIris = iris; irMenu = menu; irLast = ""; irNext = DateTime.MinValue;
+                if (IrisWhite.Find(iris, r, g, b, t / 100.0, out irZoom, out irList, out row)) IrisLog("iris F" + (iris / 10.0).ToString("0.0", CultureInfo.InvariantCulture) + ": the projector's table found (zoom " + irZoom + ", list " + irList + ", level " + row + "): the colours follow the iris");
+                else { irZoom = -1; IrisLog("iris " + iris + ": the white " + r + "/" + g + "/" + b + " fits none of the projector's tables" + (IrisWhite.Why.Length > 0 ? " (" + IrisWhite.Why + ")" : "") + ": after an iris change the player must be opened again"); }
+                return;
+            }
+            if (irZoom < 0 || iris < 0 || (iris == irIris && menu == irMenu) || DateTime.Now < irNext) return;
+            int[] w = IrisWhite.Get(irZoom, irList, iris, menu);
+            if (w == null) { IrisLog("iris " + iris + ", laser level " + menu + ": no table for it: the colours stay as they are"); return; }
+            double now;
+            if (!LaserApp.AppNow(out now) || LaserQueue.Send(6, -1, true, now, 'p', 6, w) == null) { irNext = DateTime.Now.AddSeconds(1); return; }
+            IrisLog("iris F" + (iris / 10.0).ToString("0.0", CultureInfo.InvariantCulture) + ", laser level " + menu + ": its white " + w[0] + "/" + w[1] + "/" + w[2] + " (49 C) sent");
+            irIris = iris; irMenu = menu;
+        }
+        void IrisLog(string s) { if (s != irLast) TitanLaser.Log("DBLE+: " + s); irLast = s; }
+        int lastPlanShown = -1, appPathSent = -1, appMsSent = -1;   // 2.238.0: switches sent ahead; the banner's laser line
+        double lastIrisDue = double.MinValue;
+        volatile bool irisIsClosed;   // 2.177.0: iris in dark scenes: the iris is closed to F7.0 right now
+        volatile int irisNormal = -1;   // the iris as it was before (F-number x10), -1 = not read yet
         void LaserStart()
         {
             if (laserThread != null) return;
+            // 2.166.1: Auto starts from what it learned last time (saved when the player closes)
             double v;
             if (double.TryParse(Ini("LaserAutoOnMs", ""), NumberStyles.Float, CultureInfo.InvariantCulture, out v) && v >= 100 && v <= 2000) TitanLaser.AvgOnMs = v;
             if (double.TryParse(Ini("LaserAutoOffMs", ""), NumberStyles.Float, CultureInfo.InvariantCulture, out v) && v >= 100 && v <= 2000) TitanLaser.AvgOffMs = v;
@@ -1331,55 +1586,77 @@ namespace ClipGuard
         {
             System.IO.MemoryMappedFiles.MemoryMappedFile map = null;
             System.IO.MemoryMappedFiles.MemoryMappedViewAccessor acc = null;
-            DateTime nextOpen = DateTime.MinValue, nextMap = DateTime.MinValue, nextIni = DateTime.MinValue, nextState = DateTime.MinValue;
-            bool titan = false, capF = false;   // 1.14.0: capF: Capture sound This PC
-            bool dble = false, dbleSynced = false;   // 1.11.0: DBLE off at cuts is on (TITAN chosen); DBLE was switched on once after connecting
-            bool eblCustom = false; string eblSig = "", eblSent = ""; DateTime nextEblSend = DateTime.MinValue;   // 1.15.0: Custom EBL
-            int eblOn = 2;   // 1.15.0: the Valerion's EBL level that is "on" (read at connect: Low 1, High 2, Medium 4; else High)
-            int lastPlanShown = -1, appPathSent = -1, appMsSent = -1;   // 1.15.0: switches sent ahead; the banner's laser line
+            DateTime nextOpen = DateTime.MinValue, nextMap = DateTime.MinValue;
+            string adb = AdbPath();
+            bool titan = false;
+            bool capF = false;   // public 1.14.0: Capture sound This PC
+            bool dble = false, dbleSaved = false, dbleSynced = false;   // 2.169.0: DBLE off at cuts is on (TITAN chosen); DBLE was switched on once after connecting
             DateTime nextDble = DateTime.MinValue;   // after a call with no answer: not before this
-            DateTime nextLight = DateTime.MinValue, nextBeat = DateTime.MinValue;   // after a light switch with no answer; the next line that tells the app we are here
-            // EBL+: dpWhy why it doesn't hold (ViewShared.dpWhy), dpLevel the level set (share x 65535), dpQ each coming
+            DateTime nextLight = DateTime.MinValue, nextBeat = DateTime.MinValue, dcNext = DateTime.MinValue, gmNext = DateTime.Now.AddSeconds(2);   // 2.244.7: the same for the light; the next line that tells the app we are here   // 2.250.13: dcNext, the dynamic contrast check
+            bool iris = false;   // 2.177.0: iris in dark scenes is on (TITAN chosen)
+            // 2.244.0: DBLE+: dpWhy why it doesn't hold (ViewShared.dpWhy), dpLevel the level set (share x 65535), dpQ each coming
             // frame's level as queued, dpLive the renderer has given levels for this film, dpHeard the app's last answer,
             // dpGone until then the app may still hold the laser after the connection was lost (DBLE isn't switched), dpNextLevel after a level that failed
             bool dplus = false, dpLive = false; int dpWhy = 0, dpLevel = 65535, dpCur = 0, dpTemp = 0, dpStateSent = -1, dpWhySent = -1, dpCurSent = -1, dpTempSent = -1;
             DateTime dpNextTry = DateTime.MinValue, dpNextAsk = DateTime.MinValue, dpHeard = DateTime.MinValue, dpGone = DateTime.MinValue, dpNextLevel = DateTime.MinValue; object dpFilm = null;
             Dictionary<int, int> dpQ = new Dictionary<int, int>();
+            bool eblCustom = false;   // 2.201.0: Custom EBL on (Valerion chosen)
+            string eblSig = "", eblSent = "";   // the custom values wanted / last sent
+            int eblOn = 2;   // the EBL level that is "on" (read at connect: Low 1, High 2, Medium 4; else High)
+            DateTime nextEblSend = DateTime.MinValue;
+            DateTime nextIris = DateTime.MinValue;
+            DateTime nextIni = DateTime.MinValue;
             int blackSinceTick = -1;
-            int dpRef = -1; DateTime nextRef = DateTime.MinValue;
-            DateTime nextCal = DateTime.MinValue; bool calDev = false;
-            DateTime dcNext = DateTime.MinValue;   // 1.18.0: the TITAN's dynamic contrast check
+            int dpRef = -1; DateTime nextRef = DateTime.MinValue;   // 2.244.20: the white's temperature our program on the Valerion has
+            DateTime nextCal = DateTime.MinValue; bool calDev = false;   // 2.244.19; calDev: the Valerion is chosen
             {   // left from a player that didn't get to put it back
                 string cw = Ini("CalDimWas", ""); int cv;
                 if (cw.Length > 1 && int.TryParse(cw.Substring(1), out cv) && cv > 0) { calWasV = cw[0] == 'V'; calWas = cv; TitanLaser.Log("calibration: the laser dimming wasn't put back last time (" + cw + "): it will be"); }
             }
+            int appAuto = 0; DateTime appAutoNext = DateTime.MinValue;   // 2.246.0
+            bool pjOther = false;   // 2.265.0: "A different projector" was chosen (GreetProjector 2)
+            DateTime nextState = DateTime.MinValue;   // 2.165.2: the loop's state, once a second while a film plays
             while (!closing && !laserEnd)
             {
                 try
                 {
-                    if (DateTime.Now >= nextIni) { nextIni = DateTime.Now.AddMilliseconds(500); titan = LaserMode() == 1 || LaserVp(); capF = CapFiles(); bool vDev = LaserDevice() == 1; dplus = EblPlus(); calDev = vDev; dble = !vDev ? (DbleCut() || DbleDark()) : (EblCutUsed() || EblDarkUsed()); LaserApp.On = vDev ? dplus || dpIsOn || dpTaking : Ini("LaserApp", "0") == "1"; LaserApp.Key = Ini(vDev ? "LaserAppKeyV" : "LaserAppKey", ""); eblCustom = vDev && EblCustom() && !dplus; eblSig = EblValSig(); }   // 1.15.0: + the Valerion's EBL, the laser app   // 1.9.0: either switch
-                    pjUsed = titan || dble || eblCustom || dplus || TitanLaser.Ready;
-                    bool calNow = calWant || (calWas >= 0 && calWasV == calDev);   // 1.16.0: a calibration: nothing of ours dims or switches the laser
-                    if (calNow) { titan = dble = dplus = eblCustom = false; }
+                    if (DateTime.Now >= nextIni) { nextIni = DateTime.Now.AddMilliseconds(500); bool vDev = LaserDevice() == 1; LaserApp.On = vDev ? DblePlus() || dpIsOn || dpTaking : Ini("LaserApp", "0") == "1"; LaserApp.Key = Ini(vDev ? "LaserAppKeyV" : "LaserAppKey", ""); titan = LaserMode() == 1; dble = LaserDevice() == 0 ? (DbleCutUsed() || DbleDarkUsed()) : (EblCutUsed() || EblDarkUsed()); dbleSaved = LaserDevice() == 0 && (DbleCut() || DbleDark()); iris = IrisDark() > 0 && LaserDevice() == 0; dplus = DblePlus();   // 2.232.0: the laser app   // 2.234.2: these were inside the comment since 2.232.0
+                        eblCustom = vDev && EblCustom() && !dplus; eblSig = EblValSig();   // 2.201.0
+                        calDev = vDev;
+                        titan = LaserMode() == 1 || LaserVp(); capF = CapFiles();   // public 1.9.0 / 1.14.0: either switch
+                        pjOther = Ini("GreetProjector", "0") == "2";   // 2.265.0
+                    }   // 2.168.4: either switch   // the ini, twice a second
+                    bool calNow = calWant || (calWas >= 0 && calWasV == calDev);   // 2.244.19: a calibration: nothing of ours dims or switches the laser
+                    if (calNow) { titan = dble = dbleSaved = iris = dplus = eblCustom = false; }
                     // the gate: a film playing, not paused, nothing over it
-                    laserGateOpen = titan && ((playing != null && LaserMode() == 1) || (capturing && (capF ? LaserMode() == 1 : LaserVp()))) && !paused && !OverlayWanted();   // 1.14.0: This PC: the files' switch   // 1.9.0: + Video Processor, separate switches
-                    if ((titan || dble || eblCustom || dplus || laserIsOff || lightDoubt || calNow) && !TitanLaser.Ready && !laserBusy && DateTime.Now >= nextOpen)   // 1.11.0: + DBLE off at cuts
+                    // public 1.14.0 / 1.9.0: films use Laser off on black; capture uses it with Capture sound This PC, and the Video Processor's own switch with Receiver
+                    laserGateOpen = titan && ((playing != null && LaserMode() == 1) || (capturing && (capF ? LaserMode() == 1 : LaserVp()))) && !FilmHeld();
+                    if ((titan || dble || iris || eblCustom || dplus || laserIsOff || lightDoubt || calNow) && !TitanLaser.Ready && !pjOther && DateTime.Now >= nextOpen)   // 2.265.0: a different projector: nothing to connect to   // 2.169.0: + DBLE off at cuts   // 2.177.0: + iris in dark scenes
                     {
                         nextOpen = DateTime.Now.AddSeconds(15);
-                        laserBusy = true;
-                        try { string why = TitanEnsure(s2 => { }); TitanLaser.Log(why == null ? "connected" : "not connected: " + why); valAppUp = false; valMax = 0; if (why != null && dplus) dpWhy = 2; }
-                        finally { laserBusy = false; }
+                        if (!laserBusy)   // 2.168.7: remembered address, else search (a search or test already running does it)
+                        {
+                            string why;
+                            laserBusy = true; try { why = LaserEnsure(adb, s2 => { }); } finally { laserBusy = false; }
+                            TitanLaser.Log(why == null ? "connected" : "not connected: " + why);
+                            valAppUp = false;   // 2.244.17
+                            valMax = 0;   // looked at again after every connection
+                            if (why != null && dplus) dpWhy = 2;
+                        }
                     }
                     if (acc == null && DateTime.Now >= nextMap)
                     {
                         nextMap = DateTime.Now.AddSeconds(2);
-                        try { map = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting("Local\\ClipGuard_laser_v1", System.IO.MemoryMappedFiles.MemoryMappedFileRights.Read); acc = map.CreateViewAccessor(0, 512, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read); }   // 1.16.0: 512 (the switch plan, EBL+'s levels)
+                        try { map = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting("Local\\ClipGuard_laser_v1", System.IO.MemoryMappedFiles.MemoryMappedFileRights.Read); acc = map.CreateViewAccessor(0, 512, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read); }   // 2.233.0: 128 (DBLE 2.0, words 20-24); 2.234.3: 512 (its frames ahead)
                         catch (Exception) { acc = null; }
                     }
+                    bool wantOff = false, black = false;
                     int frame = 0, peak = -1, rWant = -9, rAge = -1, rMagic = 0;
-                    int rDble = 0;   // 1.11.0: the renderer's DBLE state for the shown frame (1 = off)
-                    long rQms = 0; int rFrUs = 0, rPlanShown = -1; int[] rPlan = new int[23];   // 1.15.0: the renderer's moment (QPC ms), frame length (us), shown frame, and its switch plan
-                    int rAimUs = int.MinValue;   // from the renderer's moment to the refresh the shown frame comes up on (us; MinValue = not known)
+                    int rDble = 0;   // 2.169.0: the renderer's DBLE state for the shown frame (1 = off)
+                    int rIris = 0;   // 2.177.0: the renderer's iris state for the shown frame (1 = closed)
+                    int rLvReal = -1, rLvModel = -1;
+                    int rAimUs = int.MinValue;   // 2.244.9: from the renderer's moment to the refresh the shown frame comes up on (us; MinValue = not known)
+                    long rQms = 0; int rFrUs = 0, rPlanShown = -1; int[] rPlan = new int[23];   // 2.240.4: 23 frames (was 13)   // 2.238.0: the renderer's moment (QPC ms), frame length (us), shown frame, and its switch plan
                     if (acc != null)
                     {
                         rMagic = acc.ReadInt32(0);
@@ -1389,13 +1666,15 @@ namespace ClipGuard
                             rWant = acc.ReadInt32(4); rAge = unchecked(Environment.TickCount - tick);
                             frame = acc.ReadInt32(8); peak = acc.ReadInt32(16);
                             rDble = acc.ReadInt32(28);
-                            rQms = ((long)acc.ReadInt32(104) << 32) | (uint)acc.ReadInt32(100); rFrUs = acc.ReadInt32(108);   // 1.16.0: the renderer's new places
-                            rAimUs = acc.ReadInt32(84) == 1 ? acc.ReadInt32(80) : int.MinValue;
+                            rIris = acc.ReadInt32(36);
+                            rLvReal = acc.ReadInt32(44); rLvModel = acc.ReadInt32(48);   // 2.178.0: the banner's DBLE level (real) and ClipGuard's own, x10
+                            rQms = ((long)acc.ReadInt32(104) << 32) | (uint)acc.ReadInt32(100); rFrUs = acc.ReadInt32(108);   // 2.238.0
+                            rAimUs = acc.ReadInt32(84) == 1 ? acc.ReadInt32(80) : int.MinValue;   // 2.244.9
                             for (int j = 0; j < 23; j++) rPlan[j] = acc.ReadInt32(416 + 4 * j);
-                            rPlanShown = acc.ReadInt32(508);
-                            // the renderer's real hold, ms; the sound follows it
+                            rPlanShown = acc.ReadInt32(508);   // 2.240.4: [127] (was [117])
+                            // 2.167.0: the renderer's real hold, ms; the sound follows it
                             int hold = acc.ReadInt32(24);
-                            if (playing != null && rAge >= 0 && rAge < 2000 && hold >= 0 && hold <= 5000 && Math.Abs(hold - rendererHoldMs) >= 5)   // 1.16.1: was 2000: 48 frames at 23.976 fps are 2002 ms, so after a 0 the sound stayed 2 s early
+                            if (playing != null && rAge >= 0 && rAge < 2000 && hold >= 0 && hold <= 5000 && Math.Abs(hold - rendererHoldMs) >= 5)   // 2.244.22: was 2000: 48 frames at 23.976 fps are 2002 ms, so after a 0 the sound stayed 2 s early
                             {
                                 rendererHoldMs = hold;
                                 TitanLaser.Log("renderer hold now " + hold + " ms: the sound follows");
@@ -1403,28 +1682,37 @@ namespace ClipGuard
                             }
                         }
                     }
-                    bool wantOff = laserGateOpen && rMagic == 0x4C415352 && rAge >= 0 && rAge < 500 && rWant == 1;
-                    if (!wantOff) blackSinceTick = -1;
+                    if (laserGateOpen && rMagic == 0x4C415352) black = rAge >= 0 && rAge < 500 && rWant == 1;
+                    // 2.166.0: the renderer times off and on itself (early by the call times); followed at once
+                    if (!black) blackSinceTick = -1;
                     else if (blackSinceTick == -1) blackSinceTick = Environment.TickCount;
-                    // 1.11.0: DBLE off at cuts: followed while a film plays with nothing over it; on again for pause, menus and stop
-                    bool wantDbleOff = dble && !dpIsOn && !dpTaking && (playing != null || (capturing && capF)) && !paused && !OverlayWanted() && rMagic == 0x4C415352 && rAge >= 0 && rAge < 500 && rDble == 1;
-                    if ((titan || dble || eblCustom || dplus) && (playing != null || capturing) && DateTime.Now >= nextState)
+                    wantOff = black;
+                    // 2.169.0: DBLE off at cuts: followed while a film plays with nothing over it; on again for pause, menus and stop
+                    bool wantDbleOff = dble && !dpIsOn && !dpTaking && (playing != null || (capturing && capF)) && !FilmHeld() && rMagic == 0x4C415352 && rAge >= 0 && rAge < 500 && rDble == 1;   // public 1.14.0: Receiver capture: DBLE left alone
+                    // 2.233.0: DBLE 2.0 drives the laser while a film plays with nothing over it and the renderer works it out;
+                    // DBLE is off for exactly that time (DBLE off at cuts / only in dark scenes don't switch the projector then)
+                    // 2.235.0: paused, it keeps going on the paused frame (also with the F7 menu up); the renderer draws a paused
+                    // frame less often, so its answer may be up to 3 s old then
+                    if ((titan || dble || iris || eblCustom || dplus) && (playing != null || capturing || laserGrey) && DateTime.Now >= nextState)   // 2.168.4: + Video Processor
                     {
                         nextState = DateTime.Now.AddSeconds(1);
                         TitanLaser.Log(string.Format(CultureInfo.InvariantCulture,
-                            "loop: sound " + (sentDelay == int.MinValue ? "-" : sentDelay.ToString(CultureInfo.InvariantCulture)) + " ms for a picture held " + rendererHoldMs + " ms, gate {0} (paused {1}, overlay {2}), adb {3}, renderer {4}, want {5}, age {6} ms, frame {7}, peak {8}, off wanted for {9} ms, on / off early {10}, light {11}",
+                            "loop: sound " + (sentDelay == int.MinValue ? "-" : sentDelay.ToString(CultureInfo.InvariantCulture)) + " ms for a picture held " + rendererHoldMs + " ms, gate {0} (paused {1}, overlay {2}), adb {3}, renderer {4}, want {5}, age {6} ms, frame {7}, peak {8}, off wanted for {9} ms, on / off early {10}, light {11}"
+                            ,
                             laserGateOpen ? "open" : "closed", paused, OverlayWanted(), TitanLaser.Ready ? "ready" : "not ready",
                             acc == null ? "not found" : (rMagic == 0x4C415352 ? "ok" : "no data"), rWant, rAge, frame, peak,
-                            blackSinceTick == -1 ? 0 : unchecked(Environment.TickCount - blackSinceTick), LaserOnFrames() + " / " + (capturing ? LaserOffVp() : LaserOffFramesMp()) + " frames", laserIsOff ? "OFF" : "on") + (capturing ? " (Video Processor)" : "")
+                            blackSinceTick == -1 ? 0 : unchecked(Environment.TickCount - blackSinceTick), LaserOnFrames() + " / " + LaserOffSet() + " frames", laserIsOff ? "OFF" : "on")
                             + (dble ? (TitanLaser.Valerion ? ", EBL " : ", DBLE ") + (dbleIsOff ? "OFF" : "on") + " (renderer wants " + (rDble == 1 ? "off" : "on") + ")" : "")
-                            + (dplus ? string.Format(CultureInfo.InvariantCulture, ", EBL+ {0}, laser {1:0.0}%, currents {2}/{3}/{4}, {5:0.00} C (corrected at {6:0.00} C)", dpIsOn ? "holds" : dpTaking ? "starting" : "doesn't hold (" + dpWhy + ")", dpLevel / 655.35, (dpCur >> 20) & 1023, (dpCur >> 10) & 1023, dpCur & 1023, (dpTemp >> 16) / 100.0, (dpTemp & 0xFFFF) / 100.0) : ""));
+                            + (iris ? ", iris " + (irisIsClosed ? "F7.0" : "open") + " (normal " + irisNormal + ", renderer wants " + (rIris == 1 ? "closed" : "open") + ")" : "")
+                            + string.Format(CultureInfo.InvariantCulture, ", DBLE level real {0} / ClipGuard's own {1}", rLvReal < 0 ? "-" : (rLvReal / 10.0).ToString("0.0", CultureInfo.InvariantCulture), rLvModel < 0 ? "-" : (rLvModel / 10.0).ToString("0.0", CultureInfo.InvariantCulture))
+                            + (dplus ? string.Format(CultureInfo.InvariantCulture, ", DBLE+ {0}, laser {1:0.0}%, currents {2}/{3}/{4}, {5:0.00} C (corrected at {6:0.00} C)", dpIsOn ? "holds" : dpTaking ? "starting" : "doesn't hold (" + dpWhy + ")", dpLevel / 655.35, (dpCur >> 20) & 1023, (dpCur >> 10) & 1023, dpCur & 1023, (dpTemp >> 16) / 100.0, (dpTemp & 0xFFFF) / 100.0) : ""));
                     }
-                    // 1.15.0: the switches sent ahead to the laser app (LaserQueue): while a film plays with nothing over it, laser
-                    // off on black and DBLE follow the renderer's plan for the shown frame and the 12 after it; anything else
-                    // (pause, menus, stop, the app not answering) goes the usual way below, at once
+                    // 2.238.0: the switches sent ahead to the laser app (LaserQueue): while a film plays with nothing over it, laser
+                    // off on black, DBLE and the iris follow the renderer's plan for the shown frame and the 12 after it; anything
+                    // else (pause, menus, stop, the app not answering) goes the usual way below, at once
                     foreach (LaserQueue.Item it in LaserQueue.TakeResults())
                     {
-                        if (it.Kind >= 3)
+                        if (it.Kind >= 3)   // 2.244.0: DBLE+: 3 take the laser, 4 a level, 5 its state (once a second)
                         {
                             int cur, temp;
                             if (it.Ok)
@@ -1432,25 +1720,50 @@ namespace ClipGuard
                                 dpHeard = DateTime.Now; TitanLaser.LastPath = 1; TitanLaser.LastQueued = true;
                                 if (DpNow(it.Answer, out cur, out temp))
                                 {
-                                    if ((temp & 0xFFFF) != (dpTemp & 0xFFFF) || it.Kind == 3) TitanLaser.Log(string.Format(CultureInfo.InvariantCulture, "EBL+: colours corrected at {0:0.00} C, currents {1}/{2}/{3}", (temp & 0xFFFF) / 100.0, (cur >> 20) & 1023, (cur >> 10) & 1023, cur & 1023));
+                                    if ((temp & 0xFFFF) != (dpTemp & 0xFFFF) || it.Kind == 3) TitanLaser.Log(string.Format(CultureInfo.InvariantCulture, "DBLE+: colours corrected at {0:0.00} C, currents {1}/{2}/{3}", (temp & 0xFFFF) / 100.0, (cur >> 20) & 1023, (cur >> 10) & 1023, cur & 1023));
                                     dpCur = cur; dpTemp = temp;
                                 }
                                 DpChecked(it.Answer, it.Kind == 3);
-                                if (it.Kind == 4) dpLevel = it.Share;
-                                if (it.Kind == 3) { dpTaking = false; dpIsOn = true; dbleIsOff = true; eblSent = ""; dpWhy = 0; dpLevel = 65535; dpQ.Clear(); dpNextAsk = DateTime.MinValue; TitanLaser.Log("EBL+: holds the laser: " + it.Answer); }
+                                if (!TitanLaser.Valerion) DpIris(it.Answer, it.Kind == 3);
+                                if (it.Kind == 4)
+                                {
+                                    {   // 2.250.8: the app's answer: started this many ms after due, set after this many us
+                                        string[] aq = it.Answer.Split(' '); double alate, aus;
+                                        DpTrace.Add('A', it.Frame, -1, it.Share,
+                                            double.NaN,
+                                            aq.Length > 1 && double.TryParse(aq[1], NumberStyles.Float, CultureInfo.InvariantCulture, out alate) ? alate : double.NaN,
+                                            aq.Length > 2 && double.TryParse(aq[2], NumberStyles.Float, CultureInfo.InvariantCulture, out aus) && aus > 0 ? aus / 1000.0 : double.NaN);
+                                    }
+                                    if (laserGrey && dpLevel > 0 && it.Share > 0 && Math.Abs(Math.Log((double)it.Share / dpLevel)) > 0.2)   // 2.244.10: the grey laser test's jumps: when the laser really got them
+                                    {
+                                        string[] lq = it.Answer.Split(' '); int lus;
+                                        TitanLaser.Log(string.Format(CultureInfo.InvariantCulture, "grey laser test: frame {0}: laser {1:0}% -> {2:0}% started {3} ms after it was due, set after {4}",
+                                            it.Frame, dpLevel / 655.35, it.Share / 655.35, lq.Length > 1 ? lq[1] : "?", lq.Length > 2 && int.TryParse(lq[2], out lus) && lus > 0 ? (lus / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + " ms" : "? (laser app 2.9.4 needed)"));
+                                    }
+                                    dpLevel = it.Share;
+                                }
+                                if (it.Kind == 3) { dpTaking = false; dpIsOn = true; dbleIsOff = true; eblSent = ""; dpWhy = 0; dpLevel = 65535; dpQ.Clear(); dpNextAsk = DateTime.MinValue; TitanLaser.Log("DBLE+: the laser app holds the laser: " + it.Answer); }
                                 continue;
                             }
                             TitanLaser.Log(LaserQueue.KindName(it.Kind, it.State) + " NOT made: " + it.Answer);
                             bool gone = it.Answer.StartsWith("ERR not holding") || it.Answer == "connection closed";
-                            if (it.Answer == "connection closed") valAppUp = false;
-                            if (it.Kind == 3) { dpTaking = false; dpWhy = it.Answer == "connection closed" ? 1 : it.Answer.IndexOf("not set") >= 0 ? 5 : it.Answer.IndexOf("too hot") >= 0 ? 6 : 4; dpNextTry = DateTime.Now.AddSeconds(10); dpGone = DateTime.Now.AddSeconds(it.Answer == "connection closed" ? 8 : 0); }
+                            if (it.Answer == "connection closed") valAppUp = false;   // 2.244.17: started again if it doesn't answer
+                            if (it.Kind == 3) { dpTaking = false; dpWhy = it.Answer == "connection closed" ? 1 : it.Answer.IndexOf("setcurrent") >= 0 ? 5 : it.Answer.IndexOf("too hot") >= 0 ? 6 : 4; dpNextTry = DateTime.Now.AddSeconds(10); dpGone = DateTime.Now.AddSeconds(it.Answer == "connection closed" ? 8 : 0); }
                             else if (gone && dpIsOn) { dpIsOn = false; dpWhy = 1; dbleIsOff = false; dpNextTry = DateTime.Now.AddMilliseconds(300); dpGone = DateTime.Now.AddSeconds(6); }   // the app puts stock back by itself (5 s); asked again at once
-                            else if (it.Kind == 4) { LaserQueue.CancelAll(null, true); dpQ.Clear(); dpNextLevel = DateTime.Now.AddMilliseconds(200); }   // a level not set: sent again below
+                            else if (it.Kind == 6) { irIris = -1; irNext = DateTime.Now.AddSeconds(1); }   // the white not taken: again
+                            else if (it.Kind == 4) { DpTrace.Add('N', it.Frame, -1, it.Share, double.NaN, double.NaN, double.NaN); LaserQueue.CancelAll(null, true); dpQ.Clear(); dpNextLevel = DateTime.Now.AddMilliseconds(200); }   // a level not set: sent again below   // 2.250.8: traced
                             continue;
                         }
                         TitanLaser.Log(string.Format(CultureInfo.InvariantCulture, "{0} for frame {1} {2}: {3}", LaserQueue.KindName(it.Kind, it.State), it.Frame, it.Ok ? "made" : "NOT made", it.Answer));
-                        if (!it.Ok) { if (it.Kind == 0) lightDoubt = true; continue; }   // it may have been made all the same
-                        if (it.Kind == 0) { laserIsOff = it.State; lightDoubt = false; } else dbleIsOff = it.State;
+                        if (!it.Ok) { if (it.Kind == 0) lightDoubt = true; continue; }   // 2.244.7: it may have been made all the same
+                        if (it.Kind == 0) { laserIsOff = it.State; lightDoubt = false; }
+                        else if (it.Kind == 1) dbleIsOff = it.State;
+                        else
+                        {
+                            irisIsClosed = it.State;
+                            if (it.State) irisClosedN = irisClosedN + 1; else irisOpenedN = irisOpenedN + 1;
+                            if (IsHandleCreated) { try { BeginInvoke(new Action(PublishView)); } catch (Exception) { } }
+                        }
                     }
                     if (rPlanShown >= 0 && lastPlanShown >= 0 && (rPlanShown < lastPlanShown - 2 || rPlanShown > lastPlanShown + 240))
                     {
@@ -1458,86 +1771,99 @@ namespace ClipGuard
                         dpQ.Clear();
                     }
                     if (rPlanShown >= 0) lastPlanShown = rPlanShown;
-                    bool planBase = TitanLaser.Ready && !TitanLaser.Valerion && LaserApp.On && !paused && !OverlayWanted()
+                    bool planOk = TitanLaser.Ready && !TitanLaser.Valerion && LaserApp.On && (playing != null || capturing) && !FilmHeld()
                         && rMagic == 0x4C415352 && rAge >= 0 && rAge < 500 && rPlanShown >= 0 && rFrUs > 0 && rQms > 0 && LaserQueue.Usable;
                     double planNow = 0;
-                    if (planBase && !LaserApp.AppNow(out planNow)) planBase = false;
-                    bool planLight = planBase && laserGateOpen, planDble = planBase && dble && dbleSynced && !dpIsOn && !dpTaking && DateTime.Now >= dpGone && (playing != null || (capturing && capF));
-                    // EBL+: the program takes the laser as soon as it answers, and keeps it: menus, pause and stops
+                    if (planOk && !LaserApp.AppNow(out planNow)) planOk = false;
+                    if (!planOk) { if (LaserQueue.Snapshot().Count > 0) LaserQueue.CancelAll(FilmHeld() ? "paused or a menu is up" : "not sent ahead now"); }
+                    bool planLight = planOk && titan && laserGateOpen, planDble = planOk && dble && dbleSynced && !dpIsOn && !dpTaking && DateTime.Now >= dpGone && (playing != null || (capturing && capF)), planIris = planOk && iris && irisNormal >= 0;
+                    // 2.244.0: DBLE+: the laser app takes the laser as soon as it answers, and keeps it: menus, pause and stops
                     // included. Once a second its state is asked for (it gives the laser back by itself after 5 s without a word)
-                    bool dpWant = dplus && !dpStop && TitanLaser.Valerion;
+                    bool dpWant = dplus && !dpStop && !laserAppRun && TitanLaser.Valerion == (LaserDevice() == 1);   // 2.244.17: either projector, the one connected
                     double dpNowMs = 0;
-                    if (dpWant && valMax == 2) dpWhy = 3;   // not a VisionMaster Max
+                    // 2.246.0: the TITAN's laser app older than the one in
+                    // the player folder: replaced by itself, as Right on its row does. Never with something playing; up to 3 tries a start.
+                    if (appAuto < 3 && !dpStop && !laserAppRun && DateTime.Now >= appAutoNext && LaserDevice() == 0 && TitanLaser.Ready && !TitanLaser.Valerion && LaserApp.On && playing == null && !capturing && !laserGrey && !calNow && LaserApp.AppNow(out dpNowMs))
+                    {
+                        appAutoNext = DateTime.Now.AddSeconds(60);
+                        if (LaserApp.Version >= LaserApp.Bundled) appAuto = 3;   // up to date
+                        else { appAuto++; TitanLaser.Log("Laser app: version " + LaserApp.Version + " on the projector, " + LaserApp.Bundled + " here: it is updated by itself (try " + appAuto + ")"); LaserAppKey(1); dpWant = false; }
+                    }
+                    // public 1.17.0 / 2.0.0: EBL+'s numbers were measured on a VisionMaster Max, so on a Valerion it only runs when the
+                    // projector has the same laser table (read only). 7 = another table: EBL+ stays off; 4 = not read yet
+                    if (dpWant && TitanLaser.Valerion && valMax == 0 && TitanLaser.Ready && DateTime.Now >= dpNextTry)
+                    {
+                        valMax = TitanLaser.MaxTable();
+                        if (valMax == 0) { dpWhy = 4; dpNextTry = DateTime.Now.AddSeconds(15); }
+                    }
+                    if (dpWant && TitanLaser.Valerion && valMax != 1) { if (valMax == 2) dpWhy = 7; }
+                    else
+                    if (dpWant && !LaserApp.On) dpWhy = 3;   // not installed
                     else if (dpWant && !dpIsOn && !dpTaking && TitanLaser.Ready && DateTime.Now >= dpNextTry)
                     {
                         dpNextTry = DateTime.Now.AddSeconds(2);
-                        if (valMax == 0) { valMax = TitanLaser.MaxTable(); if (valMax == 0) { dpWhy = 4; dpNextTry = DateTime.Now.AddSeconds(15); } }
-                        if (valMax != 1) { }
-                        else {
-                        if (!valAppUp && LaserApp.Ping() != null)
+                        if (TitanLaser.Valerion && !valAppUp && LaserApp.Ping() != null)   // 2.244.17: still there from before: used as it is
                         {
                             string vw = ValAppStart();
                             TitanLaser.Log("EBL+: our program on the Valerion: " + (vw == null ? "started" : "didn't start: " + vw));
                             if (vw != null) { dpWhy = 1; dpNextTry = DateTime.Now.AddSeconds(15); }
                             else valAppUp = true;
                         }
-                        else valAppUp = true;
-                        if (!valAppUp) { }
+                        else valAppUp = TitanLaser.Valerion;
+                        if (TitanLaser.Valerion && !valAppUp) { }
                         else if (!LaserApp.AppNow(out dpNowMs)) { dpWhy = 1; valAppUp = false; }
-                        else if (LaserApp.Version < 105) { dpWhy = 1; LaserApp.Quit(); valAppUp = false; }   // 1.18.0: 104 (the lead eases in): an older one is replaced   // 1.20.0: 105 (the colour corrections, 16x / 20x)
-                        else if (!DpStart(dpRef = lutTemp)) { dpWhy = 1; dpRef = -1; }
-                        else if (!DpDeepSend()) { dpWhy = 1; }   // 1.20.0
-                        else if (LaserQueue.Send(3, -1, true, dpNowMs, 'p', 1, new int[0]) != null) { dpTaking = true; dpWhy = 0; dpHeard = DateTime.Now; TitanLaser.Log("EBL+: the program was asked to take the laser"); }
+                        else if (LaserApp.Version < (TitanLaser.Valerion ? 108 : (DpDeep() > 12 ? 28 : 22))) { dpWhy = 3; if (TitanLaser.Valerion) LaserApp.Quit(); valAppUp = false; }   // 2.255.0: the Valerion's 105 (saves nothing there; 104 did)   // 2.258.0: 106 (16x / 20x, twelve factors)   // 2.257.0: 16x / 20x need the TITAN's app 28 (27 sends nothing under 12x: the lift would not match the laser)   // 2.244.20: an older one of ours still running there: ended, the next try starts this one
+                        else if (TitanLaser.Valerion && !DpRefSend(dpRef = lutTemp)) { dpWhy = 1; dpRef = -1; }     // 2.244.15: 2.9.7: the metered colours, down to 12x (an older one stops at 8x while the lift goes on)   // 2.244.17: the Valerion's starts at 101
+                        else if (!DpDeepSend()) { dpWhy = 1; }   // 2.255.0: the Deep dimming color correction kept here goes to the program before every take
+                        else if (LaserQueue.Send(3, -1, true, dpNowMs, 'p', 1, new int[0]) != null) { dpTaking = true; dpWhy = 0; dpHeard = DateTime.Now; TitanLaser.Log("DBLE+: the laser app was asked to take the laser"); }
                         else dpWhy = 1;
-                        }
                     }
                     else if (!dpWant && dpIsOn)
                     {
-                        LaserQueue.CancelAll("EBL+ lets go", true);
+                        LaserQueue.CancelAll("DBLE+ lets go", true);
                         double cms; int[] crep;
                         string a = LaserApp.Call('p', 0, new int[0], out cms, out crep);
-                        TitanLaser.Log("EBL+: the laser given back: " + (a ?? "the program didn't answer; it does it by itself after 5 s"));
-                        if (a == null) dpGone = DateTime.Now.AddSeconds(6);
-                        dpIsOn = false; dbleIsOff = false; dbleSynced = false; dpQ.Clear();
+                        TitanLaser.Log("DBLE+: the laser given back: " + (a ?? "the app didn't answer; it does it by itself after 5 s"));
+                        if (a == null) dpGone = DateTime.Now.AddSeconds(6);   // 2.244.19: DBLE / EBL isn't switched before that
+                        dpIsOn = false; dbleIsOff = false; dbleSynced = true; dpQ.Clear();
                     }
-                    if (dpIsOn && dpRef != lutTemp && DateTime.Now >= nextRef) { nextRef = DateTime.Now.AddSeconds(2); int rt = lutTemp; if (DpRefSend(rt)) dpRef = rt; }   // another LUT
+                    if (dpIsOn && TitanLaser.Valerion && dpRef != lutTemp && DateTime.Now >= nextRef) { nextRef = DateTime.Now.AddSeconds(2); int rt = lutTemp; if (DpRefSend(rt)) dpRef = rt; }   // another LUT
                     if (!dpWant) dpWhy = 0;
                     if (dpIsOn && (DateTime.Now - dpHeard).TotalSeconds > 4)   // nothing back for 4 s: the connection is dead
                     {
-                        TitanLaser.Log("EBL+: no answer from the program for 4 s");
+                        TitanLaser.Log("DBLE+: no answer from the laser app for 4 s");
                         LaserQueue.CloseNow(); dpIsOn = false; dpWhy = 1; dbleIsOff = false; dpNextTry = DateTime.Now.AddMilliseconds(300); dpGone = DateTime.Now.AddSeconds(6);
                     }
-                    else if (dpTaking && (DateTime.Now - dpHeard).TotalSeconds > 16)
+                    else if (dpTaking && (DateTime.Now - dpHeard).TotalSeconds > 16)   // taking it is about 7 s (app 2.9.6: the fresh start)
                     {
-                        TitanLaser.Log("EBL+: no answer to taking the laser for 16 s");
+                        TitanLaser.Log("DBLE+: no answer to taking the laser for 16 s");
                         LaserQueue.CloseNow(); dpTaking = false; dpWhy = 1; dpNextTry = DateTime.Now.AddSeconds(10); dpGone = DateTime.Now.AddSeconds(8);
                     }
                     if (dpIsOn && DateTime.Now >= dpNextAsk && LaserApp.AppNow(out dpNowMs)) { dpNextAsk = DateTime.Now.AddSeconds(1); LaserQueue.Send(5, -1, true, dpNowMs, 'p', 2, new int[0]); }
                     {   // ViewShared.dpOn / dpWhy / dpTemp / dpCur for the renderer
-                        bool held = playing != null && paused;
+                        bool held = (playing != null || laserGrey) && paused;
                         int st = (dpIsOn ? (PanelUp() ? 2 : 1) : dpTaking ? 3 : 0) | (held ? 16 : 0), why = dpIsOn || dpTaking ? 0 : dpWhy;
+                        tabSt = st; tabWhy = why; tabCur = dpCur; tabTemp = dpTemp;   // 2.266.0: for the tablet app
                         if (viewAcc != null && (st != dpStateSent || why != dpWhySent || dpCur != dpCurSent || dpTemp != dpTempSent))
                         {
                             try
                             {
                                 bool redraw = held && (st & 15) != (dpStateSent & 15);
-                                viewAcc.Write(596, why); viewAcc.Write(600, dpTemp); viewAcc.Write(604, dpCur); viewAcc.Write(592, st);
+                                viewAcc.Write(696, why); viewAcc.Write(700, dpTemp); viewAcc.Write(704, dpCur); viewAcc.Write(692, st);
                                 dpStateSent = st; dpWhySent = why; dpCurSent = dpCur; dpTempSent = dpTemp;
                                 if (redraw && IsHandleCreated) BeginInvoke(new Action(() => UnpluggedSettings.Redraw()));   // paused: the picture's lift follows at once
                             }
                             catch (Exception) { }
                         }
                     }
-                    foreach (LaserQueue.Item it in LaserQueue.Snapshot())
-                        if (!it.Cancelled && ((it.Kind == 0 && !planLight) || (it.Kind == 1 && !planDble))) LaserQueue.Cancel(it, paused || OverlayWanted() ? "paused or a menu is up" : "not sent ahead now");
-                    if (planBase)
+                    if (planOk)
                     {
                         double qNow = LaserQueue.QpcNow(), frMs = rFrUs / 1000.0;
-                        for (int k = 0; k < 2; k++)
+                        for (int k = 0; k < 3; k++)
                         {
-                            if ((k == 0 && !planLight) || (k == 1 && !planDble)) continue;
+                            if ((k == 0 && !planLight) || (k == 1 && !planDble) || (k == 2 && !planIris)) continue;
                             int wantBit = 1 << k, knownBit = 8 << k;
-                            bool conf = k == 0 ? laserIsOff : dbleIsOff;
+                            bool conf = k == 0 ? laserIsOff : (k == 1 ? dbleIsOff : irisIsClosed);
                             List<LaserQueue.Item> pend = new List<LaserQueue.Item>();
                             foreach (LaserQueue.Item it in LaserQueue.Snapshot()) if (it.Kind == k && !it.Cancelled) pend.Add(it);
                             pend.Sort((a, b) => a.Frame.CompareTo(b.Frame));
@@ -1562,32 +1888,35 @@ namespace ClipGuard
                                     if (w2 == cur) continue;
                                     int ff = rPlanShown + jj;
                                     double due = jj == 0 ? planNow : planNow + (rQms + (ff - rPlanShown) * frMs - qNow);
+                                    if (k == 2 && due - lastIrisDue < 1000) break;   // at most one iris switch a second (as before)
                                     LaserQueue.Item sent = k == 0 ? LaserQueue.Send(0, ff, w2, due, 'd', 168, new[] { w2 ? 0 : 1, 1 })
-                                        : LaserQueue.Send(1, ff, w2, due, 'd', 172, new[] { w2 ? 0 : 1 });
+                                        : k == 1 ? LaserQueue.Send(1, ff, w2, due, 'd', 172, new[] { w2 ? 0 : 1 })
+                                        : LaserQueue.Send(2, ff, w2, due, 'g', 199, new[] { w2 ? 70 : irisNormal });
                                     if (sent == null) { failed = true; break; }
                                     TitanLaser.Log(string.Format(CultureInfo.InvariantCulture, "{0} for frame {1} sent ahead, due in {2:0} ms (switch {3})", LaserQueue.KindName(k, w2), ff, due - planNow, sent.Id));
+                                    if (k == 2) lastIrisDue = due;
                                     TitanLaser.LastPath = 1; TitanLaser.LastQueued = true;
                                     cur = w2;
                                 }
-                                if (failed) { if (k == 0) planLight = false; else planDble = false; }   // at once, the usual way
+                                if (failed) { if (k == 0) planLight = false; else if (k == 1) planDble = false; else planIris = false; }   // at once, the usual way
                                 break;
                             }
                         }
                     }
-                    // EBL+'s levels. While a film runs each frame's light share (EBL+'s rule, down to Deepest dimming) goes to the
-                    // app ahead, due at the frame's refresh + DpAfterMs, when it differs by 0.5% or more from the one before; a frame the
+                    // 2.244.0: DBLE+'s levels. While a film runs each frame's light share (DBLE 2.0's rule, down to Deepest dimming) goes to the
+                    // app ahead, due at the frame's refresh + DpAfterMs (2.244.9; LALD-DESIGN 3 and 10), when it differs by 0.5% or more from the one before; a frame the
                     // renderer changes after it was queued is queued again with the frames after it. Paused: the shown frame's own
                     // level. No film, or the renderer hasn't started on it: full.
-                    if (playing == null && !capturing) { dpLive = false; dpFilm = null; }
+                    if (playing == null && !capturing && !laserGrey) { dpLive = false; dpFilm = null; }
                     else if (!ReferenceEquals(playing, dpFilm)) { dpLive = false; dpFilm = playing; }
-                    if (rMagic == 0x4C415352 && rAge >= 0 && rAge < 500 && (playing != null || capturing)) dpLive = true;
+                    if (rMagic == 0x4C415352 && rAge >= 0 && rAge < 500 && (playing != null || capturing || laserGrey)) dpLive = true;
                     if (dpIsOn && DateTime.Now >= dpNextLevel && LaserApp.AppNow(out dpNowMs))
                     {
                         Func<int, int> shareOf = bits => (bits & 192) == 192 ? Math.Max(1, (bits >> 8) & 0xFFFF) : 65535;
                         Func<int, int, bool> same = (a, b) => a == b || (a != 65535 && Math.Abs(Math.Log((double)a / b)) < 0.005);
                         int last = dpLevel; long lastId = -1;   // the newest level on its way, else the one set
                         foreach (LaserQueue.Item it in LaserQueue.Snapshot()) if (it.Kind == 4 && !it.Cancelled && it.Id > lastId) { lastId = it.Id; last = it.Share; }
-                        bool runs = dpLive && rAge < 500 && !(playing != null && paused) && rPlanShown >= 0 && rFrUs > 0 && rQms > 0
+                        bool runs = dpLive && rAge < 500 && !((playing != null || laserGrey) && paused) && rPlanShown >= 0 && rFrUs > 0 && rQms > 0
                             && LaserQueue.QpcNow() - rQms < rFrUs * 3 / 1000.0;   // its moment is this frame's: not just after a pause or while the picture stands still
                         if (!runs)
                         {
@@ -1596,7 +1925,7 @@ namespace ClipGuard
                             {
                                 foreach (LaserQueue.Item it in LaserQueue.Snapshot()) if (it.Kind == 4 && !it.Cancelled) LaserQueue.Cancel(it, null);
                                 dpQ.Clear();
-                                LaserQueue.Send(4, rPlanShown, true, dpNowMs, 'p', 5, new[] { DpShareMicro(sh) }, sh);
+                                if (LaserQueue.Send(4, rPlanShown, true, dpNowMs, 'p', 5, new[] { DpShareMicro(sh) }, sh) != null) DpTrace.Add('S', rPlanShown, rPlanShown, sh, 0, double.NaN, double.NaN);   // 2.250.8
                             }
                         }
                         else
@@ -1620,45 +1949,47 @@ namespace ClipGuard
                                 }
                                 if (j > 0 && dpQ.TryGetValue(ff - 1, out had) && same(sh, had)) { dpQ[ff] = had; continue; }
                                 if (j == 0 && !changed && same(sh, last)) { dpQ[ff] = last; continue; }
-                                // from the refresh the frame really comes up on (frame lock, RIFE's wait in it), not from when it was
-                                // drawn. Not known: 20 ms after drawn.
+                                // 2.244.9: from the refresh the frame really comes up on (frame lock, RIFE's wait in it), not from when it was
+                                // drawn. DpAfterMs: the grey laser test of 15 Dec (LALD-DESIGN 10). Not known: as before, 20 ms after drawn.
                                 bool aim = rAimUs != int.MinValue && rAimUs > -100000 && rAimUs < 250000;
-                                double due = aim ? dpNowMs + (rQms + rAimUs / 1000.0 + j * frMs - qNow) + DpAfterMs : j == 0 ? dpNowMs : dpNowMs + (rQms + j * frMs - qNow) + 20;
+                                double due = aim ? dpNowMs + (rQms + rAimUs / 1000.0 + j * frMs - qNow) + DpAfter() + (laserGrey ? dpTestMs : 0) : j == 0 ? dpNowMs : dpNowMs + (rQms + j * frMs - qNow) + 20;
                                 if (LaserQueue.Send(4, ff, true, due, 'p', 5, new[] { DpShareMicro(sh) }, sh) == null) break;
+                                DpTrace.Add('S', ff, rPlanShown, sh, due - dpNowMs, double.NaN, double.NaN);   // 2.250.8
                                 dpQ[ff] = sh;
                             }
                         }
                     }
                     else dpQ.Clear();
-                    {   // 1.15.0: the banner's line: how the switches go and the last one's time
-                        int path = (TitanLaser.Valerion && !dplus) || !(titan || dble || dplus) ? 0 : TitanLaser.LastPath;
+                    {   // 2.238.0: the banner's line: how the switches go and the last one's time
+                        int path = (TitanLaser.Valerion && !dplus) || !(titan || dble || iris || dplus) ? 0 : TitanLaser.LastPath;
                         double ms = path == 1 && LaserQueue.NetMs >= 0 && TitanLaser.LastQueued ? LaserQueue.NetMs : TitanLaser.LastMs;
                         int ms10 = (int)Math.Round(Math.Max(0, ms) * 10);
-                        if ((path != appPathSent || Math.Abs(ms10 - appMsSent) >= 5) && viewAcc != null) { try { viewAcc.Write(584, path); viewAcc.Write(588, ms10); appPathSent = path; appMsSent = ms10; } catch (Exception) { } }
+                        if ((path != appPathSent || Math.Abs(ms10 - appMsSent) >= 5) && viewAcc != null) { try { viewAcc.Write(708, path); viewAcc.Write(712, ms10); appPathSent = path; appMsSent = ms10; } catch (Exception) { } }
                     }
-                    if (DateTime.Now >= dcNext) { dcNext = DateTime.Now.AddSeconds(5); TitanLaser.DynContrastKeep(); }   // 1.18.0: the TITAN's dynamic contrast stays off (read every 5 s, off again when on)
-                    // "on" counts only once it is answered; without an answer it is sent again a second later, after a new
+                    if (DateTime.Now >= dcNext) { dcNext = DateTime.Now.AddSeconds(5); TitanLaser.DynContrastKeep(); }   // 2.250.13: the TITAN's dynamic contrast stays off (read every 5 s, off again when on)
+                    if (DateTime.Now >= gmNext) { gmNext = DateTime.Now.AddSeconds(5); GameIniLoad(); TitanLaser.GameKeep(); }   // 2.269.0: Game mode keeps the film picture + Original frame rate
+                    // 2.244.7: "on" counts only once it is answered; without an answer it is sent again a second later, after a new
                     // connection too (before: it was taken as done, and the light could stay off)
                     if ((!planLight || lightDoubt) && (wantOff != laserIsOff || (!wantOff && lightDoubt)) && DateTime.Now >= nextLight
                         && (TitanLaser.Ready || (!wantOff && LaserApp.On && !TitanLaser.Valerion)))
                     {
                         if (TitanLaser.Set(wantOff, frame, peak)) { laserIsOff = wantOff; lightDoubt = false; }
                         else { lightDoubt = true; nextLight = DateTime.Now.AddSeconds(1); }
-                        if (LaserOnSet() < 0 && IsHandleCreated) { try { BeginInvoke(new Action(PublishView)); } catch (Exception) { } }   // Auto follows the measured times
+                        if (LaserOnSet() < 0 && IsHandleCreated) { try { BeginInvoke(new Action(PublishView)); } catch (Exception) { } }   // 2.166.0: Auto follows the measured times
                     }
-                    // while the light or DBLE is off, the app hears from us every second: after 5 s of
-                    // silence (the player crashed, the network is gone) it puts them back by itself. EBL+ asks every second anyway.
-                    if ((laserIsOff || lightDoubt || dbleIsOff || dpTaking) && !dpIsOn && LaserApp.On && !TitanLaser.Valerion && DateTime.Now >= nextBeat)
+                    // 2.244.7: while the light or DBLE is off or the iris closed, the app hears from us every second: after 5 s of
+                    // silence (the player crashed, the network is gone) it puts them back by itself. DBLE+ asks every second anyway.
+                    if ((laserIsOff || lightDoubt || dbleIsOff || irisIsClosed || dpTaking) && !dpIsOn && LaserApp.On && !TitanLaser.Valerion && DateTime.Now >= nextBeat)
                     {
                         nextBeat = DateTime.Now.AddSeconds(1);
                         if (!LaserQueue.Beat()) LaserApp.Beat();
                     }
-                    // 1.11.0: DBLE off at cuts, after the laser's own switch. A new connection starts by switching
+                    // 2.169.0: DBLE off at cuts, after the laser's own switch. A new connection starts by switching
                     // DBLE on once (it stays as it was left if the player closed with it off); a call with no answer
                     // is tried again a second later, so DBLE is never left off.
                     if (calNow)
-                    {
-                        // a calibration: DBLE / EBL off, read every 5 s (something else may put it on); afterwards as it was. Nothing is switched while EBL+ is still letting go.
+                    {   // 2.244.19: a calibration: DBLE / EBL off, read every 5 s (something else may put it on: the laser app does after a lost
+                        // connection); afterwards as it was. Nothing is switched while DBLE+ / EBL+ is still letting go.
                         bool cV = TitanLaser.Valerion;
                         if (!TitanLaser.Ready) { calOff = false; if (calWant) calWhy = "the projector isn't connected"; }
                         else if (DateTime.Now >= nextCal && !dpIsOn && !dpTaking && DateTime.Now >= dpGone && cV == calDev)
@@ -1699,12 +2030,12 @@ namespace ClipGuard
                             }
                             else nextCal = DateTime.Now.AddSeconds(1);
                         }
-                        CalDimState(cV);   // 1.18.0
+                        CalDimState(cV);   // 2.250.5
                     }
                     else if (!TitanLaser.Ready) { dbleSynced = false; eblSent = ""; }
-                    else if (TitanLaser.Valerion && DateTime.Now >= nextDble && !dpIsOn && !dpTaking && DateTime.Now >= dpGone)
+                    else if (TitanLaser.Valerion && DateTime.Now >= nextDble && !dpIsOn && !dpTaking && DateTime.Now >= dpGone)   // 2.244.17: EBL stays off while EBL+ holds
                     {
-                        // 1.15.0: the Valerion's EBL: off = high_dynamic 0, on = the level read at connect. After every
+                        // 2.201.0: the Valerion's EBL: off = high_dynamic 0, on = the level read at connect. After every
                         // switch on, and every 5 s while it is on, Custom EBL sends its values again (the projector puts
                         // its own back whenever it applies EBL itself). Custom EBL going off puts the level back once.
                         bool wantE = dble || eblCustom || eblSent.Length > 0;
@@ -1734,17 +2065,57 @@ namespace ClipGuard
                             else nextDble = DateTime.Now.AddSeconds(1);
                         }
                     }
-                    else if (!TitanLaser.Valerion && DateTime.Now >= nextDble && !dpIsOn && !dpTaking && DateTime.Now >= dpGone)
+                    else if (!TitanLaser.Valerion && DateTime.Now >= nextDble && !dpIsOn && !dpTaking && DateTime.Now >= dpGone)   // 2.244.0: DBLE stays off while DBLE+ holds
                     {
-                        if (dble && !dbleSynced)
+                        if ((dble || dbleSaved) && !dbleSynced)   // 2.244.2: dbleSaved: also while DBLE+ is on but doesn't hold, as before
                         {
                             if (TitanLaser.Dble(false, -1)) { dbleSynced = true; dbleIsOff = false; }
                             else nextDble = DateTime.Now.AddSeconds(1);
                         }
-                        else if (!planDble && wantDbleOff != dbleIsOff)   // with the setting off wantDbleOff is false: back on   // 1.15.0: unless sent ahead
+                        else if (!planDble && wantDbleOff != dbleIsOff)   // with the setting off wantDbleOff is false: back on   // 2.238.0: unless sent ahead
                         {
                             if (TitanLaser.Dble(wantDbleOff, frame)) dbleIsOff = wantDbleOff;
                             else nextDble = DateTime.Now.AddSeconds(1);
+                        }
+                    }
+                    // 2.177.0: iris in dark scenes. Only the iris is switched (GmTvManager 199), never the laser. The iris
+                    // as it is at the start of a film is read (200) and remembered; closed means F7.0, open means that
+                    // one again. Followed while a film plays; while paused it stays as it is; open again when the film
+                    // stops, on a seek, when the setting goes off and when the player closes.
+                    if (TitanLaser.Ready && !TitanLaser.Valerion && DateTime.Now >= nextIris)
+                    {
+                        if (irisNormal >= 0 && playing == null && !capturing && !irisIsClosed) irisNormal = -1;   // read again for the next film
+                        if (iris && irisNormal < 0 && (playing != null || capturing))
+                        {
+                            // 2.180.0: a new film: the banner's count starts again
+                            if (irisClosedN != 0 || irisOpenedN != 0) { irisClosedN = 0; irisOpenedN = 0; if (IsHandleCreated) { try { BeginInvoke(new Action(PublishView)); } catch (Exception) { } } }
+                            int v = TitanLaser.IrisRead();
+                            if (v == 70)
+                            {
+                                // left closed (the player was closed in a dark scene, or the menu has F7.0): the one remembered
+                                int was; if (!int.TryParse(Ini("IrisNormal", "40"), out was) || !TitanLaser.IrisOk(was) || was == 70) was = 40;
+                                irisNormal = was; irisIsClosed = true;
+                                TitanLaser.Log("iris in dark scenes: the iris reads F7.0 at the start; normal taken as " + was);
+                            }
+                            else if (TitanLaser.IrisOk(v)) { irisNormal = v; irisIsClosed = false; SetIni("IrisNormal", v.ToString(CultureInfo.InvariantCulture)); TitanLaser.Log("iris in dark scenes: normal iris reads " + v); }
+                            else { nextIris = DateTime.Now.AddSeconds(5); TitanLaser.Log("iris in dark scenes: the iris could not be read (" + v + "); not used"); }
+                        }
+                        else if (irisNormal >= 0)
+                        {
+                            bool wantClosed;
+                            if (!iris || (playing == null && !capturing)) wantClosed = false;
+                            else if (FilmHeld()) wantClosed = irisIsClosed;   // paused: as it is
+                            else wantClosed = rMagic == 0x4C415352 && rAge >= 0 && rAge < 500 && rIris == 1;
+                            if (!planIris && wantClosed != irisIsClosed)   // 2.238.0: unless sent ahead
+                            {
+                                if (TitanLaser.Iris(wantClosed ? 70 : irisNormal, frame))
+                                {
+                                    irisIsClosed = wantClosed;
+                                    if (wantClosed) irisClosedN = irisClosedN + 1; else irisOpenedN = irisOpenedN + 1;   // 2.180.0: for the banner
+                                    if (IsHandleCreated) { try { BeginInvoke(new Action(PublishView)); } catch (Exception) { } }
+                                }
+                                nextIris = DateTime.Now.AddSeconds(1);   // at most one iris switch a second (also after a call with no answer)
+                            }
                         }
                     }
                 }
@@ -1753,7 +2124,7 @@ namespace ClipGuard
             }
         }
         // On close, once, from Quit: the windows are hidden, then the loop stops, then everything we switched goes back.
-        // before, this ran only when the window itself closed, which Quit's exit never let happen, and the loop could still
+        // 2.244.7: before, this ran only when the window itself closed, which Quit's exit never let happen, and the loop could still
         // switch the light off after it.
         int laserHanded;
         void LaserOnAtExit()
@@ -1766,7 +2137,7 @@ namespace ClipGuard
             if (!lt.Join(1500)) TitanLaser.Log("the player is closing: the laser loop is still busy after 1.5 s");
             try
             {
-                LaserQueue.CancelAll("the player is closing", true);
+                LaserQueue.CancelAll("the player is closing", true);   // 2.238.0
                 // what was sent ahead and isn't known to be undone counts as made
                 List<LaserQueue.Item> sent = LaserQueue.TakeResults();
                 sent.AddRange(LaserQueue.Snapshot());
@@ -1774,34 +2145,39 @@ namespace ClipGuard
                 {
                     if (it.Kind == 3) dpTaking = true;
                     if (it.Kind > 2 || (!it.State && !(it.Done && it.Ok))) continue;
-                    if (it.Kind == 1) dbleIsOff = it.State;
+                    if (it.Kind == 1) dbleIsOff = it.State; else if (it.Kind == 2) irisIsClosed = it.State;
                 }
             }
             catch (Exception) { }
             bool pj = TitanLaser.Ready || (LaserApp.On && !TitanLaser.Valerion);
-            TitanLaser.Log("the player is closing: light " + (laserIsOff ? "OFF" : "on") + (TitanLaser.LightUsed ? "" : " (never switched)") + ", DBLE " + (dbleIsOff ? "OFF" : "on") + ", EBL+ " + (dpIsOn || dpTaking ? "holds" : "doesn't hold"));
-            // EBL+ lets go: the projector's own currents and its EBL back (the program does both)
-            try { if (dpIsOn || dpTaking) { double cms; int[] crep; string a = LaserApp.Call('p', 0, new int[0], out cms, out crep); TitanLaser.Log("EBL+: the laser given back (the player is closing): " + (a ?? "the program didn't answer; it does it by itself after 5 s")); dpIsOn = dpTaking = false; if (a != null) dbleIsOff = false; } } catch (Exception) { }
-            try { if (TitanLaser.Valerion && valAppUp) LaserApp.Quit(); } catch (Exception) { }
-            try { if (TitanLaser.LightUsed && pj) { bool on = TitanLaser.Set(false, -1, -1); if (!on) { LaserApp.Retry(); on = TitanLaser.Set(false, -1, -1); } if (on) laserIsOff = false; } } catch (Exception) { }
-            try
+            TitanLaser.Log("the player is closing: light " + (laserIsOff ? "OFF" : "on") + (TitanLaser.LightUsed ? "" : " (never switched)") + ", DBLE " + (dbleIsOff ? "OFF" : "on") + ", iris " + (irisIsClosed ? "closed" : "open") + ", DBLE+ " + (dpIsOn || dpTaking ? "holds" : "doesn't hold"));
+            // DBLE+ lets go: the white written back, the colour monitor on, DBLE on (the app does all three)
+            try { if (dpIsOn || dpTaking) { double cms; int[] crep; string a = LaserApp.Call('p', 0, new int[0], out cms, out crep); TitanLaser.Log("DBLE+: the laser given back (the player is closing): " + (a ?? "the app didn't answer; it does it by itself after 5 s")); dpIsOn = dpTaking = false; if (a != null) dbleIsOff = false; } } catch (Exception) { }
+            try { if (TitanLaser.Valerion && valAppUp) LaserApp.Quit(); } catch (Exception) { }   // 2.244.17: our program on the Valerion ends too
+            try { if (TitanLaser.LightUsed && pj) { bool on = TitanLaser.Set(false, -1, -1); if (!on) { LaserApp.Retry(); on = TitanLaser.Set(false, -1, -1); } if (on) laserIsOff = false; } } catch (Exception) { }   // 2.244.7: also when it should be on already
+            try   // 2.244.19: closed while a calibration had it off: as it was
             {
                 if (calWas >= 0 && calWasV == TitanLaser.Valerion && TitanLaser.Ready
                     && (calWas == 0 || (calWasV ? TitanLaser.Ebl(calWas, -1) : TitanLaser.Dble(false, -1)))) { calWas = -1; SetIni("CalDimWas", ""); dbleIsOff = false; }
             }
             catch (Exception) { }
             try { if (dbleIsOff && pj && !TitanLaser.Valerion && TitanLaser.Dble(false, -1)) dbleIsOff = false; } catch (Exception) { }   // 2.169.0: DBLE back on too
-            try { if (TitanLaser.Ready && TitanLaser.Valerion && (dbleIsOff || (EblCustom() && !EblPlus()))) { int lv = TitanLaser.EblRead(); TitanLaser.Ebl(lv == 1 || lv == 4 ? lv : 2, -1); dbleIsOff = false; } } catch (Exception) { }
+            try { if (TitanLaser.Ready && TitanLaser.Valerion && (dbleIsOff || (EblCustom() && !DpRules()))) { int lv = TitanLaser.EblRead(); TitanLaser.Ebl(lv == 1 || lv == 4 ? lv : 2, -1); dbleIsOff = false; } } catch (Exception) { }   // 2.201.0: EBL back on with the projector's own values
+            try { if (irisIsClosed && irisNormal >= 0 && pj && !TitanLaser.Valerion && TitanLaser.Iris(irisNormal, -1)) irisIsClosed = false; } catch (Exception) { }   // 2.177.0: the iris open again too
             try   // 2.166.1: keep what Auto learned for next time
             {
                 SetIni("LaserAutoOnMs", Math.Round(TitanLaser.AvgOnMs).ToString(CultureInfo.InvariantCulture));
                 SetIni("LaserAutoOffMs", Math.Round(TitanLaser.AvgOffMs).ToString(CultureInfo.InvariantCulture));
             }
             catch (Exception) { }
+            TitanLaser.LogFlush(2000);   // 2.255.0: the lines still waiting for the log's own thread are written before the player ends
         }
+
 #else
         void LaserStart() { }
 #endif
+        void PjRepaint() { try { if (IsHandleCreated) BeginInvoke(new Action(Invalidate)); } catch (Exception) { } }
+        void SetIni(string key, string val) { try { Native.WritePrivateProfileString("MediaPlayer", key, val, seedIni); } catch (Exception) { } }
 
         static System.Windows.Forms.Screen UnpluggedScreen()
         {
@@ -1814,6 +2190,7 @@ namespace ClipGuard
             return System.Windows.Forms.Screen.PrimaryScreen;
         }
 
+        bool cursorHidden;
         // ---- 1.4.0: Windowed ----------------------------------------------------------------------
         // Settings > Windowed: the library and the film in a normal window that can be moved,
         // resized and maximised, instead of borderless full screen on top of everything. Its
@@ -1899,7 +2276,6 @@ namespace ClipGuard
         }
 #endif
 
-        bool cursorHidden;
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
@@ -1908,9 +2284,9 @@ namespace ClipGuard
             {
                 if (!Windowed())   // 1.4.0: no black backdrop behind a window
                 {
-                    backdrop = new Backdrop(this, Bounds);
-                    backdrop.Show();
-                    BringToFront();
+                backdrop = new Backdrop(this, Bounds);
+                backdrop.Show();
+                BringToFront();
                 }
             }
             catch (Exception) { }
@@ -1924,9 +2300,345 @@ namespace ClipGuard
         }
 
 #if PLAYER
-        // ---- anamorphic lens and 12-point screen geometry ----------
-        // Saved as "Screen.screen" in the Calibration folder (next to the LUTs) and loaded
-        // at every start. The renderer reads it through
+        // ---- 2.100.0: the startup greeting (Film leader) -------------------------------------
+        bool greetOn, greetThenVp;
+        int greetSel;
+        Movie greetArt;
+        string[] greetLuts;   // 2.104.0: the newest LUT of each projector, read once per greeting
+
+        // The newest LUT in the Calibration folder whose name starts with the projector's name
+        // (2.154.2: or its short name: TNM for the Titan Noir Max).
+        static string[] LutPrefixes(string projector) { return projector == "Titan" ? new[] { "Titan", "TNM" } : new[] { projector }; }
+        static string NewestLut(string projector)
+        {
+            string best = null; DateTime t = DateTime.MinValue;
+            try
+            {
+                foreach (string f in Directory.GetFiles(CalDir, "*.cube"))
+                    if (Array.Exists(LutPrefixes(projector), delegate(string p) { return Path.GetFileName(f).StartsWith(p, StringComparison.OrdinalIgnoreCase); }))
+                    {
+                        DateTime w = File.GetLastWriteTime(f);
+                        if (w > t) { t = w; best = f; }
+                    }
+            }
+            catch (Exception) { }
+            return best;
+        }
+
+        static readonly string[] GreetNames = { "Valerion Max", "Titan Noir Max" };
+
+        // 2.254.1: the calibration LUT
+        // chosen in the LUT row is remembered per projector, clipguard.ini [MediaPlayer] LutChoiceTitan / LutChoiceValerion:
+        // "none", "newest" (the newest was chosen, so a new calibration is still picked up), or a file name in the Calibration
+        // folder. Nothing saved yet (or the file is gone): the newest, as before. The start greeting loads this instead of always
+        // the newest, which turned a chosen None back into the newest LUT at every start.
+        static string LutChoiceKey(string proj) { return proj == "Titan" ? "LutChoiceTitan" : proj == "Other" ? "LutChoiceOther" : "LutChoiceValerion"; }   // 2.265.0: Other
+        // the LUT for a projector: "" = None, null = none found (the LUT set stays)
+        string LutForProjector(string proj)
+        {
+            string c = Ini(LutChoiceKey(proj), "");
+            if (c == "none") return "";
+            if (c.Length > 0 && c != "newest")
+            {
+                string f = Path.Combine(CalDir, c);
+                if (File.Exists(f)) return f;
+            }
+            return NewestLut(proj);
+        }
+        void RememberLutChoice(string file)
+        {
+            string proj = ScreenProjector().Split(' ')[0];
+            string c = string.IsNullOrEmpty(file) ? "none"
+                : string.Equals(file, NewestLut(proj), StringComparison.OrdinalIgnoreCase) ? "newest" : Path.GetFileName(file);
+            SetIni(LutChoiceKey(proj), c);
+        }
+        static readonly string[] GreetDble = { "Universal DBLE", "DBLE High" };
+
+        // 2.265.0: at start the projector is found by itself and its settings are set, with no screen. Only
+        // when neither a Titan Noir Max nor a Valerion Max answers does a screen ask (DrawGreet). Before: the greeting asked at
+        // every start.
+        // What "found" is: adb answers at the address and the device's model / brand says XGIMI or VALERION / VisionMaster
+        // (TitanLaser.Open, as before). Order: the projector used last at its remembered address, the other one at its
+        // remembered address, then a search of the network for the one used last, then for the other one.
+        int greetRow;                 // the screen's rows: 0 a different projector, 1 Titan Noir Max, 2 Valerion Max
+        int greetLookGen;             // the "keep looking" thread that counts (a newer pick ends the older one)
+        void GreetDetect()
+        {
+            string adb = AdbPath();
+            bool lastVal = LaserDevice() == 1;
+            bool wasOther = Ini("GreetProjector", "0") == "2";
+            Thread t = new Thread(() =>
+            {
+                int found = -1;   // GreetNames: 0 Valerion Max, 1 Titan Noir Max
+                try
+                {
+                    for (int w = 0; w < 100 && laserBusy && !closing; w++) Thread.Sleep(100);   // a connect already running ends first
+                    laserBusy = true;
+                    try
+                    {
+                        bool[] order = { lastVal, !lastVal };
+                        foreach (bool val in order)
+                        {
+                            if (found >= 0) break;
+                            string man = Ini(val ? "ValerionAdbIp" : "TitanAdbIp", "");
+                            string ip = man.Length > 0 ? man : Ini(val ? "ValerionFoundIp" : "TitanFoundIp", "");
+                            if (ip.Length > 0 && TitanLaser.Open(adb, ip, val) == null) found = val ? 0 : 1;
+                        }
+                        foreach (bool val in order)
+                        {
+                            if (found >= 0) break;
+                            if (Ini(val ? "ValerionAdbIp" : "TitanAdbIp", "").Length > 0) continue;   // a fixed address: no search (as LaserEnsure)
+                            string ip = TitanLaser.Find(adb, val);
+                            if (ip != null) { SetIni(val ? "ValerionFoundIp" : "TitanFoundIp", ip); found = val ? 0 : 1; }
+                        }
+                    }
+                    finally { laserBusy = false; }
+                }
+                catch (Exception ex) { TitanLaser.Log("start: looking for the projector failed: " + ex.Message); }
+                TitanLaser.Log(found >= 0 ? "start: found the " + GreetNames[found] + ", its settings are set" : "start: neither a Titan Noir Max nor a Valerion Max answered" + (wasOther ? " (a different projector was chosen before: no question)" : ""));
+                int f = found;
+                try { BeginInvoke((MethodInvoker)delegate { GreetFound(f, wasOther); }); } catch (Exception) { }
+            });
+            t.IsBackground = true; t.Name = "projector at start";
+            t.Start();
+        }
+        void GreetFound(int found, bool wasOther)
+        {
+            if (found >= 0) { string said = GreetApply(found, false); GreetDone(); Say(said.Replace(": ", " found: "), 5000); return; }
+            // not found. "A different projector" was answered before: not asked again. A film already playing: not interrupted.
+            if (wasOther || playing != null) { GreetDone(); return; }
+            greetRow = 0;
+            greetOn = true;
+            Invalidate();
+        }
+        // one projector's settings: its LUT, DBLE setting, laser control and lens / geometry profile (what Enter did on the old
+        // greeting). sel: GreetNames. keepLooking: picked by hand while it didn't answer: looked for until it does.
+        string GreetApply(int sel, bool keepLooking)
+        {
+            greetLuts = null;
+            string lut = LutForProjector(GreetNames[sel].Split(' ')[0]);   // 2.254.1: the saved choice ("" = None), else the newest
+            if (lut != null) { UnpluggedSettings.SetLut(lut); UnpluggedSettings.PushLut(); }
+            IPlayerHost h = PHost;
+            if (h != null) h.SetProjector(sel == 1 ? 1 : 0);
+            SetIni("GreetProjector", sel.ToString(CultureInfo.InvariantCulture));
+            // 2.168.7: laser off on black follows the pick (Valerion Max = Valerion, Titan Noir Max = TITAN) and finds it
+            string dv = sel == 1 ? "0" : "1";
+            if (Ini("LaserDevice", "0") != dv) { SetIni("LaserDevice", dv); laserState = ""; PublishView(); }
+            int gen = ++greetLookGen;
+            if (keepLooking)
+            {
+                string adbG = AdbPath();
+                Thread tg = new Thread(() =>
+                {
+                    // every 30 s until it answers, another pick is made or the player closes
+                    while (!closing && gen == greetLookGen)
+                    {
+                        try
+                        {
+                            if (TitanLaser.Ready && TitanLaser.Valerion == (dv == "1")) break;
+                            if (!laserBusy)
+                            {
+                                string w;
+                                laserBusy = true; try { w = LaserEnsure(adbG, s2 => { }); } finally { laserBusy = false; }
+                                TitanLaser.Log(w == null ? "picked by hand: found the " + PjName + " at " + LaserIp() : "picked by hand, still looking: " + w);
+                                if (w == null) break;
+                            }
+                        }
+                        catch (Exception) { }
+                        for (int i = 0; i < 60 && !closing && gen == greetLookGen; i++) Thread.Sleep(500);
+                    }
+                });
+                tg.IsBackground = true; tg.Name = "projector, keep looking"; tg.Start();
+            }
+            LoadScreenProfile();   // 2.105.0: this projector's lens and geometry
+            return GreetNames[sel] + ": " + (lut == null ? "no LUT found" : lut.Length == 0 ? "LUT None" : LutName(lut) + " LUT") + ", " + GreetDble[sel];   // 2.254.1: None
+        }
+
+        bool GreetKey(Keys k)
+        {
+            if (k == Keys.Up || k == Keys.Left) { greetRow = (greetRow + 2) % 3; Invalidate(); return true; }
+            if (k == Keys.Down || k == Keys.Right) { greetRow = (greetRow + 1) % 3; Invalidate(); return true; }
+            if (k == Keys.Enter)
+            {
+                if (greetRow == 0)
+                {
+                    // a different projector: Universal, no laser control (the laser loop looks for nothing: pjOther); the LUT set stays
+                    IPlayerHost h = PHost;
+                    if (h != null) h.SetProjector(0);
+                    SetIni("GreetProjector", "2");
+                    ++greetLookGen;
+                    LoadScreenProfile();
+                    GreetDone();
+                    Say("A different projector: Universal settings", 4000);
+                    return true;
+                }
+                string said = GreetApply(greetRow == 1 ? 1 : 0, true);
+                GreetDone();
+                Say(said, 4000);
+                return true;
+            }
+            if (k == Keys.Back || k == Keys.BrowserBack) { GreetDone(); return true; }   // keeps the settings as they are
+            return true;
+        }
+
+        void GreetDone()
+        {
+            greetOn = false;
+            Invalidate();
+            if (greetThenVp) { greetThenVp = false; BeginInvoke((MethodInvoker)delegate { StartCapture(); }); }
+        }
+
+        static Font FC(float size)
+        {
+            // Bahnschrift's condensed cut (Windows 10 and later), else Segoe UI bold; 2.104.0: made once per size
+            long k = (long)Math.Round(size * 100);
+            Font f;
+            if (fontCacheC.TryGetValue(k, out f)) return f;
+            f = null;
+            foreach (string n in new[] { "Bahnschrift SemiBold Condensed", "Bahnschrift Condensed" })
+                if (f == null) try { using (FontFamily ff = new FontFamily(n)) f = new Font(ff, size, FontStyle.Regular, GraphicsUnit.Pixel); } catch (Exception) { }
+            if (f == null) f = new Font("Segoe UI", size, FontStyle.Bold, GraphicsUnit.Pixel);
+            fontCacheC[k] = f;
+            return f;
+        }
+
+        static void Spaced(Graphics g, string s, Font f, Color c, float x, float y, float gap)
+        {
+            using (SolidBrush b = new SolidBrush(c))
+            using (StringFormat sf = StringFormat.GenericTypographic)
+                foreach (char ch in s)
+                {
+                    string t = ch.ToString();
+                    g.DrawString(t, f, b, x, y, sf);
+                    x += (ch == ' ' ? f.Size * 0.3f : g.MeasureString(t, f, 1000, sf).Width) + gap;
+                }
+        }
+
+        void DrawGreet(Graphics g)
+        {
+            using (SolidBrush b = new SolidBrush(Bg)) g.FillRectangle(b, -2000, -2000, 6000, 6000);
+            // a random film's backdrop from the library, at 4K
+            if (greetArt == null && movies.Count > 0)
+            {
+                List<Movie> withArt = movies.FindAll(delegate(Movie mm) { return mm.Art.Length > 0; });
+                if (withArt.Count > 0) greetArt = withArt[new Random().Next(withArt.Count)];
+            }
+            Image art = greetArt != null ? Img(greetArt, greetArt.Art, 3840, 2160) : null;
+            if (art != null) DrawFit(g, art, new RectangleF(0, 0, 1920, 1080), 170, Bg);   // 2.104.0: the dim layer baked in
+
+            // film strip down the left edge
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(11, 11, 13))) g.FillRectangle(b, 0, 0, 70, 1080);
+            using (SolidBrush b = new SolidBrush(Card))
+                for (int i = 0; i < 10; i++) g.FillRectangle(b, 20, 34 + i * 106, 30, 40);
+            using (Pen p = new Pen(Color.FromArgb(42, 44, 49), 3)) g.DrawLine(p, 71, 0, 71, 1080);
+
+            // the countdown leader
+            const float cx = 540, cy = 540, R = 350;
+            using (SolidBrush rb = new SolidBrush(Color.FromArgb(115, 232, 32, 42))) g.FillPie(rb, cx - R, cy - R, 2 * R, 2 * R, -90, 90);
+            using (Pen gp = new Pen(Grey, 3))
+            {
+                g.DrawLine(gp, cx - R, cy, cx + R, cy);
+                g.DrawLine(gp, cx, cy - R, cx, cy + R);
+                g.DrawEllipse(gp, cx - R + 60, cy - R + 60, 2 * R - 120, 2 * R - 120);
+            }
+            using (Pen wp = new Pen(Color.White, 6)) g.DrawEllipse(wp, cx - R, cy - R, 2 * R, 2 * R);
+            { Font f = FC(420); using (SolidBrush wb = new SolidBrush(Color.White))
+            using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                g.DrawString("?", f, wb, new RectangleF(cx - R, cy - R + 10, 2 * R, 2 * R), sf); }
+
+            // 2.265.0: the question and the three answers. Shown only when neither projector answered at start. No name on it.
+            float x = 1010;
+            Spaced(g, "CLIPGUARD MEDIA PLAYER", FontC(28, true), Color.FromArgb(232, 32, 42), x, 150, 8);
+            using (SolidBrush wb = new SolidBrush(Color.White))
+                g.DrawString("WHICH PROJECTOR ARE YOU USING?", FC(104), wb, new RectangleF(x, 186, 860, 240));
+            Txt(g, "We can't find a Titan Noir Max or a Valerion Max on your", 30, false, Grey, x, 420);
+            Txt(g, "network. Are you using a different projector?", 30, false, Grey, x, 461);
+            string[] rowName = { "A different projector", "Titan Noir Max", "Valerion Max" };
+            string[] rowSub = { "Universal settings. Works with any display.", "It's here, just not found yet. Keep looking for it.", "It's here, just not found yet. Keep looking for it." };
+            for (int i = 0; i < 3; i++)
+            {
+                RectangleF r = new RectangleF(x, 560 + i * 152, 780, 128);
+                bool sel = i == greetRow;
+                using (SolidBrush b = new SolidBrush(sel ? Yellow : Card)) g.FillRectangle(b, r);
+                if (sel) using (Pen w = new Pen(Color.White, 4)) g.DrawRectangle(w, r.X - 8, r.Y - 8, r.Width + 16, r.Height + 16);
+                Color tc = sel ? Bg : Color.White;
+                using (SolidBrush tb = new SolidBrush(tc)) g.DrawString(rowName[i], FC(56), tb, r.X + 30, r.Y + 12);
+                Txt(g, rowSub[i], 24, false, sel ? Bg : Grey, r.X + 34, r.Y + 82);
+                int ii = i;
+                hits.Add(new HitZone { R = r, Select = delegate { greetRow = ii; } });
+            }
+            Txt(g, "Up / Down to choose, Enter to continue. A Titan or Valerion is picked up by itself once it answers.", 22, false, Grey, x, 1010);
+        }
+
+        // 2.100.0: the display as the player wants it: 3840 x 2160 at 23.976 Hz (saved as
+        // Windows' setting), RGB 10-bit full range, and Reference mode's defaults (a straight
+        // gamma ramp, digital vibrance and hue at default). Returns a note when something
+        // could not be set.
+        [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateDC(string driver, string device, string output, IntPtr init);
+        [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr hdc);
+        [DllImport("gdi32.dll")] static extern bool SetDeviceGammaRamp(IntPtr hdc, ushort[] ramp);
+        static string ForceDisplay(string dev, bool flag, bool bt2020, bool films48, bool eightBit)
+        {
+            List<string> bad = new List<string>();
+            try
+            {
+                DEVMODE cur = NewMode();
+                // 2.128.10: 4K at 47.952 or 48 Hz (twice the film's rate, a custom resolution) is
+                // kept as well; Windows reports 47.952 as 47. 2.129.0: with 48 Hz for films,
+                // 47.952 (or 48) is the one set when the display offers it.
+                int[] keepHz = films48 ? new[] { 47, 48 } : new[] { 23, 47, 48 };
+                int[] wantHz = films48 ? new[] { 47, 48, 23 } : new[] { 23 };
+                if (EnumDisplaySettingsW(dev, ENUM_CURRENT_SETTINGS, ref cur)
+                    && !(cur.dmPelsWidth == 3840 && cur.dmPelsHeight == 2160 && Array.IndexOf(keepHz, cur.dmDisplayFrequency) >= 0))
+                {
+                    int foundHz = 0;
+                    foreach (int hz in wantHz)
+                    {
+                        for (int i = 0; foundHz == 0; i++)
+                        {
+                            DEVMODE m = NewMode();
+                            if (!EnumDisplaySettingsW(dev, i, ref m)) break;
+                            if (m.dmPelsWidth == 3840 && m.dmPelsHeight == 2160 && m.dmDisplayFrequency == hz) foundHz = hz;
+                        }
+                        if (foundHz != 0) break;
+                    }
+                    bool found = foundHz != 0;
+                    if (!found) bad.Add("4K 23.976 Hz (not offered by the display)");
+                    else if (cur.dmPelsWidth == 3840 && cur.dmPelsHeight == 2160 && cur.dmDisplayFrequency == foundHz) { }
+                    else
+                    {
+                        DEVMODE set = cur;
+                        set.dmPelsWidth = 3840; set.dmPelsHeight = 2160; set.dmDisplayFrequency = foundHz;
+                        set.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+                        if (ChangeDisplaySettingsExW(dev, ref set, IntPtr.Zero, 1 /* CDS_UPDATEREGISTRY */, IntPtr.Zero) != 0) bad.Add("4K 23.976 Hz");
+                        else Thread.Sleep(3000);   // the link re-syncs before the colour settings
+                    }
+                }
+            }
+            catch (Exception) { }
+            if (!NvRange.ForceRgbFull(dev, eightBit)) bad.Add(eightBit ? "RGB 8-bit Full" : "RGB 10-bit Full");   // 2.181.0: Output bit depth
+            if (flag && !NvRange.SendColorimetry(dev, bt2020)) bad.Add(bt2020 ? "BT.2020 flag" : "BT.709 flag");   // 2.106.2 / 2.108.0
+            NvRange.ResetVibranceHue(dev);
+            try
+            {
+                IntPtr dc = CreateDC("DISPLAY", dev, null, IntPtr.Zero);
+                if (dc != IntPtr.Zero)
+                {
+                    ushort[] ramp = new ushort[768];
+                    for (int i = 0; i < 256; i++) ramp[i] = ramp[256 + i] = ramp[512 + i] = (ushort)(i * 257);
+                    SetDeviceGammaRamp(dc, ramp);
+                    DeleteDC(dc);
+                }
+            }
+            catch (Exception) { }
+            return bad.Count > 0 ? "Display: could not set " + string.Join(", ", bad.ToArray()) : "";
+        }
+
+#endif
+#if PLAYER
+        // ---- 2.105.0: anamorphic lens and 12-point screen geometry, per projector ----------
+        // Saved as "<projector>.screen" in the Calibration folder (next to its LUTs) and loaded
+        // with the projector (the startup greeting's choice). The renderer reads it through
         // Local\ClipGuard_view_v1: lens x100, screen x100, the film's aspect x1000 (0 = the
         // frame's own, -1 = not scope), geometry on, 0, then the 12 points' moves (4 across x
         // 3 down, row by row, x / y in 1/10000 of the width / height).
@@ -1935,8 +2647,8 @@ namespace ClipGuard
             public int Lens, Screen = 240, Mode;   // Mode: 0 Auto, 1 Scope, 2 Not scope
             public bool GeoOn = true;
             public int[] Pt = new int[24];
-            public bool CaOn = true;            // 1.5.0: lens colour fringe correction
-            public int[] Ca = new int[60];      // 5 x 3 zones, row by row: red x, y, blue x, y (1/100 px at 4K; + right / down)
+            public bool CaOn = true;            // 2.157.0: lens colour fringe correction
+            public int[] Ca = new int[60];      // 5 x 3 zones, row by row: red x, y, blue x, y in 1/100 px at 4K
         }
         static readonly int[] LensVals = { 0, 125, 133, 150 };
         ScreenProf scrProf = new ScreenProf();
@@ -1944,12 +2656,41 @@ namespace ClipGuard
         MemoryMappedFile viewMap;
         MemoryMappedViewAccessor viewAcc;
         int viewSeq;
-        int viewFilm;   // 0.9.5: counts films, so the renderer starts each one's scope check afresh
+        int viewFilm;   // 2.105.2: counts films, so the renderer starts each one's scope check afresh
 
-        string ScreenFile() { return Path.Combine(CalDir, "Screen.screen"); }
+        string ScreenProjector() { string gp = Ini("GreetProjector", "0"); return gp == "2" ? "Other projector" : GreetNames[gp == "1" ? 1 : 0]; }   // 2.265.0: "2" = a different projector: its own lens / geometry file and LUT choice
+        string ScreenFile() { return Path.Combine(CalDir, ScreenProjector() + ".screen"); }
 
+        // public 2.0.0: settings kept by public 1.x under other names are brought over (each only while the new name is not
+        // set yet, so a later choice is never overwritten). Left at the new defaults, because they mean something else now:
+        // LaserOnEarly (-> LaserOnTime2), LaserOffTime (ms; now frames) and DbleDarkBelow (DBLE level; now the average).
+        void CarryFrom1x()
+        {
+            try
+            {
+                string[][] map = { new[] { "EblPlus", "DblePlusV" }, new[] { "EblPlusLift", "DpLiftV" }, new[] { "EblPlusDeep", "DpDeepestV" },
+                                   new[] { "EblStayDark", "DpStayDarkV" }, new[] { "EblSmooth", "DpSmoothV" }, new[] { "EblIgnoreSubs", "IgnoreSubsV" }, new[] { "DbleIgnoreSubs", "IgnoreSubs" } };   // the last four: public 1.19.0
+                foreach (string[] m in map) { string o = Ini(m[0], "").Trim(); if (o.Length > 0 && Ini(m[1], "").Trim().Length == 0) SetIni(m[1], o); }
+                // 1.x kept one "shortest black" for both projectors; here the Valerion has its own
+                string sh = Ini("LaserShort", "").Trim();
+                if (sh.Length > 0 && Ini("LaserDevice", "0") == "1" && Ini("LaserShortV", "").Trim().Length == 0) SetIni("LaserShortV", sh);
+            }
+            catch (Exception) { }
+        }
+        // 1.x kept the lens / screen geometry / fringe values in "Screen.screen"; here each projector has its own file. A
+        // projector without one yet starts from the 1.x file (same format).
+        void CarryScreenFile()
+        {
+            try
+            {
+                string old = Path.Combine(CalDir, "Screen.screen"), now = ScreenFile();
+                if (!File.Exists(now) && File.Exists(old)) File.Copy(old, now);
+            }
+            catch (Exception) { }
+        }
         void LoadScreenProfile()
         {
+            CarryScreenFile();
             ScreenProf p = new ScreenProf();
             bool layout2 = false;
             try
@@ -1965,8 +2706,8 @@ namespace ClipGuard
                         else if (k == "screen" && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out n)) p.Screen = n == 235 ? 235 : 240;
                         else if (k == "shape" && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out n)) p.Mode = Math.Max(0, Math.Min(2, n));
                         else if (k == "geometry") p.GeoOn = v != "0";
-                        else if (k == "layout" && v == "2") layout2 = true;   // 0.9.5
-                        else if (k == "fringe") p.CaOn = v != "0";   // 1.5.0
+                        else if (k == "layout" && v == "2") layout2 = true;   // 2.106.0
+                        else if (k == "fringe") p.CaOn = v != "0";   // 2.157.0
                         else if (k == "fringe_zones")
                         {
                             string[] parts = v.Split(',');
@@ -1982,7 +2723,7 @@ namespace ClipGuard
                     }
             }
             catch (Exception) { }
-            if (!layout2) p.Pt = new int[24];   // 0.9.5: points from the old layout (4 x 3) start again
+            if (!layout2) p.Pt = new int[24];   // 2.106.0: points from the old layout (4 x 3) start again
             scrProf = p;
             PublishView();
         }
@@ -1996,14 +2737,14 @@ namespace ClipGuard
                 foreach (int v in scrProf.Pt) pts.Add(v.ToString(CultureInfo.InvariantCulture));
                 foreach (int v in scrProf.Ca) cas.Add(v.ToString(CultureInfo.InvariantCulture));
                 File.WriteAllLines(ScreenFile(), new[] {
-                    "; ClipGuard screen: anamorphic lens and 12-point geometry",
+                    "; ClipGuard screen: anamorphic lens and 12-point geometry for " + ScreenProjector(),
                     "lens=" + scrProf.Lens.ToString(CultureInfo.InvariantCulture),
                     "screen=" + scrProf.Screen.ToString(CultureInfo.InvariantCulture),
                     "shape=" + scrProf.Mode.ToString(CultureInfo.InvariantCulture),
                     "geometry=" + (scrProf.GeoOn ? "1" : "0"),
                     "layout=2",
                     "points=" + string.Join(",", pts.ToArray()),
-                    "fringe=" + (scrProf.CaOn ? "1" : "0"),   // 1.5.0: lens colour fringe, 5 x 3 zones (red x, y, blue x, y in 1/100 px at 4K)
+                    "fringe=" + (scrProf.CaOn ? "1" : "0"),   // 2.157.0: lens colour fringe, 5 x 3 zones (red x, y, blue x, y in 1/100 px at 4K)
                     "fringe_zones=" + string.Join(",", cas.ToArray()) });
             }
             catch (Exception) { }
@@ -2014,19 +2755,19 @@ namespace ClipGuard
         // the film plays.
         void ViewForFilm(Movie m)
         {
-            // 0.9.5: Plex's aspect is the file's (a letterboxed scope film reads 1.78), so Auto
+            // 2.105.2: Plex's aspect is the file's (a letterboxed scope film reads 1.78), so Auto
             // leaves it to the renderer, which reads the letterbox once at the film's start.
             viewAspect = scrProf.Mode == 1 ? 2400 : (scrProf.Mode == 2 ? -1 : 0);
             viewFilm++;
             PublishView();
         }
 
-        // 1.3.0: gamut mapping to the projector's measured primaries: only for a LUT built
+        // 2.154.0: gamut mapping to the projector's measured primaries: only for a LUT built
         // without the edge fade (its .txt says edge=map) for BT.2020. The renderer also needs
         // BT.2020 output and the LUT in Full 3D.
-        // the Valerion's currents don't say what temperature its white was
+        // 2.244.20: the Valerion's currents don't say what temperature its white was
         // set at. A calibration saves the laser's temperature with the LUT (laser_temp= in its .txt) and EBL+ keeps the white as it is there.
-        // x100; 41 C without a LUT or for one without it.
+        // x100; 41 C (the white of 16 Dec 2026) without a LUT or for one without it.
         volatile int lutTemp = LutGamut.NoTemp;
         string gmKey;
         LutGamut.Prims gmPrims;
@@ -2040,30 +2781,48 @@ namespace ClipGuard
             {
                 gmKey = key;
                 gmPrims = LutGamut.Read(f);
-                lutTemp = LutGamut.LaserTemp(t);
+                lutTemp = LutGamut.LaserTemp(t);   // 2.244.20
                 gmM = gmI = null; gmY = null;
-                if (gmPrims != null && gmPrims.EdgeByMap)   // 1.3.0: BT.709 too
+                if (gmPrims != null && gmPrims.EdgeByMap)   // 2.155.0: BT.709 too
                 {
                     try { LutGamut.Matrices(gmPrims, out gmM, out gmI, out gmY); } catch (Exception) { gmM = null; }
                     if (gmM != null) for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) if (double.IsNaN(gmM[i, j]) || double.IsInfinity(gmM[i, j]) || double.IsNaN(gmI[i, j]) || double.IsInfinity(gmI[i, j])) gmM = null;
                 }
+                PlayerLog.Write("[GAMUT] LUT " + (f.Length > 0 ? Path.GetFileName(f) : "none") + ": " + (gmM != null ? "gamut mapping to its primaries (gamma " + gmPrims.Gamma.ToString("0.0#", CultureInfo.InvariantCulture) + ")" : gmPrims != null ? "primaries listed, no gamut mapping (not a gamut-mapped LUT)" : "no primaries"));
             }
             bool on = gmM != null;
-            // 1.3.0: the renderer's ViewShared: gmOn 196, gmM 200, gmI 236, gmY 272, gmGamma 284, gmSpace 288
-            a.Write(196, on ? 1 : 0);
+            a.Write(200, on ? 1 : 0);
             for (int i = 0; i < 3; i++)
                 for (int j = 0; j < 3; j++)
                 {
-                    a.Write(200 + (i * 3 + j) * 4, on ? (float)gmM[i, j] : 0f);
-                    a.Write(236 + (i * 3 + j) * 4, on ? (float)gmI[i, j] : 0f);
+                    a.Write(204 + (i * 3 + j) * 4, on ? (float)gmM[i, j] : 0f);
+                    a.Write(240 + (i * 3 + j) * 4, on ? (float)gmI[i, j] : 0f);
                 }
-            for (int i = 0; i < 3; i++) a.Write(272 + i * 4, on ? (float)gmY[i] : 0f);
-            a.Write(284, gmPrims != null ? (float)gmPrims.Gamma : 0f);   // 1.16.0: for every LUT that says its gamma
-            a.Write(288, gmPrims != null && !gmPrims.Space2020 ? 0 : 1);
-            // 1.5.0: lens colour fringe: caOn 292, the 60 zone values from 296. Negated: the
-            // renderer's offset is where it reads from, so + moves the colour right / down.
-            a.Write(292, scrProf.CaOn ? 1 : 0);
-            for (int i = 0; i < 60; i++) a.Write(296 + i * 4, scrProf.Ca != null && i < scrProf.Ca.Length ? -scrProf.Ca[i] : 0);
+            for (int i = 0; i < 3; i++) a.Write(276 + i * 4, on ? (float)gmY[i] : 0f);
+            a.Write(288, gmPrims != null ? (float)gmPrims.Gamma : 0f);   // 2.244.6: for every LUT that says its gamma (was: gamut-mapped ones only)
+            // 2.154.2: the advanced banner: on/off, and the LUT's primaries whether or not it maps to them
+            a.Write(292, Ini("AdvBanner", "0") == "1" ? 1 : 0);
+            bool pOk = gmPrims != null;
+            a.Write(296, pOk ? 1 : 0);
+            for (int i = 0; i < 3; i++)
+            {
+                a.Write(300 + i * 8, pOk ? (float)gmPrims.P[i][0] : 0f);
+                a.Write(304 + i * 8, pOk ? (float)gmPrims.P[i][1] : 0f);
+            }
+            a.Write(324, pOk && gmPrims.White != null ? (float)gmPrims.White[0] : 0f);
+            a.Write(328, pOk && gmPrims.White != null ? (float)gmPrims.White[1] : 0f);
+            a.Write(332, pOk ? (float)(LutGamut.Coverage(gmPrims, LutGamut.B2020) * 100) : 0f);
+            a.Write(336, pOk ? (float)(LutGamut.Coverage(gmPrims, LutGamut.DciP3) * 100) : 0f);
+            a.Write(340, pOk ? (float)(LutGamut.Coverage(gmPrims, LutGamut.B709) * 100) : 0f);
+            a.Write(344, pOk && !gmPrims.Space2020 ? 0 : 1);
+            bool lOk = pOk && gmPrims.L != null;   // 2.155.2: the primaries through the LUT
+            a.Write(348, lOk ? 1 : 0);
+            for (int i = 0; i < 3; i++) { a.Write(352 + i * 8, lOk ? (float)gmPrims.L[i][0] : 0f); a.Write(356 + i * 8, lOk ? (float)gmPrims.L[i][1] : 0f); }   // 2.155.0: the LUT's target space (the output must match it for gamut mapping)
+            // 2.157.0: lens colour fringe: on at 376, the 60 zone values from 380
+            a.Write(376, scrProf.CaOn ? 1 : 0);
+            // 2.157.3: negated: a + value now moves the colour right / down (the renderer's offset
+            // is where it samples from, so the picture moved the other way to the arrows)
+            for (int i = 0; i < 60; i++) a.Write(380 + i * 4, scrProf.Ca != null && i < scrProf.Ca.Length ? -scrProf.Ca[i] : 0);
         }
 
         void PublishView()
@@ -2089,42 +2848,54 @@ namespace ClipGuard
                 viewAcc.Write(132, cbs);
                 viewAcc.Write(136, (int)Math.Min(int.MaxValue, ClipBitKbps()));
                 viewAcc.Write(140, ClipBitMode());
-                viewAcc.Write(144, LensUp());   // 2.110.0 (2.115.0: 0 Standard, 1 Neural 2x first, 2 Lightweight)
+                const bool capLens = false;
+                viewAcc.Write(144, capLens ? 0 : LensUp());   // 2.110.0 (2.115.0: 0 Standard, 1 Neural 2x first, 2 Lightweight)
                 viewAcc.Write(148, ChromaCg());   // 2.111.0
                 viewAcc.Write(152, Ini("Ravu", "1") == "1" ? 1 : 0);   // 2.114.0: RAVU-Zoom-AR for upscales
                 viewAcc.Write(156, SsimDown());   // 2.114.0: SSimDownscaler for downscales
-                // 1.0.0: the theme, so the renderer's banner and in-film panel match the player
+                // 2.120.0: the theme, so the renderer's banner and in-film panel match the player
                 viewAcc.Write(168, Bg.ToArgb() & 0xFFFFFF);
                 viewAcc.Write(172, Card.ToArgb() & 0xFFFFFF);
                 viewAcc.Write(176, Dim.ToArgb() & 0xFFFFFF);
                 viewAcc.Write(180, Grey.ToArgb() & 0xFFFFFF);
                 viewAcc.Write(184, Yellow.ToArgb() & 0xFFFFFF);
                 viewAcc.Write(164, 1);
-                viewAcc.Write(188, RifePct());   // 1.2.3: RIFE 48p, 0 off, 10-100 strength
-                viewAcc.Write(536, RifeMove());   // 1.7.0: ViewShared.rifeMove
-                viewAcc.Write(540, LaserMode() == 1 ? 1 : 0);   // 1.8.0: ViewShared.laserMode, laserLead (on early by, ms), laserMin (off early by, ms)
-                viewAcc.Write(544, LaserOnFrames());   // 1.9.0: frames
-                viewAcc.Write(548, LaserOffFramesMp());   // 1.9.0: frames (negative = late)
-                viewAcc.Write(552, LaserVp() ? 1 : 0);   // 1.9.0: ViewShared.laserVp, laserShort (ms), laserOffVp (frames)
-                viewAcc.Write(556, LaserShort());
-                viewAcc.Write(560, LaserOffVp());
-                bool vEbl = LaserDevice() == 1;   // 1.15.0: the Valerion: EBL's own rows (dbleCut 2, dbleDark 1000 + level)
-                viewAcc.Write(564, vEbl ? (EblCutUsed() ? 2 : 0) : (DbleCut() && LaserDevice() == 0 ? 1 : 0));   // 1.11.0: ViewShared.dbleCut, dbleLead, dbleBack
-                viewAcc.Write(568, vEbl ? EblCutLead() : DbleCutLead());
-                viewAcc.Write(572, vEbl ? EblCutBack() : DbleCutBack());
-                viewAcc.Write(576, vEbl ? (EblDarkUsed() ? 1000 + EblDarkBelow() : 0) : (DbleDark() && LaserDevice() == 0 ? DbleDarkBelow() : 0));   // 1.12.0: ViewShared.dbleDark
-                viewAcc.Write(580, CapFiles() ? 1 : 0);   // 1.14.0: ViewShared.capFiles
-                // 592-604: ViewShared.dpOn, dpWhy, dpTemp, dpCur: from the laser loop
-                viewAcc.Write(608, DpLift());   // 1.16.0: ViewShared.dpLift, dpDeep, dpProj (EBL+)
-                viewAcc.Write(612, DpDeep());
-                viewAcc.Write(616, EblPlus() ? 1 : 0);
-                viewAcc.Write(620, DpDark());   // 1.18.0: ViewShared.dpDark, Stay dark
-                viewAcc.Write(624, DpSmooth());   // 1.19.0: ViewShared.dpSmooth, Smooth deep scenes
-                viewAcc.Write(632, MlGen());   // 1.20.0: ViewShared.mlGen, Tone models (0 Gen 1, 1 Gen 2)
-                viewAcc.Write(628, (vEbl ? EblIgnSubs() : DbleIgnSubs()) ? 1 : 0);   // 1.19.0: ViewShared.subIgn, Ignore subtitles (the projector in use)
-                LaserStart();   // 1.8.0: always (it also reads the renderer's hold for the sound); the TITAN only when laser off on black is on
-                viewAcc.Write(192, RifeUp());   // 1.3.0: the made frame's upscale: 0 Lanczos, 1 RAVU-Zoom-AR
-                WriteGamut(viewAcc);   // 1.3.0
+                viewAcc.Write(188, S3d());
+                viewAcc.Write(192, RifePct());   // 2.144.0: 0 off, 10-100 strength (2.150.0: 5-100)
+                WriteGamut(viewAcc);   // 2.154.0
+                viewAcc.Write(620, RifeMove());   // 2.159.0: ViewShared.rifeMove
+                viewAcc.Write(624, LaserMode() == 1 ? 1 : 0);   // 2.164.0: ViewShared.laserMode, laserLead, laserMin
+                viewAcc.Write(628, LaserOnFrames());    // 2.168.4: how early on is sent, frames (was ms)
+                viewAcc.Write(632, LaserOffMs());   // 2.166.0: how early off is sent, ms
+                viewAcc.Write(636, LaserVp() ? 1 : 0);   // public 1.9.0: ViewShared.laserVp (Capture sound Receiver)
+                viewAcc.Write(640, LaserShort());   // 2.168.2: ViewShared.laserShort
+                viewAcc.Write(644, LaserOffVp());   // public 1.9.0: ViewShared.laserOffVp
+                bool vEbl = LaserDevice() == 1;   // 2.201.0: the Valerion: EBL's own rows (dbleCut 2, dbleDark 1000 + level)
+                viewAcc.Write(648, vEbl ? (EblCutUsed() ? 2 : 0) : (DbleCutUsed() ? 1 : 0));   // 2.169.0: ViewShared.dbleCut, dbleLead, dbleBack
+                viewAcc.Write(652, vEbl ? EblCutLead() : DbleCutLead());
+                viewAcc.Write(656, vEbl ? EblCutBack() : DbleCutBack());
+                viewAcc.Write(660, vEbl ? (EblDarkUsed() ? 1000 + EblDarkBelow() : 0) : (DbleDarkUsed() ? 2000 + DbleDarkAvg() : 0));   // 2.242.0: 2000 + the average x10   // 2.171.0: ViewShared.dbleDark
+                viewAcc.Write(664, LaserDevice() == 0 ? IrisDark() : 0);   // 2.177.0: ViewShared.irisDark, irisBelow, irisGain, irisDelay
+                viewAcc.Write(668, IrisCloseBelow());
+                viewAcc.Write(672, IrisGain());
+                viewAcc.Write(676, IrisGainDelay());
+                viewAcc.Write(680, Math.Max(IrisOpenAt(), IrisCloseBelow() + 10));   // 2.178.0: ViewShared.irisOpen
+                viewAcc.Write(684, irisClosedN);   // 2.180.0: ViewShared.irisNClose, irisNOpen
+                viewAcc.Write(688, irisOpenedN);
+                // 692-704: ViewShared.dpOn, dpWhy, dpTemp, dpCur: from the laser loop (2.244.0); 708, 712: appPath, appMs10
+                viewAcc.Write(716, DpRules() ? DpLift() : 0);   // 2.244.2: ViewShared.dpLift
+                viewAcc.Write(720, laserGrey ? 1 : 0);   // 2.244.8: ViewShared.dpTest
+                viewAcc.Write(724, DpDeep());   // 2.244.15: ViewShared.dpDeep
+                viewAcc.Write(728, vEbl && DpRules() ? 1 : 0);   // 2.244.17: ViewShared.dpProj: 1 = the Valerion's EBL+
+                viewAcc.Write(732, DpDark());   // 2.251.0: ViewShared.dpDark: Stay dark
+                viewAcc.Write(736, DpSmooth());   // 2.252.0: ViewShared.dpSmooth: Smooth deep scenes
+                viewAcc.Write(740, SubIgnOf(LaserDevice()) ? 1 : 0);   // 2.253.0: ViewShared.subIgn: Ignore subtitles (the projector in use)
+                { int vn = 0; string[] vq = PlayerProgram.MediaPlayerVersion.Split('.'); int va, vb, vc; if (vq.Length == 3 && int.TryParse(vq[0], out va) && int.TryParse(vq[1], out vb) && int.TryParse(vq[2], out vc)) vn = va * 1000000 + vb * 1000 + vc; viewAcc.Write(756, vn); }   // 2.264.0: ViewShared.ver: this player's version, for the renderer's banner, menu and log
+                viewAcc.Write(752, DpFixBits());   // 2.262.0: ViewShared.dpFix: which laser colour corrections are saved and were taken (the banner's applied row)
+                viewAcc.Write(760, CapFiles() ? 0 : 1);   // public edition: ViewShared.capOld: 1 = Capture sound Receiver (public 1.14.0's capFiles, the other way round, so the private player's 0 stays "like files")
+                viewAcc.Write(748, MlGen());   // 2.256.0: ViewShared.mlGen: Tone models, 0 Gen 1, 1 Gen 2
+                LaserStart();   // 2.167.0: always (it also reads the renderer's hold for the sound); the TITAN only when laser off on black is on
+                viewAcc.Write(196, RifeUp());   // 2.150.0: the made frame's upscale: 0 Lanczos, 1 RAVU-Zoom-AR   // 2.141.0: RIFE 48p (ViewShared.rife)   // 2.139.0: 3D films (the renderer's ViewShared.stereo)
                 viewAcc.Write(4, ++viewSeq);
                 viewAcc.Write(0, 0x56574543);
             }
@@ -2140,7 +2911,7 @@ namespace ClipGuard
         Keys geoLastKey;
         DateTime geoLastAt;
         int geoRun;
-        // 0.9.5: all 12 on the edges: 0-3 the top (left to right), 4-7 the bottom, 8-9 the
+        // 2.106.0: all 12 on the edges: 0-3 the top (left to right), 4-7 the bottom, 8-9 the
         // left side (upper, lower third), 10-11 the right side. OK goes round clockwise.
         static readonly string[] GeoPointNames = {
             "top left corner", "top, left third", "top, right third", "top right corner",
@@ -2150,7 +2921,7 @@ namespace ClipGuard
         static readonly float[] GeoU = { 0f, 1f / 3f, 2f / 3f, 1f, 0f, 1f / 3f, 2f / 3f, 1f, 0f, 0f, 1f, 1f };
         static readonly float[] GeoV = { 0f, 0f, 0f, 0f, 1f, 1f, 1f, 1f, 1f / 3f, 2f / 3f, 1f / 3f, 2f / 3f };
 
-        // ---- 1.5.0: lens colour fringe: the editor runs over a test pattern played as a film,
+        // ---- 2.157.0: lens colour fringe: the editor runs over a test pattern played as a film,
         // so the renderer's correction is what you see ------------------------------------
         bool caEdit;
         int caZone = 7, caCh;   // caCh 0 red, 1 blue
@@ -2158,7 +2929,7 @@ namespace ClipGuard
         Keys caLastKey;
         DateTime caLastAt;
         int caRun;
-        // 1.5.0: an on-screen panel that stays up the whole time. Select mode: arrows move the
+        // 2.157.2: an on-screen panel that stays up the whole time. Select mode: arrows move the
         // yellow highlight between buttons, OK presses it. Adjust mode: arrows move the fringe,
         // OK or Back go back to Select. The panel also takes mouse clicks.
         bool caAdjust;
@@ -2180,11 +2951,12 @@ namespace ClipGuard
             scrProf.CaOn = true;
             caZone = 7; caCh = 0; caFocus = 7; caAdjust = false;
             caEdit = true;
-            // 1.5.0: the pattern is a scope picture: shown as scope (stretched for the lens) without
+            // 2.157.2: the pattern is a scope picture: shown as scope (stretched for the lens) without
             // waiting for the renderer's letterbox check, which this clip (no film) doesn't start
             viewAspect = 2400;
             viewFilm++;
             PublishView();
+            PlayerLog.Write("[FRINGE] editor started for " + ScreenProjector() + " (lens " + scrProf.Lens.ToString(CultureInfo.InvariantCulture) + ")");
             Launch(clip, 0, null, false);   // (the film starts a moment later: player is set then)
         }
 
@@ -2193,11 +2965,20 @@ namespace ClipGuard
             if (!keep && caUndo != null) scrProf.Ca = (int[])caUndo.Clone();
             caEdit = false; caAdjust = false;
             SaveScreenProfile();
+            PlayerLog.Write("[FRINGE] " + (keep ? "saved: " : "cancelled, back to: ") + string.Join(",", Array.ConvertAll(scrProf.Ca, x => x.ToString(CultureInfo.InvariantCulture))));
             StopFilm(false);
             viewAspect = scrProf.Mode == 1 ? 2400 : (scrProf.Mode == 2 ? -1 : 0);   // back to the screen's setting
             PublishView();
-            message = keep ? "Colour fringe saved." : "Colour fringe left as it was.";
+            message = keep ? "Colour fringe saved for " + ScreenProjector() + "." : "Colour fringe left as it was.";
             Invalidate();
+        }
+
+        void CaLog(string what)
+        {
+            int j = caZone * 4;
+            PlayerLog.Write("[FRINGE] " + what + ": " + (caAdjust ? "adjust" : "select") + ", zone " + (caZone + 1).ToString(CultureInfo.InvariantCulture) + ", " + (caCh == 0 ? "red" : "blue")
+                + "; red " + scrProf.Ca[j].ToString(CultureInfo.InvariantCulture) + "," + scrProf.Ca[j + 1].ToString(CultureInfo.InvariantCulture)
+                + " blue " + scrProf.Ca[j + 2].ToString(CultureInfo.InvariantCulture) + "," + scrProf.Ca[j + 3].ToString(CultureInfo.InvariantCulture) + " (1/100 px)");
         }
 
         void CaRefresh()
@@ -2217,8 +2998,9 @@ namespace ClipGuard
             else if (b == CaBMove) caAdjust = true;
             else if (b == CaBUndoZone) { for (int n = 0; n < 4; n++) scrProf.Ca[caZone * 4 + n] = caUndo[caZone * 4 + n]; }
             else if (b == CaBZeroZone) { for (int n = 0; n < 4; n++) scrProf.Ca[caZone * 4 + n] = 0; }
-            else if (b == CaBSave) { CaEditEnd(true); return; }
-            else if (b == CaBCancel) { CaEditEnd(false); return; }
+            else if (b == CaBSave) { CaLog("button " + b); CaEditEnd(true); return; }
+            else if (b == CaBCancel) { CaLog("button " + b); CaEditEnd(false); return; }
+            CaLog("button " + b);
             CaRefresh();
         }
 
@@ -2244,7 +3026,7 @@ namespace ClipGuard
             bool play = k == Keys.MediaPlayPause || k == Keys.Space || k == Keys.Play || k == Keys.Pause;
             bool arrow = k == Keys.Left || k == Keys.Right || k == Keys.Up || k == Keys.Down;
             if (play) caCh = 1 - caCh;
-            else if (k == Keys.MediaStop) { for (int n = 0; n < 4; n++) scrProf.Ca[caZone * 4 + n] = caUndo[caZone * 4 + n]; }   // 1.5.0: undo zone, in either mode
+            else if (k == Keys.MediaStop) { for (int n = 0; n < 4; n++) scrProf.Ca[caZone * 4 + n] = caUndo[caZone * 4 + n]; }   // 2.157.4: undo zone, in either mode
             else if (caAdjust)
             {
                 if (back || k == Keys.Enter) { caAdjust = false; caFocus = CaBMove; }
@@ -2266,7 +3048,7 @@ namespace ClipGuard
             }
             else
             {
-                if (back) { CaEditEnd(true); return true; }
+                if (back) { CaLog("key " + k); CaEditEnd(true); return true; }
                 if (k == Keys.Enter) { CaPress(caFocus); return true; }
                 if (arrow)
                 {
@@ -2284,6 +3066,7 @@ namespace ClipGuard
                     caFocus = CaRows[r][c];
                 }
             }
+            CaLog("key " + k);
             CaRefresh();
             return true;
         }
@@ -2307,13 +3090,14 @@ namespace ClipGuard
         {
             caHits.Clear();
             int row = caZone / 5, col = caZone % 5;
-            // the panel at the side away from the zone being set, or (1.5.0) the zone the
+            // the panel at the side away from the zone being set, or (2.157.3) the zone the
             // yellow box is on, so it moves before you land on a zone it covers
             int sideCol = !caAdjust && caFocus < 15 ? caFocus % 5 : col;
             float pw = 440, ph = 1000, px = sideCol >= 3 ? 30 : W - pw - 30, py = 40, x0 = px + 24, iw = pw - 48;
             using (SolidBrush b = new SolidBrush(Color.FromArgb(235, 14, 15, 18))) g.FillRectangle(b, px, py, pw, ph);
             using (Pen p = new Pen(Color.White, 2)) g.DrawRectangle(p, px, py, pw, ph);
             Txt(g, "COLOUR FRINGE", 26, true, Color.White, x0, py + 14);
+            Txt(g, ScreenProjector(), 18, false, Color.White, x0, py + 48);
             // the mode, big
             Color cc = caCh == 0 ? CaRed : CaBlue;
             RectangleF mr = new RectangleF(x0, py + 82, iw, 64);
@@ -2371,7 +3155,7 @@ namespace ClipGuard
             {
                 geoEdit = false;
                 SaveScreenProfile();
-                message = "Screen geometry saved.";
+                message = "Screen geometry saved for " + ScreenProjector() + ".";
                 Invalidate();
                 return true;
             }
@@ -2396,7 +3180,7 @@ namespace ClipGuard
             return true;
         }
 
-        // The same surface as the renderer: each edge a smooth curve through its 4
+        // The same surface as the renderer (2.106.0): each edge a smooth curve through its 4
         // points (a corner, two thirds, a corner), the inside blended from the four edges
         // (a Coons patch), so nothing inside can kink.
         static float Lag4(float t, float a, float b, float c, float d)
@@ -2523,7 +3307,7 @@ namespace ClipGuard
         }
         int[] GeoPts() { return GeoActive() ? (int[])scrProf.Pt.Clone() : null; }
 
-        // 1.5.0: the lens colour fringe on the player's own screens (menus, the bar over a film,
+        // 2.157.4: the lens colour fringe on the player's own screens (menus, the bar over a film,
         // the fringe panel), after the geometry bend, as the renderer does on the film
         int[] CaPts()
         {
@@ -2578,7 +3362,7 @@ namespace ClipGuard
             return dst;
         }
 
-        // one channel, bicubic (1.5.1: Catmull-Rom, 4 x 4; was bilinear); see-through (key)
+        // one channel, bicubic (2.158.0: Catmull-Rom, 4 x 4; was bilinear); see-through (key)
         // pixels left out; own value when none is left; kept within the nearest 4 (no halos)
         static int CaSample(int[] a, int W, int H, float x, float y, int sh, int key, int own)
         {
@@ -2649,7 +3433,7 @@ namespace ClipGuard
                     float v = j / 6f;
                     PointF[] line = new PointF[65];
                     for (int s2 = 0; s2 <= 64; s2++) line[s2] = GeoWarp(pt, s2 / 64f, v, W, H);
-                    g.DrawLines(j % 2 == 0 ? thick : thin, line);   // 0.9.5: the edges and the side points' thirds
+                    g.DrawLines(j % 2 == 0 ? thick : thin, line);   // 2.106.0: the edges and the side points' thirds
                 }
             }
             // the 12 points
@@ -2669,13 +3453,12 @@ namespace ClipGuard
             g.Restore(st);
             using (SolidBrush b = new SolidBrush(Color.FromArgb(225, 14, 15, 18))) g.FillRectangle(b, 560, 400, 800, 230);
             using (Pen p = new Pen(Color.White, 2)) g.DrawRectangle(p, 560, 400, 800, 230);
-            Txt(g, "DEFINE SCREEN", 26, true, Color.FromArgb(232, 32, 42), 600, 420);
+            Txt(g, "DEFINE SCREEN  ·  " + ScreenProjector().ToUpperInvariant(), 26, true, Color.FromArgb(232, 32, 42), 600, 420);
             Txt(g, "Point " + (Array.IndexOf(GeoOrder, geoSel) + 1).ToString(CultureInfo.InvariantCulture) + " of 12:  " + GeoPointNames[geoSel], 30, true, Color.White, 600, 470);
             Txt(g, "Arrows move it onto the screen's edge (hold for faster)", 22, false, Color.White, 600, 525);
             Txt(g, "OK: next point     Back: save     Stop: undo all", 22, true, Color.White, 600, 565);
         }
 #endif
-
 
         bool startedOnce;
         void Start()
@@ -2683,7 +3466,16 @@ namespace ClipGuard
 #if PLAYER
             // 2.64.0: Picture > Start in: Video Processor starts the capture at once; the
             // library loads behind it.
-            if (!startedOnce) { startedOnce = true; LoadScreenProfile(); if (Ini("StartIn", "Library") == "VideoProcessor") BeginInvoke((MethodInvoker)delegate { StartCapture(); }); }
+            // 2.100.0: first the display is set (4K 23.976 Hz, RGB 10-bit full, Reference-mode
+            // defaults), then the greeting asks which projector is on; Video Processor waits for it.
+            if (!startedOnce)
+            {
+                startedOnce = true;
+                LoadScreenProfile();   // 2.105.0
+                greetThenVp = Ini("StartIn", "Library") == "VideoProcessor";
+                greetOn = false;   // 2.265.0: no greeting: the projector is looked for; a screen asks only when none answers
+                GreetDetect();
+            }
 #endif
             if (token.Length == 0) { BeginSignIn(); return; }
             // 2.55.0: the servers that answered last time, and the library as it was, at once;
@@ -2702,7 +3494,7 @@ namespace ClipGuard
         }
 
         // Each remembered server is asked once (4 s); if one doesn't answer, the full
-        // search through plex.tv runs, as before. Not for one that didn't answer last time either (LibraryWatchTick
+        // search through plex.tv runs, as before. 2.244.7: not for one that didn't answer last time either (LibraryWatchTick
         // keeps trying it); one that answers again is used again.
         void CheckServersThenRefresh()
         {
@@ -2735,8 +3527,8 @@ namespace ClipGuard
                 Server sv = sv0;
                 Thread th = new Thread(delegate()
                 {
-                    try { Plex.Http("GET", sv.Uri + "/identity", sv.Token, 4000); lock (ok) ok.Add(sv); }
-                    catch (Exception) { }
+                    try { Plex.Http("GET", sv.Uri + "/identity", sv.Token, 4000); PlexLog("check " + sv.Name + " " + sv.Uri + ": ok"); lock (ok) ok.Add(sv); }
+                    catch (Exception ex) { PlexLog("check " + sv.Name + " " + sv.Uri + ": " + PlexErr(ex)); }
                 });
                 th.IsBackground = true; th.Start(); ts.Add(th);
             }
@@ -2793,9 +3585,10 @@ namespace ClipGuard
             Dictionary<string, object> d = new Dictionary<string, object>();
             d["s"] = m.Srv.Id; d["k"] = m.Key; d["t"] = m.Title; d["th"] = m.Thumb; d["a"] = m.Art; d["su"] = m.Summary; d["r"] = m.Rating;
             d["y"] = m.Year; d["du"] = m.Duration; d["o"] = m.Offset; d["v"] = m.ViewCount; d["ad"] = m.AddedAt;
-            d["re"] = m.Res; d["h"] = m.Hdr; d["au"] = m.Audio; d["dv"] = m.Dovi;
+            d["re"] = m.Res; d["h"] = m.Hdr; d["au"] = m.Audio; d["dv"] = m.Dovi; d["fr"] = m.Fps;
             d["ty"] = m.Type; d["st"] = m.ShowTitle; d["sk"] = m.ShowKey; d["pk"] = m.SeasonKey; d["sth"] = m.ShowThumb;
-            d["sn"] = m.SeasonNum; d["en"] = m.EpNum; d["lc"] = m.LeafCount; d["vl"] = m.ViewedLeafCount; d["lib"] = m.Lib;
+            d["sn"] = m.SeasonNum; d["en"] = m.EpNum; d["lc"] = m.LeafCount; d["vl"] = m.ViewedLeafCount;
+                d["lib"] = m.Lib;   // 1.17.0
             return d;
         }
 
@@ -2808,10 +3601,11 @@ namespace ClipGuard
             m.Srv = sv; m.Key = Plex.Str(o, "k"); m.Title = Plex.Str(o, "t"); m.Thumb = Plex.Str(o, "th"); m.Art = Plex.Str(o, "a");
             m.Summary = Plex.Str(o, "su"); m.Rating = Plex.Str(o, "r"); m.Year = (int)Plex.Num(o, "y"); m.Duration = Plex.Num(o, "du");
             m.Offset = Plex.Num(o, "o"); m.ViewCount = (int)Plex.Num(o, "v"); m.AddedAt = Plex.Num(o, "ad");
-            m.Res = Plex.Str(o, "re"); m.Hdr = Plex.Str(o, "h"); m.Audio = Plex.Str(o, "au"); m.Dovi = Plex.Str(o, "dv");
+            m.Res = Plex.Str(o, "re"); m.Hdr = Plex.Str(o, "h"); m.Audio = Plex.Str(o, "au"); m.Dovi = Plex.Str(o, "dv"); m.Fps = Plex.Dbl(o, "fr");
             string ty = Plex.Str(o, "ty"); if (ty.Length > 0) m.Type = ty;
             m.ShowTitle = Plex.Str(o, "st"); m.ShowKey = Plex.Str(o, "sk"); m.SeasonKey = Plex.Str(o, "pk"); m.ShowThumb = Plex.Str(o, "sth");
-            m.SeasonNum = (int)Plex.Num(o, "sn"); m.EpNum = (int)Plex.Num(o, "en"); m.LeafCount = (int)Plex.Num(o, "lc"); m.ViewedLeafCount = (int)Plex.Num(o, "vl"); m.Lib = Plex.Str(o, "lib");
+            m.SeasonNum = (int)Plex.Num(o, "sn"); m.EpNum = (int)Plex.Num(o, "en"); m.LeafCount = (int)Plex.Num(o, "lc"); m.ViewedLeafCount = (int)Plex.Num(o, "vl");
+                m.Lib = Plex.Str(o, "lib");   // 1.17.0
             return m;
         }
 
@@ -2968,6 +3762,7 @@ namespace ClipGuard
             List<Server> found = null, were = new List<Server>(servers);
             Bg2(delegate { found = AskPlexTv(were); }, delegate
             {
+                PlexLog("found " + found.Count + " server(s): " + string.Join(", ", found.ConvertAll(delegate(Server x) { return x.Name + " " + x.Uri + (x.Owned ? " (owned)" : "") + (x.Down ? " (not answering)" : ""); }).ToArray()));
                 servers = found;
                 if (choice != "all" && servers.Find(delegate(Server x) { return x.Id == choice; }) == null) choice = "all";
                 SaveServerCache();
@@ -2975,7 +3770,7 @@ namespace ClipGuard
             });
         }
 
-        // The account's servers, each at the first address that answers. The ones that don't answer too, marked Down, at the
+        // The account's servers, each at the first address that answers. 2.244.7: the ones that don't answer too, marked Down, at the
         // address they had; none answers: an error.
         List<Server> AskPlexTv(List<Server> were)
         {
@@ -3044,7 +3839,7 @@ namespace ClipGuard
 
         List<Server> Chosen()
         {
-            // the ones that answer; the chosen one doesn't: all the others, until it does again
+            // 2.244.7: the ones that answer; the chosen one doesn't: all the others, until it does again
             List<Server> up = servers.FindAll(delegate(Server x) { return !x.Down; });
             if (up.Count == 0) up = new List<Server>(servers);
             List<Server> one = up.FindAll(delegate(Server x) { return x.Id == choice; });
@@ -3056,7 +3851,7 @@ namespace ClipGuard
         // ---- the library -----------------------------------------------------------
         void LoadLibrary() { LoadLibrary(false); }
 
-        // 1.3.0: films added to Plex show up without a restart. While the library is on screen,
+        // 2.152.0: films added to Plex show up without a restart. While the library is on screen,
         // every 2 minutes (and just after a film ends) the servers' library sections are asked
         // (one small request each); when a section's update or scan time changed since the last
         // look, the library reloads quietly (where you are stays as it is).
@@ -3083,7 +3878,7 @@ namespace ClipGuard
             libNextCheck = DateTime.Now.AddMinutes(2);
             List<Server> use = Chosen();
             string sig = null;
-            // a server that didn't answer is tried again: at its address, then at every address plex.tv has for it
+            // 2.244.7: a server that didn't answer is tried again: at its address, then at every address plex.tv has for it
             List<Server> were = new List<Server>(servers), gone = were.FindAll(delegate(Server x) { return x.Down; });
             if (gone.Count > 0)
             {
@@ -3103,6 +3898,7 @@ namespace ClipGuard
                     }
                     else foreach (Server sv in back) sv.Down = false;
                     SaveServerCache();
+                    PlexLog("a server answers again: loading its films");
                     if (player == null && !CapNow) LoadLibrary(true); else libSig = "";   // "": the next look loads them
                 }, delegate(Exception ex) { LibraryCheck(use, sig); });
                 return;
@@ -3136,10 +3932,15 @@ namespace ClipGuard
         // quiet: the cached library stays on screen and is swapped for the fresh one.
         void LoadLibrary(bool quiet)
         {
-            libSig = null; libNextCheck = DateTime.Now.AddSeconds(30);   // 1.3.0: a new baseline soon after this load
+            libSig = null; libNextCheck = DateTime.Now.AddSeconds(30);   // 2.152.0: a new baseline soon after this load
             if (!quiet) Busy("Loading your movies...");
             List<Movie> all = new List<Movie>(), c = new List<Movie>(), rec = new List<Movie>(), tv = new List<Movie>(), rtv = new List<Movie>();
             List<Server> use = Chosen();
+            // 2.200.1: every load is written to plex.log, and a load that fails or comes back short
+            // looks for the servers again and reloads once (what signing out and in did by hand)
+            bool bad = false;
+            PlexLog("load" + (quiet ? " (quiet)" : "") + ": server choice " + choice + ", " + use.Count + " server(s): " +
+                string.Join(", ", use.ConvertAll(delegate(Server x) { return x.Name + " " + x.Uri + (x.Owned ? " (owned)" : ""); }).ToArray()));
             Bg2(delegate
             {
                 foreach (Server sv in use)
@@ -3147,6 +3948,7 @@ namespace ClipGuard
                     try
                     {
                         object secs = Plex.Get(Plex.Json(Plex.Http("GET", Url(sv, "/library/sections"), sv.Token, 15000)), "MediaContainer");
+                        PlexLog(sv.Name + ": " + Plex.Arr(secs, "Directory").Length + " section(s)");
                         foreach (object d in Plex.Arr(secs, "Directory"))
                         {
                             string k = Plex.Str(d, "key");
@@ -3156,31 +3958,45 @@ namespace ClipGuard
                                 try
                                 {
                                     object sc = Plex.Get(Plex.Json(Plex.Http("GET", Url(sv, "/library/sections/" + k + "/all?type=2&sort=titleSort"), sv.Token, 60000)), "MediaContainer");
-                                    foreach (object m in Plex.Arr(sc, "Metadata")) { Movie mv = Plex.ToMovie(m); mv.Srv = sv; mv.Type = "show"; mv.Lib = Plex.Str(d, "title"); tv.Add(mv); }
+                                    int n0 = tv.Count;
+                                    foreach (object m in Plex.Arr(sc, "Metadata")) { Movie mv = Plex.ToMovie(m); mv.Srv = sv; mv.Type = "show";
+                            mv.Lib = Plex.Str(d, "title");   // 1.17.0
+                            tv.Add(mv); }
+                                    PlexLog(sv.Name + ": TV section " + k + " \"" + Plex.Str(d, "title") + "\": " + (tv.Count - n0) + " shows (Plex says " + Plex.Num(sc, "totalSize") + "/" + Plex.Num(sc, "size") + ")");
                                 }
-                                catch (Exception) { }
+                                catch (Exception ex) { bad = true; PlexLog(sv.Name + ": TV section " + k + " failed: " + PlexErr(ex)); }
                                 // 2.71.0: Recently Added TV (Plex groups a season added at once into one item)
                                 try
                                 {
                                     object ra = Plex.Get(Plex.Json(Plex.Http("GET", Url(sv, "/library/sections/" + k + "/recentlyAdded?X-Plex-Container-Start=0&X-Plex-Container-Size=30"), sv.Token, 15000)), "MediaContainer");
                                     foreach (object m in Plex.Arr(ra, "Metadata")) { Movie mv = RecentTvItem(m); if (mv != null) { mv.Srv = sv; rtv.Add(mv); } }
                                 }
-                                catch (Exception) { }
+                                catch (Exception ex) { bad = true; PlexLog(sv.Name + ": recently added TV " + k + " failed: " + PlexErr(ex)); }
                                 continue;
                             }
                             if (Plex.Str(d, "type") != "movie") continue;
                             object mc = Plex.Get(Plex.Json(Plex.Http("GET", Url(sv, "/library/sections/" + k + "/all?type=1&sort=titleSort"), sv.Token, 60000)), "MediaContainer");
-                            foreach (object m in Plex.Arr(mc, "Metadata")) { Movie mv = Plex.ToMovie(m); mv.Srv = sv; mv.Lib = Plex.Str(d, "title"); all.Add(mv); }
+                            int a0 = all.Count;
+                            foreach (object m in Plex.Arr(mc, "Metadata")) { Movie mv = Plex.ToMovie(m); mv.Srv = sv;
+                            mv.Lib = Plex.Str(d, "title");   // 1.17.0
+                            all.Add(mv); }
+                            long total = Plex.Num(mc, "totalSize"), size = Plex.Num(mc, "size");
+                            PlexLog(sv.Name + ": movie section " + k + " \"" + Plex.Str(d, "title") + "\": " + (all.Count - a0) + " movies (Plex says " + total + "/" + size + ")");
+                            if (total > all.Count - a0) bad = true;
                             try
                             {
                                 object rc = Plex.Get(Plex.Json(Plex.Http("GET", Url(sv, "/library/sections/" + k + "/recentlyAdded?X-Plex-Container-Start=0&X-Plex-Container-Size=30"), sv.Token, 15000)), "MediaContainer");
+                                int r0 = rec.Count;
                                 foreach (object m in Plex.Arr(rc, "Metadata")) if (Plex.Str(m, "type") == "movie") { Movie mv = Plex.ToMovie(m); mv.Srv = sv; rec.Add(mv); }
+                                PlexLog(sv.Name + ": recently added movies " + k + ": " + (rec.Count - r0));
                             }
-                            catch (Exception) { }
+                            catch (Exception ex) { bad = true; PlexLog(sv.Name + ": recently added movies " + k + " failed: " + PlexErr(ex)); }
                         }
+                        int c0 = c.Count;
                         LoadContinue(sv, c);
+                        PlexLog(sv.Name + ": continue watching " + (c.Count - c0));
                     }
-                    catch (Exception) { if (use.Count == 1) throw; }
+                    catch (Exception ex) { bad = true; PlexLog(sv.Name + " failed: " + PlexErr(ex)); if (use.Count == 1) throw; }
                 }
                 rec.Sort(delegate(Movie a, Movie b) { return b.AddedAt.CompareTo(a.AddedAt); });
                 if (rec.Count > 30) rec.RemoveRange(30, rec.Count - 30);
@@ -3188,6 +4004,11 @@ namespace ClipGuard
                 if (rtv.Count > 30) rtv.RemoveRange(30, rtv.Count - 30);
             }, delegate
             {
+                int before = movies.Count;
+                if (before >= 10 && all.Count < before / 2) { bad = true; PlexLog("short: " + all.Count + " movies, " + before + " before"); }
+                PlexLog("done: " + all.Count + " movies, " + rec.Count + " recently added, " + tv.Count + " shows, " + c.Count + " continue/next up" + (bad ? " (not right)" : ""));
+                if (bad && LibRetry()) return;
+                if (!bad) libRetried = false;
                 all.Sort(delegate(Movie a, Movie b) { return string.Compare(SortTitle(a.Title ?? ""), SortTitle(b.Title ?? ""), StringComparison.OrdinalIgnoreCase); });
                 tv.Sort(delegate(Movie a, Movie b) { return string.Compare(SortTitle(a.Title ?? ""), SortTitle(b.Title ?? ""), StringComparison.OrdinalIgnoreCase); });
                 movies = all; recent = rec; shows = tv; recentTv = rtv;
@@ -3212,7 +4033,46 @@ namespace ClipGuard
                 scr = TabScreen(tab);
                 if (tab == 0) homeRow = HomeRows()[0];
                 Invalidate();
-            }, quiet ? (Action<Exception>)delegate(Exception ex) { } : null);
+            }, delegate(Exception ex)
+            {
+                PlexLog("load failed: " + PlexErr(ex));
+                if (LibRetry()) return;
+                if (!quiet) ShowError(ex);
+            });
+        }
+
+        // 2.200.1: once per bad load (until a good one), look for the servers again through plex.tv
+        // and reload; the library on screen stays meanwhile.
+        bool libRetried;
+        bool LibRetry()
+        {
+            if (libRetried || string.IsNullOrEmpty(token)) return false;
+            libRetried = true;
+            PlexLog("looking for the servers again");
+            FindServersQuiet();
+            return true;
+        }
+
+        internal static readonly string PlexLogPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "MediaPlayer", "plex.log");
+        static void PlexLog(string line)
+        {
+            try
+            {
+                lock (PlexLogPath)
+                {
+                    FileInfo fi = new FileInfo(PlexLogPath);
+                    if (fi.Exists && fi.Length > 2000000) File.Delete(PlexLogPath);
+                    File.AppendAllText(PlexLogPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture) + "  " + line + "\r\n");
+                }
+            }
+            catch (Exception) { }
+        }
+
+        static string PlexErr(Exception ex)
+        {
+            WebException we = ex as WebException;
+            if (we != null && we.Response is HttpWebResponse) return "HTTP " + (int)((HttpWebResponse)we.Response).StatusCode + " " + we.Message;
+            return ex.GetType().Name + ": " + ex.Message;
         }
 
         // 2.71.0: Continue Watching keeps what you are partway through; an episode not started
@@ -3263,7 +4123,7 @@ namespace ClipGuard
             Bg2(delegate { foreach (Server sv in use) { try { LoadContinue(sv, c); } catch (Exception) { } } }, delegate
             {
                 SplitContinue(c);   // 2.71.0
-                ShareMedia();   // 1.14.0: the reloaded copies get the HDR details (the HDR tags) again
+                ShareMedia();   // 2.195.0: the reloaded copies get the HDR details (the DV / HDR10 tags) again
                 // Keep the grid's resume points in step.
                 Dictionary<string, Movie> byKey = new Dictionary<string, Movie>();
                 foreach (Movie m in c) byKey[m.Srv.Id + "/" + m.Key] = m;
@@ -3320,7 +4180,7 @@ namespace ClipGuard
                     if (File.Exists(file)) b = File.ReadAllBytes(file);
                     else
                     {
-                        b = Plex.Bytes(sv.Uri + "/photo/:/transcode?width=" + wh[0] + "&height=" + wh[1] + "&minSize=1&upscale=1&url=" + Uri.EscapeDataString(path)
+                        b = Plex.Bytes(sv.Uri + "/photo/:/transcode?width=" + wh[0] + "&height=" + wh[1] + "&minSize=1&upscale=1" + (path.IndexOf("clearLogo", StringComparison.OrdinalIgnoreCase) >= 0 ? "&format=png" : "") + "&url=" + Uri.EscapeDataString(path)
                             + "&X-Plex-Token=" + Uri.EscapeDataString(sv.Token), 15000);
                         try { File.WriteAllBytes(file, b); } catch (Exception) { }
                     }
@@ -3365,14 +4225,16 @@ namespace ClipGuard
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
 #if PLAYER
-            if (SsInput()) return true;   // 1.18.0: this key only ends the screensaver
+            if (SsInput()) return true;   // 2.249.0: this key only ends the screensaver
 #endif
             if (learning) { LearnCode(keyData, Remote.OfKey(keyData)); Invalidate(); return true; }
 #if PLAYER
             if (calState != 0) { CalDlgKey(keyData); Invalidate(); return true; }   // typing: no remote mapping
 #endif
             Keys tk = Remote.Translate(remote, keyData);
-            if (t48State != 0) { T48Key(tk); Invalidate(); return true; }   // 1.2.0: the 48 Hz test's answer
+#if PLAYER && TEST
+            if (t48State != 0) { T48Key(tk); Invalidate(); return true; }   // 2.129.0: the 48 Hz test's answer
+#endif
             if (OnKey(tk)) { MenuSound(tk & Keys.KeyCode); Invalidate(); return true; }   // 2.86.0: menu sounds
             return base.ProcessCmdKey(ref msg, keyData);
         }
@@ -3408,7 +4270,7 @@ namespace ClipGuard
         {
             Keys kc = k & Keys.KeyCode;
             if (kc == Keys.ControlKey || kc == Keys.ShiftKey || kc == Keys.Menu || kc == Keys.LWin || kc == Keys.RWin || kc == Keys.None) return;
-            if (kc == Keys.Delete && (k & Keys.Modifiers) == 0) { learnMap[learnIdx] = ""; LearnNext(); return; }   // 1.16.3: Delete on the keyboard: no button for this one (clears what it had)
+            if (kc == Keys.Delete && (k & Keys.Modifiers) == 0) { learnMap[learnIdx] = ""; LearnNext(); return; }   // 2.244.25: Delete on the keyboard: no button for this one (clears what it had)
             int used = Remote.Find(learnMap, code);
             if (used >= 0)
             {
@@ -3463,7 +4325,8 @@ namespace ClipGuard
 #if PLAYER
             if (calState != 0) return CalDlgKey(k);   // 2.66.0: the calibration dialog has the keyboard
             if (aboutOn) return AboutKey(k);   // 2.89.1
-            if (geoEdit) return GeoEditKey(k);   // 0.9.5
+            if (greetOn) return GreetKey(k);   // 2.100.0
+            if (geoEdit) return GeoEditKey(k);   // 2.105.0
             // 2.73.0: Esc is Back; the player closes only from the Power tab (Alt+F4 stays as a
             // keyboard-only way out).
             if (k == (Keys.Alt | Keys.F4)) { Quit(); return true; }
@@ -3517,7 +4380,7 @@ namespace ClipGuard
                 else if (k == Keys.Down || k == Keys.Enter)
                 {
 #if PLAYER
-                    if (tab == TabVP && k == Keys.Enter) { StartCapture(); return true; }
+                    if (tab == TabVP && (k == Keys.Enter || k == Keys.Down)) { StartCapture(); return true; }
 #endif
                     navFocus = false;
                 }
@@ -3580,8 +4443,6 @@ namespace ClipGuard
             return true;
         }
 
-        // 2.78.0: Restart: a small hidden PowerShell waits for this process to end, then starts
-        // the player again (which also picks up an update).
 
         void RestartPlayer()
         {
@@ -3601,18 +4462,87 @@ namespace ClipGuard
             Quit();
         }
 
+        // 2.106.0: Update and shut down: Windows installs what it has downloaded, shows its own
+        // "Working on updates", then powers off. Without updates it is a plain shutdown.
+        [StructLayout(LayoutKind.Sequential)] struct TokPriv { public uint Count; public long Luid; public uint Attr; }
+        [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr h, uint access, out IntPtr tok);
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool LookupPrivilegeValue(string sys, string name, out long luid);
+        [DllImport("advapi32.dll", SetLastError = true)] static extern bool AdjustTokenPrivileges(IntPtr tok, bool disableAll, ref TokPriv newState, int len, IntPtr prev, IntPtr retLen);
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern uint InitiateShutdownW(string machine, string message, uint grace, uint flags, uint reason);
+        [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+        static bool UpdateAndShutDown()
+        {
+            try
+            {
+                IntPtr tok;
+                if (OpenProcessToken(GetCurrentProcess(), 0x20 | 0x8, out tok))   // adjust, query
+                {
+                    TokPriv tp = new TokPriv { Count = 1, Attr = 2 };   // enabled
+                    if (LookupPrivilegeValue(null, "SeShutdownPrivilege", out tp.Luid)) AdjustTokenPrivileges(tok, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
+                }
+                // power off + install updates, 5 s grace (the player closes cleanly first), planned
+                return InitiateShutdownW(null, null, 5, 0x8 | 0x40, 0x80000000u) == 0;
+            }
+            catch (Exception) { return false; }
+        }
+
+        // 2.106.0: while the player runs, Windows Update is asked to look for updates and
+        // download them (two minutes after the start, in the background), so "Update and shut
+        // down" has them ready. What happened goes to winupdate.log next to clipguard.ini.
+        static void WinUpdatePrefetch(string logDir)
+        {
+            Thread t = new Thread(delegate()
+            {
+                Thread.Sleep(120000);
+                Action<string> log = delegate(string line)
+                {
+                    try { File.AppendAllText(Path.Combine(logDir, "winupdate.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "  " + line + "\r\n"); } catch (Exception) { }
+                };
+                Func<object, string, object[], object> call = delegate(object o, string name, object[] a) { return o.GetType().InvokeMember(name, System.Reflection.BindingFlags.InvokeMethod, null, o, a); };
+                Func<object, string, object[], object> get = delegate(object o, string name, object[] a) { return o.GetType().InvokeMember(name, System.Reflection.BindingFlags.GetProperty, null, o, a); };
+                try
+                {
+                    object session = Activator.CreateInstance(Type.GetTypeFromProgID("Microsoft.Update.Session"));
+                    object searcher = call(session, "CreateUpdateSearcher", null);
+                    object result = call(searcher, "Search", new object[] { "IsInstalled=0 and IsHidden=0 and Type='Software'" });
+                    object updates = get(result, "Updates", null);
+                    int n = (int)get(updates, "Count", null);
+                    if (n == 0) { log("No updates waiting."); return; }
+                    object coll = Activator.CreateInstance(Type.GetTypeFromProgID("Microsoft.Update.UpdateColl"));
+                    List<string> names = new List<string>();
+                    for (int i = 0; i < n; i++)
+                    {
+                        object u = get(updates, "Item", new object[] { i });
+                        if (!(bool)get(u, "EulaAccepted", null)) continue;           // one needing a licence accepted is left to Windows
+                        if ((bool)get(u, "IsDownloaded", null)) { names.Add(get(u, "Title", null) + " (already downloaded)"); continue; }
+                        call(coll, "Add", new object[] { u });
+                        names.Add((string)get(u, "Title", null));
+                    }
+                    log(n.ToString(CultureInfo.InvariantCulture) + " waiting: " + string.Join("; ", names.ToArray()));
+                    if ((int)get(coll, "Count", null) == 0) return;
+                    object dl = call(session, "CreateUpdateDownloader", null);
+                    dl.GetType().InvokeMember("Updates", System.Reflection.BindingFlags.SetProperty, null, dl, new object[] { coll });
+                    object r = call(dl, "Download", null);
+                    log("Download finished, result " + get(r, "ResultCode", null) + " (2 = done; they install at the next Update and shut down).");
+                }
+                catch (Exception ex) { log("Windows Update could not be asked: " + (ex.InnerException ?? ex).Message); }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
         void ShutDownPc()
         {
             // Windows waits 5 s, so the player closes cleanly first (Plex told where you
             // stopped, the projector's refresh rate restored).
-            try
-            {
-                ProcessStartInfo si = new ProcessStartInfo("shutdown.exe", "/s /t 5");
-                si.CreateNoWindow = true;
-                si.UseShellExecute = false;
-                Process.Start(si);
-            }
-            catch (Exception ex) { message = "Windows did not start the shutdown: " + ex.Message; Invalidate(); return; }
+                try
+                {
+                    ProcessStartInfo si = new ProcessStartInfo("shutdown.exe", "/s /t 5");
+                    si.CreateNoWindow = true;
+                    si.UseShellExecute = false;
+                    Process.Start(si);
+                }
+                catch (Exception ex) { message = "Windows did not start the shutdown: " + ex.Message; Invalidate(); return; }
             Quit();
         }
 
@@ -3886,20 +4816,50 @@ namespace ClipGuard
 
         // ---- details -----------------------------------------------------------------
         bool detOnVersion;   // 2.55.0: focus on the Version row (films with more than one version)
+        // 2.99.0: details screen rows below the buttons: chapters (2) and More like this (3)
+        int detLow, detChap, detSim;
+        float detScroll;
+
+        // 2.99.0: films like this one in the library (Plex's similar list, else its related hub).
+        static void LoadSimilar(Movie m)
+        {
+            if (m.Type != "movie" || m.Similar != null) return;
+            List<Movie> l = new List<Movie>();
+            try
+            {
+                object mc = Plex.Get(Plex.Json(Plex.Http("GET", Url(m.Srv, "/library/metadata/" + m.Key + "/similar?count=16"), m.Srv.Token, 15000)), "MediaContainer");
+                foreach (object o in Plex.Arr(mc, "Metadata")) if (Plex.Str(o, "type") == "movie" && l.Count < 16) { Movie x = Plex.ToMovie(o); x.Srv = m.Srv; l.Add(x); }
+            }
+            catch (Exception) { }
+            if (l.Count == 0)
+                try
+                {
+                    object mc = Plex.Get(Plex.Json(Plex.Http("GET", Url(m.Srv, "/hubs/metadata/" + m.Key + "/related?count=16"), m.Srv.Token, 15000)), "MediaContainer");
+                    foreach (object h in Plex.Arr(mc, "Hub"))
+                        foreach (object o in Plex.Arr(h, "Metadata"))
+                            if (Plex.Str(o, "type") == "movie" && l.Count < 16 && Plex.Str(o, "ratingKey") != m.Key && !l.Exists(delegate(Movie y) { return y.Key == Plex.Str(o, "ratingKey"); }))
+                            { Movie x = Plex.ToMovie(o); x.Srv = m.Srv; l.Add(x); }
+                }
+                catch (Exception) { }
+            m.Similar = l;
+        }
+
         void OpenDetails(Movie m, Screen2 from)
         {
+            detLow = 0; detChap = 0; detSim = 0; detScroll = 0;
             det = m;
             detailsFrom = from;
             detBtn = 0;
             detOnVersion = false;
             scr = Screen2.Details;
-            if (!m.Detailed)
+            if (!m.Detailed || !m.Info)   // 2.98.0: and the cast, ratings and logo
             {
                 Bg2(delegate
                 {
-                    object mc = Plex.Get(Plex.Json(Plex.Http("GET", Url(m.Srv, "/library/metadata/" + m.Key), m.Srv.Token, 15000)), "MediaContainer");
+                    object mc = Plex.Get(Plex.Json(Plex.Http("GET", Url(m.Srv, "/library/metadata/" + m.Key + "?includeChapters=1"), m.Srv.Token, 15000)), "MediaContainer");
                     object[] md = Plex.Arr(mc, "Metadata");
-                    if (md.Length > 0) { Plex.FillMedia(m, md[0]); if (m.Summary.Length == 0) m.Summary = Plex.Str(md[0], "summary"); m.Offset = Plex.Num(md[0], "viewOffset"); }
+                    if (md.Length > 0) LoadSimilar(m);   // 2.99.0
+                    if (md.Length > 0) { Plex.FillMedia(m, md[0]); Plex.FillExtras(m, md[0]); Plex.FillInfo(m, md[0]); if (m.Summary.Length == 0) m.Summary = Plex.Str(md[0], "summary"); m.Offset = Plex.Num(md[0], "viewOffset"); }
                 }, delegate { Invalidate(); });
             }
         }
@@ -3927,8 +4887,36 @@ namespace ClipGuard
 #endif
             if (back) { scr = detailsFrom; return true; }
             bool many = det.Versions.Count > 1;
-            if (k == Keys.Down && many) { detOnVersion = true; return true; }
-            if (k == Keys.Up && detOnVersion) { detOnVersion = false; return true; }
+            // 2.99.0: Up / Down move through the rows: buttons, version, chapters, More like this
+            if (k == Keys.Down || k == Keys.Up)
+            {
+                List<int> rows = new List<int> { 0 };
+                if (many) rows.Add(1);
+                if (det.Chapters.Count > 0) rows.Add(2);
+                if (det.Similar != null && det.Similar.Count > 0) rows.Add(3);
+                int cur = rows.IndexOf(detLow != 0 ? detLow : (detOnVersion ? 1 : 0));
+                int nx = Math.Max(0, Math.Min(rows.Count - 1, cur + (k == Keys.Down ? 1 : -1)));
+                int r = rows[nx];
+                detOnVersion = r == 1;
+                detLow = r >= 2 ? r : 0;
+                return true;
+            }
+            if (detLow == 2)
+            {
+                int n = det.Chapters.Count;
+                if (k == Keys.Left) detChap = Math.Max(0, detChap - 1);
+                else if (k == Keys.Right) detChap = Math.Min(n - 1, detChap + 1);
+                else if (k == Keys.Enter && n > 0) Play(det, det.Chapters[Math.Min(detChap, n - 1)].Start);
+                return true;
+            }
+            if (detLow == 3)
+            {
+                int n = det.Similar == null ? 0 : det.Similar.Count;
+                if (k == Keys.Left) detSim = Math.Max(0, detSim - 1);
+                else if (k == Keys.Right) detSim = Math.Min(n - 1, detSim + 1);
+                else if (k == Keys.Enter && n > 0) OpenDetails(det.Similar[Math.Min(detSim, n - 1)], detailsFrom);
+                return true;
+            }
             if (detOnVersion)
             {
                 if (k == Keys.Left || k == Keys.Right)
@@ -3968,7 +4956,7 @@ namespace ClipGuard
         }
 
         // ---- settings ------------------------------------------------------------------
-        // 1.8.0: the picture's real hold in ms, as the renderer reports it (frames x the film's own frame
+        // 2.167.0: the picture's real hold in ms, as the renderer reports it (frames x the film's own frame
         // length; 0 in HDR passthrough). Until it has reported, the old estimate at 23.976 fps.
         static volatile int rendererHoldMs = -1;
         int LookAheadMs() { int r = rendererHoldMs; return r >= 0 ? r : (int)Math.Round(host.LookAheadFrames() * 1000.0 / 23.976); }
@@ -3986,9 +4974,16 @@ namespace ClipGuard
             if (!int.TryParse(Ini("GameAudioDelay", "0"), NumberStyles.Integer, CultureInfo.InvariantCulture, out d)) d = 0;
             return Math.Max(-500, Math.Min(500, d));
         }
-        // 1.14.0: Capture sound: 0 Receiver (the capture card after the receiver: as before), 1 This PC (the source straight
-        // into the capture card, sending PCM: the PC plays it, and capture works like files: their look-ahead and settings)
+        // public 1.14.0: Capture sound: 0 Receiver (the capture card after the receiver, which plays the sound: the Video
+        // Processor's own look-ahead and laser switch), 1 This PC (the source straight into the capture card, sending PCM:
+        // the PC plays it, and capture works like files: their look-ahead and settings)
         bool CapFiles() { return Ini("CaptureSound", "0") == "1"; }
+        bool IsCapSoundRow() { string[] r = SettingsRows(); return setIdx >= 0 && setIdx < r.Length && r[setIdx].StartsWith("Capture sound\t", StringComparison.Ordinal); }
+        bool IsWindowedRow() { string[] r = SettingsRows(); return setIdx >= 0 && setIdx < r.Length && r[setIdx].StartsWith("Windowed\t", StringComparison.Ordinal); }   // 1.4.0
+        // public 1.9.0: the Video Processor's own laser off on black switch and its off timing (Receiver only)
+        bool LaserVp() { return Ini("LaserVp", "0") == "1"; }
+        int LaserOffVp() { int v; return int.TryParse(Ini(LK("LaserOffFramesVp"), "-1"), out v) && v >= -12 && v <= -1 ? v : -1; }
+        // 2.194.0: RIFE 48p while capturing holds the picture 3 refreshes more (as for files): 63 ms at 47.952 Hz
         int CapRifeMs()
         {
             if (!RifeOn()) return 0;
@@ -4008,7 +5003,7 @@ namespace ClipGuard
                 capAudioView.Write(4, 1);                          // version
                 capAudioView.Write(8, 1);                          // enabled
                 capAudioView.Write(12, host.LookAheadFrames());    // the Video Processor's look-ahead while capturing
-                capAudioView.Write(16, CapFiles() ? ClampDelay(unpluggedDelay) + CapRifeMs() : GameAudioDelay());   // 1.14.0: This PC: the files' lip sync (+ RIFE's); the picture's own time comes from the renderer
+                capAudioView.Write(16, CapFiles() ? ClampDelay(unpluggedDelay) + CapRifeMs() : GameAudioDelay());   // public 1.14.0: This PC: the files' lip sync (+ RIFE's); Receiver: the Game audio delay
                 if (PHost != null) PHost.SetCaptureFiles(CapFiles());
                 capAudioView.Write(0, 0x31414743);                 // "CGA1"
             }
@@ -4022,43 +5017,54 @@ namespace ClipGuard
         List<string[]> aboutRows = new List<string[]>();   // { heading } or { label, value }
         string aboutStatus = "";
 
-        bool IsAboutRow()
+#if PLAYER && TEST
+        // ---- 2.122.0 (Test only, private): Dolby Vision tunnel (TV-led Dolby Vision) ------------
+        // Settings > Dolby Vision tunnel: On makes Video Processor capture an RGB signal as
+        // 10-bit RGB and decode the Dolby Vision tunnel in it (engine: CLIPGUARD_DV_TUNNEL=1,
+        // read when the capture's input is enabled or the signal changes). Off (the default)
+        // leaves capture exactly as before. ini [MediaPlayer] DvTunnel=0/1.
+        bool DvTunnel() { return Ini("DvTunnel", "0") == "1"; }
+        void ApplyDvTunnel()
+        {
+            try { Environment.SetEnvironmentVariable("CLIPGUARD_DV_TUNNEL", DvTunnel() ? "1" : null); } catch (Exception) { }
+        }
+        bool IsDvTunnelRow()
         {
             string[] r = SettingsRows();
-            return setIdx >= 0 && setIdx < r.Length && r[setIdx].StartsWith("About\t", StringComparison.Ordinal);
+            return setIdx >= 0 && setIdx < r.Length && r[setIdx].StartsWith("Dolby Vision tunnel\t", StringComparison.Ordinal);
         }
-
-        // 1.1.0: Low latency (Video Processor), on unless turned off: the capture filter stamps each
-        // frame with the playback clock's time when it arrived (plus two thirds of a frame), so it
-        // is shown within a refresh instead of on a schedule set at the start. No frame is dropped.
-        // Engine: CLIPGUARD_LOW_LATENCY=1, read for every frame. ini [MediaPlayer] LowLatency.
-        bool LowLatency() { return Ini("LowLatency", "1") == "1"; }
+#endif
+#if PLAYER && TEST
+        // ---- 2.126.0 (Test only, private): Low latency (Video Processor) --------------------------
+        // 2.126.1: On: the engine stamps each captured frame with the playback clock's time when
+        // it arrived (plus two thirds of a frame), so it is shown within a refresh instead of on a
+        // schedule that started at the first frame. No frame is dropped. Engine:
+        // CLIPGUARD_LOW_LATENCY=1, read for every frame. ini [MediaPlayer] LowLatency.
+        bool LowLatency() { return Ini("LowLatency", "1") == "1"; }   // public 1.1.0: on unless turned off
         void ApplyLowLatency()
         {
             try { Environment.SetEnvironmentVariable("CLIPGUARD_LOW_LATENCY", LowLatency() ? "1" : null); } catch (Exception) { }
-            try { Environment.SetEnvironmentVariable("CLIPGUARD_FRAME_LOCK", FrameLock() ? "1" : null); } catch (Exception) { }   // 1.2.1
+            try { Environment.SetEnvironmentVariable("CLIPGUARD_FRAME_LOCK", FrameLock() ? "1" : null); } catch (Exception) { }   // 2.136.0
         }
-        // 1.2.1: Frame lock: films from the library are timed to the display's refreshes, each frame
-        // aimed at its own refresh, so they no longer land on whichever comes first. On by default.
+        // 2.136.0 (private test): Frame lock for file playback: each film frame is aimed at a fixed
+        // refresh (two apart at 47.952 Hz), so it no longer flips between two refreshes. On by
+        // default; Off is the old timing, for comparing. ini [MediaPlayer] FrameLock=0/1.
         bool FrameLock() { return Ini("FrameLock", "1") != "0"; }
-        bool IsFrameLockRow()
-        {
-            string[] r = SettingsRows();
-            return setIdx >= 0 && setIdx < r.Length && r[setIdx].StartsWith("Frame lock\t", StringComparison.Ordinal);
-        }
+        bool IsFrameLockRow() { return IsRowNamed("Frame lock"); }
         bool IsLowLatencyRow()
         {
             string[] r = SettingsRows();
             return setIdx >= 0 && setIdx < r.Length && r[setIdx].StartsWith("Low latency\t", StringComparison.Ordinal);
         }
-#if PLAYER
-        // ---- 1.2.0: 48 Hz for films ----------------------------------------------------------------
-        // 23.976 films (and the Video Processor at 23.976) play at 47.952 Hz, two refreshes per film
-        // frame, so a late frame slips half a frame instead of a whole one. Turned on by its test
-        // (Enter): an existing 4K 47.952/48 Hz mode, or an NVIDIA custom resolution (CVT reduced
-        // blanking), shown for 15 s; OK keeps it (saved), anything else or the time running out
-        // goes back. ini [MediaPlayer] Films48=0/1.
+        // ---- 2.129.0 (Test only, private): 48 Hz for films ----------------------------------------
+        // 48 Hz for films: 23.976 films (and the Video Processor at 23.976) play at 47.952 Hz, two
+        // refreshes per film frame, so a late frame slips half a frame instead of a whole one.
+        // Turned on by its test (Enter): an existing 4K 47.952/48 Hz mode, or an NVIDIA custom
+        // resolution (CVT reduced blanking), shown for 15 s; OK keeps it (saved), anything else or
+        // the time running out goes back. ini [MediaPlayer] Films48=0/1.
         bool Films48() { return Ini("Films48", "0") == "1"; }
+        // 2.181.0: Picture > Output > Output bit depth: the display is set to RGB 10-bit Full at the player's start, or 8-bit
+        bool OutDepth8() { return Ini("OutputDepth", "10") == "8"; }
         bool IsRowNamed(string name)
         {
             string[] r = SettingsRows();
@@ -4085,10 +5091,10 @@ namespace ClipGuard
             return false;
         }
 
-        // The library's own message box (Say only shows over a playing film).
+        // 2.129.1: the library shows its own message box (Say only shows over a playing film).
         void Msg48(string text) { message = text; Invalidate(); }
 
-        // The display is at 4K 47.952 (47) or 48 Hz now.
+        // 2.129.1: the display is at 4K 47.952 (47) or 48 Hz now.
         bool Cur48(string dev)
         {
             DEVMODE cur = NewMode();
@@ -4101,7 +5107,7 @@ namespace ClipGuard
             string dev = FrmDevice();
             if (Cur48(dev))
             {
-                SetIni("Films48", "1");   // already there, nothing to test
+                SetIni("Films48", "1");   // 2.129.1: already there, nothing to test
                 Msg48("The display is already at 4K 47.952 Hz. 48 Hz for films is On.");
                 return;
             }
@@ -4167,16 +5173,20 @@ namespace ClipGuard
             Msg48(saved ? "48 Hz kept: 23.976 films now play at 47.952 Hz." : "48 Hz shows, but the NVIDIA driver did not save it. Add it in NVIDIA Control Panel to keep it.");
         }
 #else
-        bool Films48() { return false; }
+        bool IsLowLatencyRow() { return false; }
         bool IsFilms48Row() { return false; }
-        int t48State = 0;
+        bool IsFrameLockRow() { return false; }
         void T48Tick() { }
-        void T48Key(Keys k) { }
-        void T48Start() { }
-        bool Cur48(string dev) { return false; }
-        void Msg48(string text) { }
-        string FrmDevice() { return ""; }
 #endif
+#if !(PLAYER && TEST)
+        bool IsDvTunnelRow() { return false; }
+#endif
+
+        bool IsAboutRow()
+        {
+            string[] r = SettingsRows();
+            return setIdx >= 0 && setIdx < r.Length && r[setIdx].StartsWith("About\t", StringComparison.Ordinal);
+        }
 
 #if PLAYER
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
@@ -4297,6 +5307,7 @@ namespace ClipGuard
 #else
             string ver = "?";
 #endif
+            ver += "  public beta";
             r.Add(new[] { "Version", ver });
             string bf = Path.Combine(PlayerDir, "installed_build.txt");
             string build = "not recorded";
@@ -4440,24 +5451,28 @@ namespace ClipGuard
                 "Start with Windows\t" + (StartWithWindows() ? "On" : "Off") + "   (opens the player when you sign in to Windows; Left / Right)",
                 "Theme\t" + ThemeNames[themeIdx] + "   (Left / Right)",
                 "Menu sounds\t" + new[] { "Off", "Soft", "Normal" }[MenuSoundLevel()] + "   (Left / Right)"
-                , "Low latency\t" + (LowLatency() ? "On" : "Off") + "   (Video Processor, for lip sync; Left / Right)"   // 1.1.0
-                , "48 Hz for films\t" + (Films48() ? "On" : "Off") + "   (23.976 at 47.952 Hz; Enter: test it, Left / Right: Off)"   // 1.2.0
+#if PLAYER && TEST
+                , "Dolby Vision tunnel\t" + (DvTunnel() ? "On" : "Off") + "   (Video Processor, TV-led Dolby Vision; Left / Right)"   // 2.122.0
+#endif
+#if PLAYER && TEST
+                , "Low latency\t" + (LowLatency() ? "On" : "Off") + "   (Video Processor, for lip sync; Left / Right)"   // 2.126.0
+                , "48 Hz for films\t" + (Films48() ? "On" : "Off") + "   (23.976 at 47.952 Hz; Enter: test it, Left / Right: Off)"   // 2.129.0
                 , "Frame lock\t" + (FrameLock() ? "On" : "Off") + "   (films from the library; Left / Right)"   // 1.2.1
+#endif
                 , "Windowed\t" + (Windowed() ? "On" : "Off") + "   (a normal window you can move and resize; Left / Right)"   // 1.4.0
                 , "About\tVersion, build and this PC   (Enter)"   // 2.89.1
                 , "Capture sound\t" + (CapFiles() ? "This PC" : "Receiver") + "   (" + (CapFiles() ? "source straight into the capture card, sending PCM" : "the capture card after your receiver") + "; Left / Right)"   // 1.14.0
-                , "Clear learned buttons\tPress Enter   (" + LearnedCount().ToString(CultureInfo.InvariantCulture) + " learned)"   // 1.16.3
+                , "Clear learned buttons\tPress Enter   (" + LearnedCount().ToString(CultureInfo.InvariantCulture) + " learned)"   // 2.244.25
                 };
 #else
                 "Back to Video Processor\tPress Enter   (F4)",
-                "Clear learned buttons\tPress Enter   (" + LearnedCount().ToString(CultureInfo.InvariantCulture) + " learned)" };   // 1.16.3
+                "Clear learned buttons\tPress Enter   (" + LearnedCount().ToString(CultureInfo.InvariantCulture) + " learned)" };   // 2.244.25
 #endif
         }
 
         // 2.71.0: the row's meaning: the player has no "Audio delay now" row (row 1), so the
         // rows after it are one place higher on screen than their number here.
 #if PLAYER
-        // 0.9.1: rows 10 and 11 are not used: Menu sounds is the 11th row shown.
         int SetRow() { int r = setIdx >= 1 ? setIdx + 1 : setIdx; return r >= 10 ? r + 2 : r; }
 #else
         int SetRow() { return setIdx; }
@@ -4590,7 +5605,7 @@ namespace ClipGuard
             return n;
         }
 
-        // 1.16.3: Clear learned buttons (Settings, Remote): Enter, then Enter again within 5 s, clears every learned button.
+        // 2.244.25: Clear learned buttons (Settings, Remote): Enter, then Enter again within 5 s, clears every learned button.
         DateTime remoteClearAsk = DateTime.MinValue;
         bool RemoteClearRow()
         {
@@ -4621,35 +5636,42 @@ namespace ClipGuard
             if (k == Keys.Up) { if (setIdx == 0) navFocus = true; else setIdx--; }
             else if (k == Keys.Down) setIdx = Math.Min(n - 1, setIdx + 1);
             else if (k == Keys.Enter && IsAboutRow()) AboutOpen();   // 2.89.1
-            else if (k == Keys.Enter && RemoteClearRow()) RemoteClear();   // 1.16.3
-#if PLAYER
-            else if ((k == Keys.Left || k == Keys.Right) && IsRowNamed("Capture sound"))   // 1.14.0
+            else if (k == Keys.Enter && RemoteClearRow()) RemoteClear();   // 2.244.25
+#if PLAYER && PUBLIC
+            else if ((k == Keys.Left || k == Keys.Right) && IsWindowedRow()) SetWindowed(!Windowed());   // 1.4.0
+            else if ((k == Keys.Left || k == Keys.Right) && IsCapSoundRow())   // public 1.14.0
             {
                 SetIni("CaptureSound", CapFiles() ? "0" : "1");
                 PublishCaptureAudio();
                 PublishView();
             }
 #endif
+#if PLAYER && TEST
+            else if ((k == Keys.Left || k == Keys.Right) && IsDvTunnelRow())
+            {
+                SetIni("DvTunnel", DvTunnel() ? "0" : "1");   // 2.122.0
+                ApplyDvTunnel();
+            }
+#endif
+#if PLAYER && TEST
             else if ((k == Keys.Left || k == Keys.Right) && IsLowLatencyRow())
             {
-                SetIni("LowLatency", LowLatency() ? "0" : "1");   // 1.1.0
+                SetIni("LowLatency", LowLatency() ? "0" : "1");   // 2.126.0
                 ApplyLowLatency();
             }
-            else if (k == Keys.Enter && IsFilms48Row()) T48Start();   // 1.2.0
-#if PLAYER
-            else if ((k == Keys.Left || k == Keys.Right) && IsRowNamed("Windowed")) SetWindowed(!Windowed());   // 1.4.0
-#endif
+            else if (k == Keys.Enter && IsFilms48Row()) T48Start();   // 2.129.0
             else if ((k == Keys.Left || k == Keys.Right) && IsFrameLockRow())
             {
-                SetIni("FrameLock", FrameLock() ? "0" : "1");   // 1.2.1
+                SetIni("FrameLock", FrameLock() ? "0" : "1");   // 2.136.0
                 ApplyLowLatency();
             }
             else if ((k == Keys.Left || k == Keys.Right) && IsFilms48Row())
             {
                 if (Films48()) SetIni("Films48", "0");
-                else if (Cur48(FrmDevice())) SetIni("Films48", "1");   // already at 48 Hz
+                else if (Cur48(FrmDevice())) SetIni("Films48", "1");   // 2.129.1: already at 48 Hz
                 else Msg48("The display is not at 48 Hz yet. Press Enter on this row to test it.");
             }
+#endif
             else if ((k == Keys.Left || k == Keys.Right) && SetRow() == 0)
             {
                 unpluggedDelay = ClampDelay(unpluggedDelay + (k == Keys.Right ? 5 : -5));
@@ -4662,7 +5684,7 @@ namespace ClipGuard
             {
                 ApplyTheme((themeIdx + (k == Keys.Right ? 1 : Themes.Length - 1)) % Themes.Length);   // 2.75.0: live
                 SetIni("Theme", themeIdx.ToString(CultureInfo.InvariantCulture));
-                PublishView();   // 1.0.0: the renderer's banner follows the theme
+                PublishView();   // 2.120.0: the renderer's banner follows the theme
                 BackColor = Bg;
                 if (video != null) video.BackColor = Color.Black;
             }
@@ -4790,7 +5812,10 @@ namespace ClipGuard
             Busy("Asking " + m.Srv.Name + " for \"" + m.Title + "\"...");
 #endif
             string url = "";
-            ThreadPool.QueueUserWorkItem(delegate { try { TitanLaser.DynContrastOff("film start"); } catch (Exception) { } });   // 1.18.0
+#if PLAYER
+            ThreadPool.QueueUserWorkItem(delegate { try { TitanLaser.DynContrastOff("film start"); } catch (Exception) { } });   // 2.250.5
+            TitanLaser.GameFilmStart();   // 2.274.0: the Game picture gets the film values again
+#endif
             Bg2(delegate
             {
 #if PLAYER
@@ -4818,7 +5843,7 @@ namespace ClipGuard
 #endif
             },
 #if PLAYER
-            delegate { if (seq != startSeq) return; EndStarting(); ViewForFilm(m); Launch(url, startMs, m, false); },   // 0.9.5: the lens fit, once per film
+            delegate { if (seq != startSeq) return; EndStarting(); ViewForFilm(m); Launch(url, startMs, m, false); },   // 2.105.0: the lens fit, once per film
             delegate(Exception ex) { if (seq != startSeq) return; EndStarting(); scr = startFrom; message = ex.Message; Invalidate(); });
 #else
             delegate { Launch(url, startMs, m, false); }, delegate(Exception ex) { scr = Screen2.Details; message = ex.Message; Invalidate(); });
@@ -4907,7 +5932,7 @@ namespace ClipGuard
             Movie m = startM;
             if (m == null) return;
             Image art = Img(m, m.Art, 1920, 1080);
-            if (art != null) DrawFit(g, art, new RectangleF(0, 0, 1920, 1080), 215, Bg);   // 0.9.4
+            if (art != null) DrawFit(g, art, new RectangleF(0, 0, 1920, 1080), 215, Bg);   // 2.104.0
             Poster(g, m, 0, 200, 270, 360, 540, false);
             const float x = 640, w = 1080;
             bool ep = m.Type == "episode";
@@ -4945,6 +5970,19 @@ namespace ClipGuard
             Txt(g, "Back: cancel", 20, false, Grey, x, 680);
         }
 #endif
+
+        // 2.156.0: motion test clips (Motion test row): 24 squares, one lit per frame, at each frame
+        // rate, played through the normal path (frame rate matching, frame lock, RIFE). A 1-2 s
+        // photo shows even squares when every frame is shown for the same time.
+        static readonly string[] MotionRates = { "23.976", "24", "25", "29.97", "30", "50", "59.94", "60" };
+        int motionIdx;
+        void StartMotionTest()
+        {
+            string clip = Path.Combine(appDir, "motion", "motion_" + MotionRates[motionIdx] + ".mkv");
+            if (!File.Exists(clip)) { message = "The motion test clip is missing: " + clip; Invalidate(); return; }
+            Launch(clip, 0, null, false);
+        }
+
 
         void StartLipSync()
         {
@@ -5018,7 +6056,7 @@ namespace ClipGuard
             {
                 int cmd = (int)(((long)msg.LParam >> 16) & 0x0FFF);
 #if PLAYER
-                if (player == null && SsInput()) { msg.Result = (IntPtr)1; return; }   // 1.18.0: only ends the screensaver
+                if (player == null && SsInput()) { msg.Result = (IntPtr)1; return; }   // 2.249.0: only ends the screensaver
 #endif
                 if (learning) { LearnCode(Keys.Attn, Remote.OfApp(cmd)); Invalidate(); msg.Result = (IntPtr)1; return; }
                 Keys t = Remote.TranslateApp(remote, cmd);
@@ -5074,7 +6112,8 @@ namespace ClipGuard
         string capDevice = "";
         DateTime capStarted = DateTime.MinValue;
 
-        // The card: Picture > Capture card, else the one Unplugged last used, else the Mini Recorder 4K.
+        // The card: Picture > Capture card, else (2.250.0, private) the DeckLink Quad HDMI Recorder input for the
+        // source chosen on the top banner, else the one Unplugged last used, else the Mini Recorder 4K.
         string CaptureDevice()
         {
             string d = Ini("CaptureDevice", "");
@@ -5109,13 +6148,17 @@ namespace ClipGuard
 
         public void StartCapture()
         {
-            ViewForFilm(null);   // 0.9.5: capture: the frame's own shape (or the override)
+            ViewForFilm(null);   // 2.105.0: capture: the frame's own shape (or the override)
             if (player != null || capturing || quitting) return;   // (also from Start in, while the library still loads)
             if (scr == Screen2.Starting) CancelStarting();
-            nextAt = DateTime.MaxValue;   // a film still opening, or the next episode, would start over it
+            nextAt = DateTime.MaxValue;                      // and so would the next episode
             capDevice = CaptureDevice();
-            capturing = true;
-            ThreadPool.QueueUserWorkItem(delegate { try { TitanLaser.DynContrastOff("capture start"); } catch (Exception) { } });   // 1.18.0
+            capturing = true; laserGrey = false;
+            ThreadPool.QueueUserWorkItem(delegate { try { TitanLaser.DynContrastOff("capture start"); } catch (Exception) { } });   // 2.250.5
+            TitanLaser.GameFilmStart();   // 2.274.0
+            capLogLast = ""; capSoundLast = ""; capSoundKey = -1; CapLog("capture started (" + capDevice + ")");   // 2.199.0
+            capRecover = 0; capArrivedLast = -1; capArrivedAt = DateTime.MinValue; capRecoverAt = DateTime.MinValue; capPicLogged = false; capLockedLast = -1;   // 2.199.1
+            PublishView();   // 2.118.1: the capture's lens scaling and chroma
             playing = null;
             lipSync = false;
             menuOpen = false;
@@ -5136,7 +6179,7 @@ namespace ClipGuard
                 int rc = Engine.StartDevice(dev);
                 if (rc != 0)
                 {
-                    capturing = false;
+                    capturing = false; PublishView();   // 2.118.1
                     player = null;
                     scr = Screen2.VP; tab = TabVP; navFocus = true;
                     message = "Video Processor could not start the capture card \"" + dev + "\" (0x" + rc.ToString("X8") + ").";
@@ -5167,6 +6210,87 @@ namespace ClipGuard
         bool capInfo;             // the card on screen is Info
         int capWaitTick;
         int sLocked, sW, sH, sNum, sDen, sCs, sDr, sDepth, sChroma, sIl;
+        int sRgbProbe = -1;   // 2.121.0: the card's HDMI capture formats (engine "dl.rgbProbe")
+        int sDvt = -1; long sDvFrames, sDvRejected; double sDvMs;   // 2.122.0: the Dolby Vision tunnel
+
+        string capLogLast = "";
+        long sArrived = -1, capArrivedLast = -1;   // 2.199.1
+        DateTime capArrivedAt = DateTime.MinValue, capRecoverAt = DateTime.MinValue;
+        int capRecover, capLockedLast = -1;
+        bool capPicLogged;
+        internal static readonly string CapLogPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "MediaPlayer", "capture.log");
+        internal static void CapLog(string line)
+        {
+            try
+            {
+                FileInfo fi = new FileInfo(CapLogPath);
+                if (fi.Exists && fi.Length > 500000) File.Delete(CapLogPath);
+                File.AppendAllText(CapLogPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture) + "  " + line + "\r\n");
+            }
+            catch (Exception) { }
+        }
+        void LogSignal()
+        {
+            string t = sLocked < 0 ? "no signal block from the engine"
+                : string.Format(CultureInfo.InvariantCulture, "signal {0}, {1}x{2} {3}, colour space {4}, range {5}, depth {6}, chroma {7}, interlaced {8}, Dolby Vision tunnel {9}",
+                    sLocked == 0 ? "NONE (not locked)" : "locked", sW, sH, sDen > 0 ? ((double)sNum / sDen).ToString("0.000", CultureInfo.InvariantCulture) + " Hz" : "rate ?",
+                    sCs, sDr, sDepth, sChroma, sIl, sDvt);
+            if (t == capLogLast) return;
+            capLogLast = t;
+            CapLog(t);
+        }
+
+        // the capture's sound, to capture.log whenever it changes: how many of the card's 8 channels carry sound, and how many
+        // this PC plays. The most seen: quiet channels come and go, so it only counts up until the signal or the device changes.
+        string capSoundLast = "";
+        int capSoundIn = 0, capSoundKey = -1;
+        void LogCapSound()
+        {
+            int st = 0, act = 0, dev = 0, n = 0;
+            try { if (capAudioView != null) { st = capAudioView.ReadInt32(20); act = capAudioView.ReadInt32(24); dev = capAudioView.ReadInt32(28); n = capAudioView.ReadInt32(32); } }
+            catch (Exception) { return; }
+            if (dev == 0) return;
+            int key = dev * 100 + n;
+            if (key != capSoundKey) { capSoundKey = key; capSoundIn = 0; }
+            if (st == 1 && act > capSoundIn) capSoundIn = act;
+            string t = "sound: " + (st == 4 ? "Dolby / DTS bitstream passed to the receiver" + CapPassNote : st == 2 ? "Dolby / DTS bitstream on the card (muted)" : st == 3 ? "none on the card" : st == 1 ? "PCM, " + capSoundIn.ToString(CultureInfo.InvariantCulture) + " channels with sound on the card" : "waiting")
+                + (st == 4 ? "; sent from here as bitstream (" + n.ToString(CultureInfo.InvariantCulture) + " channels)" : "; played here as " + (n == 8 ? "7.1" : n == 6 ? "5.1" : n == 2 ? "stereo (centre and surrounds mixed in)" : n.ToString(CultureInfo.InvariantCulture) + " channels") + (dev == 1 ? ", exclusive" : ", shared"));
+            if (t == capSoundLast) return;
+            capSoundLast = t;
+            CapLog(t);
+        }
+
+        void CapWatch()
+        {
+            if (!capturing) { capRecover = 0; capLockedLast = -1; return; }
+            DateTime now = DateTime.Now;
+            if (capArrivedAt == DateTime.MinValue || capLockedLast != sLocked) { capArrivedAt = now; capLockedLast = sLocked; }
+            if (sArrived != capArrivedLast)
+            {
+                bool first = capArrivedLast <= 0 && sArrived > 0;
+                capArrivedLast = sArrived; capArrivedAt = now;
+                if (sArrived > 0 && !capPicLogged) { capPicLogged = true; CapLog("picture: frames arriving" + (capRecover > 0 ? " (after recovery step " + capRecover.ToString(CultureInfo.InvariantCulture) + ")" : "")); }
+                if (sArrived > 0) capRecover = 0;
+                if (!first) return;
+                return;
+            }
+            if (sLocked != 1) { capPicLogged = false; return; }
+            if ((now - capArrivedAt).TotalSeconds < 12 || (now - capStarted).TotalSeconds < 12 || (now - capRecoverAt).TotalSeconds < 15) return;
+            capPicLogged = false;
+            capRecoverAt = now; capArrivedAt = now;
+            capRecover++;
+            string dev = capDevice;
+            if (capRecover == 1)
+            {
+                CapLog("signal but no picture for 12 s: restarting the capture input");
+                video.BeginInvoke((MethodInvoker)delegate { try { if (!capturing) return; Engine.StartDevice(""); Thread.Sleep(400); if (capturing) Engine.StartDevice(dev); } catch (Exception ex) { CapLog("restart failed: " + ex.Message); } });
+            }
+            else if (capRecover == 2)
+            {
+                CapLog("still no picture");
+            }
+            else if (capRecover == 3) CapLog("still no picture after both steps: stopped trying");
+        }
 
         void ReadSignal(string j)
         {
@@ -5182,7 +6306,34 @@ namespace ClipGuard
                 string c = d.Groups[1].Value;
                 if (sW <= 0 || sH <= 0) { sW = JInt(c, "w"); sH = JInt(c, "h"); }
                 if (sNum <= 0 || sDen <= 0) { sNum = JInt(c, "fpsNum"); sDen = JInt(c, "fpsDen"); }
+                Match am = Regex.Match(c, "\"arrived\"\\s*:\\s*(\\d+)");   // 2.199.1: frames the card has delivered
+                sArrived = am.Success ? long.Parse(am.Groups[1].Value, CultureInfo.InvariantCulture) : -1;
+                sRgbProbe = Regex.IsMatch(c, "\"rgbProbe\"") ? JInt(c, "rgbProbe") : -1;
+                sDvt = Regex.IsMatch(c, "\"dvt\"") ? JInt(c, "dvt") : -1;
+                Match dm = Regex.Match(c, "\"dvf\"\\s*:\\s*(\\d+)");
+                sDvFrames = dm.Success ? long.Parse(dm.Groups[1].Value, CultureInfo.InvariantCulture) : 0;
+                dm = Regex.Match(c, "\"dvr\"\\s*:\\s*(\\d+)");
+                sDvRejected = dm.Success ? long.Parse(dm.Groups[1].Value, CultureInfo.InvariantCulture) : 0;
+                dm = Regex.Match(c, "\"dvms\"\\s*:\\s*([0-9.]+)");
+                double dms;
+                sDvMs = dm.Success && double.TryParse(dm.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out dms) ? dms : 0;
             }
+            DvSignal.Mode = sDvt;
+        }
+
+        static string RgbProbeText(int v)
+        {
+            if ((v & (1 << 16)) == 0) return "not asked yet";
+            string[] n = { "RGB10", "ARGB8", "BGRA8", "RGB12", "YUV10" };
+            System.Text.StringBuilder t = new System.Text.StringBuilder();
+            for (int pass = 0; pass < 1; ++pass)   // 2.122.0: the 4K23.976 answer only (the row was cut off)
+            {
+                t.Append("4K24: ");
+                for (int i = 0; i < 5; ++i)
+                    t.Append(i > 0 ? ", " : "").Append(n[i]).Append((v & (1 << (i + pass * 8))) != 0 ? " yes" : " no");
+            }
+            if ((v & (1 << 17)) != 0) t.Append("   (query failed)");
+            return t.ToString();
         }
 
         static int JInt(string b, string key)
@@ -5217,14 +6368,29 @@ namespace ClipGuard
             r.Add(new[] { "Picture", pic });
             string dr = sDr == 1 ? "HDR10 (PQ)" : (sDr == 2 ? "HLG" : (sDr == 3 ? "Dolby Vision" : "SDR"));
             string cs = sCs == 2 ? "BT.2020" : (sCs == 1 ? "BT.709" : (sCs == 0 && sDr == 0 ? "BT.601" : ""));
+            // 2.122.1: TV-led Dolby Vision arrives labelled as an SDR RGB signal; while the tunnel
+            // decodes it, the row says what it is.
+            if (sDvt == 2) r.Add(new[] { "HDR", "Dolby Vision (TV-led, in the RGB signal)" });
+            else
             r.Add(new[] { "HDR", dr + (cs.Length > 0 ? ", " + cs : "") + (sDr == 1 || sDr == 2 ? "   (measured every frame)" : "") });
             r.Add(new[] { "Sound", SoundText() });
             r.Add(new[] { "Projector", ProjectorText() });
             int la = host.LookAheadFrames();
             int ms = sNum > 0 && sDen > 0 ? (int)Math.Round(la * 1000.0 * sDen / sNum) : 0;
             string gt = GpuTemp.Text();
-            if (gt.Length > 0) r.Add(new[] { "GPU", gt });   // 1.1.0
+            if (gt.Length > 0) r.Add(new[] { "GPU", gt });   // 2.123.0
             r.Add(new[] { "Look-ahead", la <= 0 ? "Off" : (la >= 48 ? "48 frames" : la >= 24 ? "Ultra High Performance" : la >= 12 ? "High Performance" : la.ToString(CultureInfo.InvariantCulture) + " frames" + (ms > 0 ? " (" + ms.ToString(CultureInfo.InvariantCulture) + " ms)" : "")) });
+            // 2.121.0 (test): which HDMI capture formats the card supports, unconverted, at
+            // 4K23.976 and at the current signal -- whether a Dolby Vision RGB tunnel could
+            // reach the player. Shown until the Dolby Vision question is settled.
+            if (sDvt >= 0)
+            {
+                // 2.122.0: the Dolby Vision tunnel
+                string t = sDvt == 2 ? "Dolby Vision (TV-led), decoding" : (sDvt == 3 ? "Dolby Vision, waiting for metadata (black)" : (sDvt == 1 ? "On, RGB signal, no Dolby Vision in it" : "On, waiting for an RGB signal"));
+                if (sDvt >= 1 && sDvFrames > 0) t += "   " + sDvFrames.ToString(CultureInfo.InvariantCulture) + " frames, " + sDvRejected.ToString(CultureInfo.InvariantCulture) + " without metadata, " + sDvMs.ToString("0.0", CultureInfo.InvariantCulture) + " ms each";
+                r.Add(new[] { "DV tunnel", t });
+            }
+            else if (sRgbProbe >= 0) r.Add(new[] { "DV probe", RgbProbeText(sRgbProbe) });
             return r.ToArray();
         }
 
@@ -5258,48 +6424,182 @@ namespace ClipGuard
             return t;
         }
 
+        const float ScopeTop = 138, ScopeBottom = 942;
         void DrawInfoCard(Graphics g, float W)
         {
-            // 2.79.0: about half the size, in the bottom-right corner
             string[][] rows = InfoRows();
-            const float w = 660;
-            float h = 64 + rows.Length * 28 + 40;
-            float x = W - w - 50, y = 1080 - h - 50;
-            using (SolidBrush b = new SolidBrush(Card)) g.FillRectangle(b, x, y, w, h);
-            using (SolidBrush yb = new SolidBrush(Yellow)) g.FillRectangle(yb, x, y, w, 4);
-            Txt(g, "Info", 22, true, Color.White, x + 24, y + 16);
-            Txt(g, capDevice, 15, false, Grey, x + 100, y + 22);
-            float ry = y + 62;
-            foreach (string[] r in rows)
+            SmoothingMode sm0 = g.SmoothingMode; InterpolationMode im0 = g.InterpolationMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias; g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            const float w = 640, pad = 34, kw = 150;
+            Font fk = FontC(17, true), fv = FontC(18, false), fCap = FontC(12, true), fHelp = FontC(14, false);
+            float vw = w - pad * 2 - kw;
+            float[] rh = new float[rows.Length];
+            float body = 0;
+            for (int i = 0; i < rows.Length; i++) { rh[i] = Math.Max(28, g.MeasureString(rows[i][1], fv, (int)vw).Height + 8); body += rh[i]; }
+            bool ks = false;
+            float head = ks ? 176 : 90;
+            float h = Math.Min(ScopeBottom - ScopeTop - 40, pad + head + 18 + body + 20 + 50);
+            float x = W - w - 60, y = ScopeTop + 28;
+            RectangleF r = new RectangleF(x, y, w, h);
+            SoftShadow(g, r, 10, 3f, 16, 12, Color.Black);
+            using (GraphicsPath pp = RoundRect(r, 26))
             {
-                Txt(g, r[0], 15, true, Grey, x + 24, ry);
-                Txt(g, r[1], 15, false, Color.White, x + 150, ry);
-                ry += 28;
+                using (LinearGradientBrush pb = new LinearGradientBrush(r, Color.FromArgb(232, 28, 36, 54), Color.FromArgb(240, 10, 13, 20), 70f)) g.FillPath(pb, pp);
+                using (Pen bp = new Pen(Color.FromArgb(80, 120, 170, 255), 1.5f)) g.DrawPath(bp, pp);
             }
-            Txt(g, CapHelp(), 13, false, Grey, x + 24, y + h - 30);
+            float cy = y + pad;
+            using (StringFormat cf = new StringFormat { Alignment = StringAlignment.Center })
+            {
+                {
+                    using (SolidBrush tb = new SolidBrush(Color.White)) g.DrawString(capTitle.Length > 0 ? capTitle : "Info", FontC(28, true), tb, new RectangleF(x, cy, w, 40), cf);
+                    cy += 44;
+                }
+                SpacedCaps(g, (capDevice ?? "").ToUpperInvariant(), fCap, Color.FromArgb(143, 160, 189), x + w / 2, cy, true);
+                cy += 26;
+            }
+            using (SolidBrush lb = new SolidBrush(Color.FromArgb(30, 255, 255, 255))) g.FillRectangle(lb, x + pad, cy, w - pad * 2, 1);
+            cy += 14;
+            using (SolidBrush kb = new SolidBrush(Color.FromArgb(143, 160, 189)))
+            using (SolidBrush vb = new SolidBrush(Color.White))
+                for (int i = 0; i < rows.Length && cy + rh[i] < y + h - 50; i++)
+                {
+                    g.DrawString(rows[i][0], fk, kb, x + pad, cy);
+                    g.DrawString(rows[i][1], fv, vb, new RectangleF(x + pad + kw, cy, vw, rh[i]));
+                    cy += rh[i];
+                }
+            DrawHelpKeys(g, x + pad, y + h - 42, fHelp);
+            g.SmoothingMode = sm0; g.InterpolationMode = im0;
         }
 
-        void DrawWaitCard(Graphics g, float W)
+        // Small capitals with letter spacing; centred on cx when centre is set
+        void SpacedCaps(Graphics g, string t, Font f, Color c, float x, float y, bool centre)
         {
-            // 2.82.0: small, bottom-right, like Info
-            const float w = 420, h = 64;
-            float x = W - w - 50, y = 1080 - h - 50;
-            using (SolidBrush b = new SolidBrush(Card)) g.FillRectangle(b, x, y, w, h);
-            using (SolidBrush yb = new SolidBrush(Yellow)) g.FillRectangle(yb, x, y, w, 4);
-            Txt(g, "Waiting for signal", 20, true, Color.White, x + 24, y + 18);
-            for (int i = 0; i < 3; i++)
-                using (SolidBrush db = new SolidBrush(i == capWaitTick % 3 ? Yellow : Dim)) g.FillEllipse(db, x + 300 + i * 22, y + 28, 11, 11);
+            float tw = 0;
+            foreach (char ch in t) tw += (ch == ' ' ? 5 : g.MeasureString(ch.ToString(), f, 100, StringFormat.GenericTypographic).Width) + 3.5f;
+            float px = centre ? x - tw / 2 : x;
+            using (SolidBrush b = new SolidBrush(c))
+                foreach (char ch in t) { g.DrawString(ch.ToString(), f, b, px, y); px += (ch == ' ' ? 5 : g.MeasureString(ch.ToString(), f, 100, StringFormat.GenericTypographic).Width) + 3.5f; }
         }
 
+        // The key hints as small key caps: "F7 ClipGuard   I Info ..."
+        void DrawHelpKeys(Graphics g, float x, float y, Font f)
+        {
+            string[] parts = Regex.Split(CapHelp(), "\\s{3,}");
+            float px = x;
+            using (SolidBrush tb = new SolidBrush(Color.FromArgb(155, 164, 180)))
+            using (SolidBrush kb = new SolidBrush(Color.FromArgb(34, 255, 255, 255)))
+            using (SolidBrush kt = new SolidBrush(Color.White))
+                foreach (string part in parts)
+                {
+                    string p = part.Trim();
+                    if (p.Length == 0) continue;
+                    if (p.StartsWith("Remote:", StringComparison.Ordinal)) continue;   // the logo says which
+                    int sp = p.IndexOf("  ", StringComparison.Ordinal);
+                    string key = sp > 0 ? p.Substring(0, sp).Trim() : p, label = sp > 0 ? p.Substring(sp).Trim() : "";
+                    Font fb = FontC(f.Size - 1, true);
+                    SizeF ks2 = g.MeasureString(key, fb);
+                    using (GraphicsPath kp = RoundRect(new RectangleF(px, y, ks2.Width + 8, ks2.Height + 2), 5)) g.FillPath(kb, kp);
+                    g.DrawString(key, fb, kt, px + 4, y + 1);
+                    px += ks2.Width + 14;
+                    if (label.Length > 0) { g.DrawString(label, f, tb, px, y + 1); px += g.MeasureString(label, f).Width + 16; }
+                }
+        }
+
+        void DrawWaitCard(Graphics g, float W) { DrawSourceSplash(g, W, true); }
+
+        void DrawSourceSplash(Graphics g, float W, bool waiting)
+        {
+            SmoothingMode sm0 = g.SmoothingMode; InterpolationMode im0 = g.InterpolationMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias; g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            bool ks = false;
+            float cx = W / 2, top = ScopeTop + 150;
+            // a soft dark glow behind, for the picture under it
+            RectangleF glow = new RectangleF(cx - 520, top - 90, 1040, 560);
+            using (GraphicsPath gp = new GraphicsPath())
+            {
+                gp.AddEllipse(glow);
+                using (PathGradientBrush pg = new PathGradientBrush(gp) { CenterColor = Color.FromArgb(170, 6, 9, 15), SurroundColors = new[] { Color.FromArgb(0, 6, 9, 15) } }) g.FillPath(pg, gp);
+            }
+            float cy = top;
+            using (StringFormat cf = new StringFormat { Alignment = StringAlignment.Center })
+            {
+                {
+                    using (SolidBrush tb = new SolidBrush(Color.White)) g.DrawString(capTitle, FontC(46, true), tb, new RectangleF(cx - 600, cy + 60, 1200, 70), cf);
+                    cy += 150;
+                }
+                SpacedCaps(g, ((capLine ?? "").Length > 0 ? capLine : capDevice ?? "").ToUpperInvariant(), FontC(15, true), Color.FromArgb(160, 172, 196), cx, cy, true);
+                cy += 40;
+                if (waiting)
+                {
+                    float bw = 240;
+                    using (SolidBrush tr = new SolidBrush(Color.FromArgb(40, 255, 255, 255))) g.FillRectangle(tr, cx - bw / 2, cy, bw, 3);
+                    float seg = 90, pos = ((capWaitTick % 12) / 12f) * (bw + seg) - seg;
+                    float s0 = Math.Max(0, pos), s1 = Math.Min(bw, pos + seg);
+                    if (s1 > s0)
+                        using (LinearGradientBrush lb = new LinearGradientBrush(new RectangleF(cx - bw / 2 + s0, cy, s1 - s0 + 1, 3), NavCyan, NavBlue, 0f)) g.FillRectangle(lb, cx - bw / 2 + s0, cy, s1 - s0, 3);
+                    using (SolidBrush wb = new SolidBrush(Color.FromArgb(155, 164, 180))) g.DrawString("Waiting for picture\u2026", FontC(17, false), wb, new RectangleF(cx - 300, cy + 14, 600, 30), cf);
+                }
+                else
+                {
+                    SizeF hs = MeasureHelp(g, FontC(14, false));
+                    DrawHelpKeys(g, cx - hs.Width / 2, cy, FontC(14, false));
+                }
+            }
+            g.SmoothingMode = sm0; g.InterpolationMode = im0;
+        }
+
+        SizeF MeasureHelp(Graphics g, Font f)
+        {
+            float w = 0, hgt = 0;
+            foreach (string part in Regex.Split(CapHelp(), "\\s{3,}"))
+            {
+                string p = part.Trim();
+                if (p.Length == 0 || p.StartsWith("Remote:", StringComparison.Ordinal)) continue;
+                int sp = p.IndexOf("  ", StringComparison.Ordinal);
+                string key = sp > 0 ? p.Substring(0, sp).Trim() : p, label = sp > 0 ? p.Substring(sp).Trim() : "";
+                SizeF k = g.MeasureString(key, FontC(f.Size - 1, true));
+                w += k.Width + 14 + (label.Length > 0 ? g.MeasureString(label, f).Width + 16 : 0);
+                hgt = Math.Max(hgt, k.Height);
+            }
+            return new SizeF(w, hgt);
+        }
+
+        bool avrMenu;   // the receiver's own menu is open (its keys go there)
+
+        const string CapPassNote = "";
         string CapHelp()
         {
             return "F7  ClipGuard      I  info      Back  library";
         }
 
+        // The player's own notes ([RATE], [GAMUT], [FRINGE], [RECONNECT], [FOCUS]) are kept in player.log in the settings
+        // folder (1 MB at most).
+        static class PlayerLog
+        {
+            static readonly string LogPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "MediaPlayer", "player.log");
+            static readonly object logGate = new object();
+            public static void Write(string line)
+            {
+                try
+                {
+                    lock (logGate)
+                    {
+                        FileInfo fi = new FileInfo(LogPath);
+                        if (fi.Exists && fi.Length > 1000000) File.Delete(LogPath);
+                        File.AppendAllText(LogPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture) + "  " + line.Replace("\r", " ").Replace("\n", " | ") + "\r\n");
+                    }
+                }
+                catch (Exception) { }
+            }
+        }
+
+
         void DrawCapCard(Graphics g, float W)
         {
             if (capWaiting) { DrawWaitCard(g, W); return; }
             if (capInfo) { DrawInfoCard(g, W); return; }
+            DrawSourceSplash(g, W, false); return;   // 2.199.6
+#pragma warning disable 162
             const float w = 900, h = 190;
             float x = (W - w) / 2, y = 1080 - h - 70;
             using (SolidBrush b = new SolidBrush(Card)) g.FillRectangle(b, x, y, w, h);
@@ -5309,9 +6609,10 @@ namespace ClipGuard
             Txt(g, CapHelp(), 20, false, Grey, x + 40, y + 136);
         }
 
+#pragma warning restore 162
         void CaptureTick()
         {
-            if (unchecked(Environment.TickCount - capPubTick) > 1000) { capPubTick = Environment.TickCount; PublishCaptureAudio(); }   // 1.14.0: lip sync and RIFE changes follow
+            if (unchecked(Environment.TickCount - capPubTick) > 1000) { capPubTick = Environment.TickCount; PublishCaptureAudio(); LogCapSound(); }   // 2.194.0: lip sync and RIFE changes follow
             int gen;
             long pos, dur;
             Engine.State(out gen, out pos, out dur);
@@ -5321,6 +6622,8 @@ namespace ClipGuard
             try
             {
                 ReadSignal(Engine.Stats());
+                LogSignal();   // 2.199.0
+                CapWatch();    // 2.199.1
                 if (sLocked >= 0) locked = sLocked == 0 ? 0 : 1;
             }
             catch (Exception) { }
@@ -5347,29 +6650,40 @@ namespace ClipGuard
         {
             if (ctrl && k == Keys.S) { StopCapture(); return true; }
             if (ctrl && k == Keys.M) { StopCapture(); return true; }               // 2.74.0: Media Player button
-            if (ctrl && k == Keys.V) { if (capWaiting) Kick(); else ShowInfo(3000); return true; }   // already here
+            if (ctrl && k == Keys.V) { if (capWaiting) Kick(); else ShowInfo(6000); return true; }   // already here
             if (ctrl) return false;
             switch (k)
             {
                 case Keys.Escape: case Keys.F4: case Keys.Back: case Keys.BrowserBack: case Keys.MediaStop: StopCapture(); return true;   // 2.73.0: Esc is Back
-                case Keys.I: if (capWaiting) Kick(); else if (capInfo) { capInfo = false; capUntil = DateTime.Now; Kick(); } else ShowInfo(3000); return true;   // 2.79.0: I again hides it   // 2.70.0: Info
+                case Keys.I: if (capWaiting) Kick(); else if (capInfo) { capInfo = false; capUntil = DateTime.Now; Kick(); } else ShowInfo(6000); return true;   // 2.79.0: I again hides it   // 2.70.0: Info
             }
             return false;
         }
 
+        bool capStopping;
         public void StopCapture()
         {
-            if (!capturing) return;
+            if (!capturing || capStopping) return;   // 2.199.7: not again while the stop below lets the window run
+            capStopping = true;
             playTimer.Stop();
-            try { Engine.StartDevice(""); } catch (Exception) { }
-            try { Engine.Cmd("{\"a\":\"stopgraph\"}"); } catch (Exception) { }
+            Thread stopT = new Thread(() =>
+            {
+                try { Engine.StartDevice(""); } catch (Exception) { }
+                try { Engine.Cmd("{\"a\":\"stopgraph\"}"); } catch (Exception) { }
+            }) { IsBackground = true, Name = "capture stop" };
+            stopT.Start();
+            DateTime stopBy = DateTime.Now.AddSeconds(8);
+            while (stopT.IsAlive && DateTime.Now < stopBy) { Application.DoEvents(); stopT.Join(20); }
+            if (stopT.IsAlive) PlayerProgram.LogCrash("capture stop: the engine had not stopped the capture after 8 s; going on", null);
+            capStopping = false;
             capturing = false;
+            PublishView();   // 2.118.1: back to the Media Player's lens scaling and chroma
             player = null;
             menuOpen = false;
             barUntil = msgUntil = capUntil = DateTime.MinValue;
             if (PHost != null) PHost.SetPlayerSource(0);
             FrmRestore();
-            if (ovl != null) ovl.Hide();
+            if (ovl != null) ovl.BlankHide();
             if (scr != Screen2.Busy && scr != Screen2.SignIn) { scr = Screen2.VP; tab = TabVP; navFocus = true; }
             ShowOverVideo();   // 2.70.0
         }
@@ -5383,14 +6697,19 @@ namespace ClipGuard
             BringToFront();
             Invalidate();
             Refresh();
-            if (video != null) video.Hide();
+            if (video != null)
+            {
+                try { video.Host.Invalidate(); video.Host.Update(); video.Invalidate(); video.Update(); } catch (Exception) { }
+                video.Hide();
+            }
         }
+
 
         void DrawVP(Graphics g)
         {
             Txt(g, "Video Processor", 40, true, Color.White, 96, 170);
             Txt(g, "The capture card's picture, full screen, through ClipGuard and the Picture settings.", 26, false, Grey, 96, 240);
-            Txt(g, "Card:  " + CaptureDevice(), 28, false, Color.White, 96, 320);
+            Txt(g, "Card:  " + (vpCardName.Length > 0 ? vpCardName : CaptureDevice()), 28, false, Color.White, 96, 320);
             // 2.71.0: the input as it is now (read from the card without starting the capture).
             VpPoll(false);
             Txt(g, "Signal:  " + vpSigText, 24, false, vpSigOk ? Color.White : Grey, 96, 368);
@@ -5398,16 +6717,26 @@ namespace ClipGuard
             FillCard(g, r);
             Txt(g, "Start   (Enter or F4)", 28, true, Color.White, 126, 472);
             if (!navFocus) Focus(g, r);
+            Hit(r, delegate { StartCapture(); });
             Txt(g, "While it runs:  F7 ClipGuard menu,   I  info,   Media Player button (Ctrl+M) or F4  library.", 22, false, Grey, 96, 580);
         }
 
 
 #if PLAYER
+        DateTime volShownAt = DateTime.MinValue;
+
+
+
+
+
         // 2.83.0: the Home button is F6: ClipGuard's info banner at the top (films and Video Processor).
         void BannerKey()
         {
             try { if (player != null && PHost != null) PHost.ToggleClipGuardBanner(); } catch (Exception) { }
         }
+
+
+        bool VolumeOn() { return false; }   // public edition: no volume card (the volume keys are Windows' own)
 #endif
 
         // ---- 2.71.0: the card's input on the Video Processor page --------------------------
@@ -5419,9 +6748,12 @@ namespace ClipGuard
         static extern int vf_dl_get_signal_info(ref VFSignalInfo s);
         [DllImport("decklink_monitor.dll", CallingConvention = CallingConvention.Cdecl)]
         static extern int vf_dl_get_input_format(out int w, out int h, out int num, out int den, out int il);
+        [DllImport("decklink_monitor.dll", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+        static extern int vf_dl_card_info(StringBuilder name, int nameSz, StringBuilder state, int stateSz);
 
-        string vpSigText = "...";
+        string vpSigText = "...", vpCardName = "";
         bool vpSigOk, vpMonOpen, vpMonBroken;
+        int vpBusy;   // 2.119.1 / 2.248.0: the card is read on a worker, never on the screen thread
         DateTime vpPolled = DateTime.MinValue;
         System.Windows.Forms.Timer vpTimer;
 
@@ -5442,6 +6774,21 @@ namespace ClipGuard
             if (!force && (DateTime.Now - vpPolled).TotalMilliseconds < 900) return;
             vpPolled = DateTime.Now;
             if (vpMonBroken || capturing) return;
+            if (Interlocked.CompareExchange(ref vpBusy, 1, 0) != 0) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { VpPollWork(); }
+                finally
+                {
+                    Interlocked.Exchange(ref vpBusy, 0);
+                    try { BeginInvoke((MethodInvoker)Invalidate); } catch (Exception) { }
+                }
+            });
+        }
+
+        void VpPollWork()
+        {
+            if (capturing) return;
             try
             {
                 VFSignalInfo si = new VFSignalInfo();
@@ -5451,8 +6798,22 @@ namespace ClipGuard
                     vpMonOpen = vf_dl_open(CaptureDevice()) == 0;
                     rc = vpMonOpen ? vf_dl_get_signal_info(ref si) : -1;
                 }
-                if (rc != 0) { vpSigOk = false; vpSigText = "the card is not answering (is Desktop Video installed?)"; return; }
-                if (si.locked == 0) { vpSigOk = false; vpSigText = "none  (turn on or wake the source)"; return; }
+                string mwState = "";
+                try
+                {
+                    StringBuilder nb = new StringBuilder(160), sb = new StringBuilder(160);
+                    int kind = vf_dl_card_info(nb, nb.Capacity, sb, sb.Capacity);
+                    if (kind > 0 && nb.Length > 0) vpCardName = nb.ToString();
+                    if (kind == 2) mwState = sb.ToString();
+                }
+                catch (EntryPointNotFoundException) { }
+                if (rc != 0) { vpSigOk = false; vpSigText = "the card is not answering (is the card's driver installed?)"; return; }
+                if (si.locked == 0)
+                {
+                    vpSigOk = false;
+                    vpSigText = mwState.Length > 0 ? "none  (card: " + mwState + ")" : "none  (turn on or wake the source)";
+                    return;
+                }
                 int w = 0, h = 0, num = 0, den = 0, il = 0;
                 bool fmt = false;
                 try { fmt = vf_dl_get_input_format(out w, out h, out num, out den, out il) == 0 && w > 0; } catch (EntryPointNotFoundException) { }
@@ -5515,7 +6876,7 @@ namespace ClipGuard
             if (sec == SecPlex) return new[] { "Plex server", "Sign out of Plex", "Next episode" };
             if (sec == SecRemote) return new[] { "Learn remote", "Clear learned buttons" };
             if (sec == SecPlayer) return new[] { "Start with Windows", "Windowed", "Theme", "About" };
-            if (sec == SecVpSet) return new[] { "Capture sound", "Low latency" };   // 1.14.0: + Capture sound
+            if (sec == SecVpSet) return new[] { "Capture sound", "Dolby Vision tunnel", "Low latency" };   // 1.14.0: + Capture sound
             if (sec >= 0 && sec == SecMotion) return new[] { "48 Hz for films", "Frame lock" };
             if (sec >= 0 && sec == SecTests) return new[] { "Test clips" };
             return null;
@@ -5560,6 +6921,9 @@ namespace ClipGuard
         }
         // 2.174.0: the ClipGuard tab's rows as two sections of Picture (the rows are the host's tab rows, by their place there)
         const int SecCg = 100, SecCg2 = 101;
+        // 2.261.0: the row "Look-ahead (Video Processor)" is gone (nothing read its value since 2.194.0:
+        // capture uses the Media Player look-ahead), so every row after it is one lower here, in ClipGuard.cs's TabRows and in CgHelp
+        // public edition: the row "Look-ahead (Video Processor)" stays (ClipGuard.cs TabRows), so the public numbers
         static readonly int[] CgRowsA = { 0, 1, 2, 3, 16, 17 };                              // ClipGuard, Projector, the two look-aheads, Grid, Dither pattern
         static readonly int[] CgRowsB = { 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };      // Strength ... Dim fire
         int[] CgRows(int sec)
@@ -5570,10 +6934,12 @@ namespace ClipGuard
             foreach (int i in (sec == SecCg ? CgRowsA : CgRowsB)) if (i < n) l.Add(i);
             return l.ToArray();
         }
+        const string RemoteSecName = "Remote";   // public: no receiver rows in this section
+        const string RemoteSecHelp = "Learning the remote's buttons.";
         static string PicSecName(int sec)
         {
             return sec == SecCg ? "ClipGuard" : sec == SecCg2 ? "Guard & Hot spot"
-                : sec == SecSound ? "Sound" : sec == SecPlex ? "Plex" : sec == SecRemote ? "Remote" : sec == SecPlayer ? "Player" : sec == SecVpSet ? "Video Processor"
+                : sec == SecSound ? "Sound" : sec == SecPlex ? "Plex" : sec == SecRemote ? RemoteSecName : sec == SecPlayer ? "Player" : sec == SecVpSet ? "Video Processor"
                 : UnpluggedSettings.Sections[sec];
         }
         static string PicSecHelp(int sec)
@@ -5582,7 +6948,7 @@ namespace ClipGuard
                 : sec == SecCg2 ? "The guard's strength and shape, and the hot spot rules."
                 : sec == SecSound ? "The audio delay, the lip sync test, the capture card's sound and the menu sounds."
                 : sec == SecPlex ? "The Plex server, signing out, and playing the next episode."
-                : sec == SecRemote ? "Learning the remote's buttons, and the receiver's inputs."
+                : sec == SecRemote ? RemoteSecHelp
                 : sec == SecPlayer ? "Starting with Windows, the colour theme, and about this player."
                 : sec == SecVpSet ? "Video Processor's own switches."
                 : UnpluggedSettings.SectionHelpOf(sec);
@@ -5631,74 +6997,104 @@ namespace ClipGuard
             }
             else if ((k == Keys.Left || k == Keys.Right || k == Keys.Enter) && picIdx < rows.Count)
             {
-                int dir = k == Keys.Left ? -1 : 1;
-                string key = UnpluggedSettings.PRows[rows[picIdx]].Key;
-                if (key == "!expert") { SetIni("MenuExpert", UnpluggedSettings.Expert() ? "0" : "1"); }   // 2.190.0
+                PRowStep(UnpluggedSettings.PRows[rows[picIdx]].Key, k == Keys.Left ? -1 : 1, k, rows[picIdx]);
+            }
+            else return false;
+            Invalidate();
+            return true;
+        }
+
+        // 2.266.0: one Picture row's step, by its key (was inside PictureKey; the tablet app steps rows too). k: the key
+        // pressed (Enter starts the rows that are an action); prow: its place in PRows, for the plain setting rows.
+        void PRowStep(string key, int dir, Keys k, int prow)
+        {
+            {
+                if (key == "!advbanner") { SetIni("AdvBanner", Ini("AdvBanner", "0") == "1" ? "0" : "1"); PublishView(); }   // 2.154.2
+                else if (key == "!expert") { SetIni("MenuExpert", UnpluggedSettings.Expert() ? "0" : "1"); }   // 2.190.0
                 else if (key == "!startin") SetIni("StartIn", Ini("StartIn", "Library") == "VideoProcessor" ? "Library" : "VideoProcessor");
                 else if (key == "!frm") SetIni("MatchFrameRate", FrmOn() ? "0" : "1");
-                else if (key == "!ssr") { if (PHost != null) PHost.SetSsr(!PHost.Ssr()); }   // 2.85.0
-                else if (key == "!gamma") { if (PHost != null) PHost.SetOutGamma((PHost.OutGamma() + (dir < 0 ? 2 : 1)) % 3); }   // 2.88.1
-                else if (key == "!depth") { if (PHost != null) PHost.SetDepthLevel(PHost.DepthLevel() + dir * 5); }   // 2.94.0
-                else if (key == "!calrun") { if (k == Keys.Enter) CalBegin(); }
-#if PLAYER
-                else if (key == "!clipbit") { SetIni("ClipBit", ((ClipBitMode() + 6 + dir) % 6).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 0.9.6
-                else if (key == "!rife") { SetRifePct((RifePct() + (dir < 0 ? 100 : 5)) % 105); }   // 1.3.0: 5% steps
-                else if (key == "!chroma") { if (k == Keys.Enter) ChromaTest.Open(this); }   // 1.3.0
-                else if (key == "!laser") { SetIni("LaserOff", LaserMode() == 1 ? "0" : "1"); PublishView(); }   // 1.8.0 (1.9.0: Media Player on / off)
-                else if (key == "!eblcut") { SetIni("EblCut", EblCut() ? "0" : "1"); PublishView(); }   // 1.15.0
+                else if (key == "!rife") { SetRifePct((RifePct() + (dir < 0 ? 100 : 5)) % 105); }   // 2.144.0 (2.150.0: 5% steps)
+                else if (key == "!chroma") { if (k == Keys.Enter) ChromaTest.Open(this); }   // 2.151.0
+                else if (key == "!laser") { SetIni("LaserOff", LaserMode() == 1 ? "0" : "1"); PublishView(); }   // 2.168.4: Media Player on / off   // 2.164.0
+                else if (key == "!lasershort") { int[] st = LaserShortSteps; int i = Array.IndexOf(st, LaserShort()); if (i < 0) i = 2; i = (i + (dir < 0 ? st.Length - 1 : 1)) % st.Length; SetIni(LK("LaserShort"), st[i].ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.168.2 (2.168.8: per projector, up to 1.5 s)
+                else if (key == "!laservp") { SetIni("LaserVp", LaserVp() ? "0" : "1"); PublishView(); }   // 1.9.0
+                else if (key == "!laseroffvp") { SetIni(LK("LaserOffFramesVp"), Math.Max(-12, Math.Min(-1, LaserOffVp() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0
+                else if ((key == "!dblecut" || key == "!dbledark") && DpOf(0)) { }   // 2.244.2: locked while DBLE+ is on (the saved setting stays)
+                else if (key == "!dblecut") { SetIni("DbleCut", DbleCut() ? "0" : "1"); PublishView(); }   // 2.169.0
+                else if (key == "!dblecutlead") { SetIni("DbleCutLead", Math.Max(0, Math.Min(22, DbleCutLead() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.169.0 (2.170.0: up to 22)
+                else if (key == "!dblecutback") { SetIni("DbleCutBack", Math.Max(0, Math.Min(72, DbleCutBack() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.169.0
+                else if (key == "!dbledark") { SetIni("DbleDark", DbleDark() ? "0" : "1"); PublishView(); }   // 2.171.0
+                else if ((key == "!eblcut" || key == "!ebldark" || key == "!eblcustom") && DpOf(1)) { }   // 2.244.17: locked while EBL+ is on (the saved setting stays)
+                else if (key == "!eblplus") { SetIni("DblePlusV", DpOf(1) ? "0" : "1"); PublishView(); }
+                else if (key == "!ebllift") { SetIni("DpLiftV", ((DpLiftOf(1) + (dir < 0 ? 2 : 1)) % 3).ToString(CultureInfo.InvariantCulture)); PublishView(); }
+                else if (key == "!ebldeep") DpDeepStep(1, dir);   // 2.258.0: one list for both, over 12x after the deep dimming color correction
+                else if (key == "!ebldeepcal") { if (k == Keys.Enter) DeepCalBegin(1, 1); }
+                else if (key == "!eblshiftcal") { if (k == Keys.Enter) DeepCalBegin(1, 2); }   // 2.259.0   // 2.258.0
+                else if (key == "!eblstay") { SetIni("DpStayDarkV", Math.Max(0, Math.Min(3, DpDarkOf(1) + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.251.0
+                else if (key == "!eblsmooth") { SetIni("DpSmoothV", Math.Max(0, Math.Min(2, DpSmoothOf(1) + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.252.0
+                else if (key == "!eblignsubs") { SetIni("IgnoreSubsV", SubIgnOf(1) ? "0" : "1"); PublishView(); }   // 2.253.0
+                else if (key == "!eblcut") { SetIni("EblCut", EblCut() ? "0" : "1"); PublishView(); }   // 2.201.0
                 else if (key == "!eblcutlead") { SetIni("EblCutLead", Math.Max(0, Math.Min(22, EblCutLead() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }
                 else if (key == "!eblcutback") { SetIni("EblCutBack", Math.Max(0, Math.Min(72, EblCutBack() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }
                 else if (key == "!ebldark") { SetIni("EblDark", EblDark() ? "0" : "1"); PublishView(); }
-                else if (key == "!eblcustom") { SetIni("EblCustom", EblCustom() ? "0" : "1"); }   // 1.15.0
-                else if (key.StartsWith("!eblv", StringComparison.Ordinal)) { int i = key[5] - '0'; if (i >= 0 && i < 6) SetIni(EblValKeys[i], Math.Max(0, Math.Min(EblValMax[i], EblVal(i) + (dir < 0 ? -EblValStep[i] : EblValStep[i]))).ToString(CultureInfo.InvariantCulture)); }
                 else if (key == "!ebldarkbelow") { SetIni("EblDarkBelow", Math.Max(5, Math.Min(250, EblDarkBelow() + (dir < 0 ? -5 : 5))).ToString(CultureInfo.InvariantCulture)); PublishView(); }
-                else if (key == "!laserapp") LaserAppKey(dir);   // 1.15.0
-                else if (key == "!dbledark") { SetIni("DbleDark", DbleDark() ? "0" : "1"); PublishView(); }   // 2.171.0
-                else if (key == "!dbledarkbelow") { SetIni("DbleDarkBelow", Math.Max(5, Math.Min(250, DbleDarkBelow() + (dir < 0 ? -5 : 5))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.171.0
-                else if (key == "!eblplus") { SetIni("EblPlus", EblPlusSet() ? "0" : "1"); PublishView(); }   // 1.16.0
-                else if (key == "!ebllift") { SetIni("EblPlusLift", ((DpLift() + (dir < 0 ? 2 : 1)) % 3).ToString(CultureInfo.InvariantCulture)); PublishView(); }
-                else if (key == "!ebldeep") DpDeepStep(dir);   // 1.20.0: over 12x only after the Deep dimming color correction
-                else if (key == "!eblshiftcal") { if (k == Keys.Enter) DeepCalBegin(2); }   // 1.20.0
-                else if (key == "!ebldeepcal") { if (k == Keys.Enter) DeepCalBegin(1); }   // 1.20.0
-                else if (key == "!mlgen") { SetIni("MlGen", MlGen() == 1 ? "0" : "1"); PublishView(); }   // 1.20.0
-                else if (key == "!eblstay") { SetIni("EblStayDark", Math.Max(0, Math.Min(3, DpDark() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.18.0
-                else if (key == "!eblsmooth") { SetIni("EblSmooth", Math.Max(0, Math.Min(2, DpSmooth() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.19.0
-                else if (key == "!eblignsubs") { SetIni("EblIgnoreSubs", EblIgnSubs() ? "0" : "1"); PublishView(); }   // 1.19.0
-                else if (key == "!dbleignsubs") { SetIni("DbleIgnoreSubs", DbleIgnSubs() ? "0" : "1"); PublishView(); }   // 1.19.0
-                else if (key == "!laserlead") { SetIni(LK("LaserOnFrames"), Math.Max(0, Math.Min(23, LaserOnFrames() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0: frames
-                else if (key == "!lasermin") { SetIni(LK("LaserOffFramesMp"), Math.Max(-12, Math.Min(24, LaserOffFramesMp() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0: frames
-                else if (key == "!lasershort") { int[] st = { 0, 200, 300, 400, 500, 600 }; int i = Array.IndexOf(st, LaserShort()); if (i < 0) i = 2; i = (i + (dir < 0 ? st.Length - 1 : 1)) % st.Length; SetIni("LaserShort", st[i].ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0
-                else if (key == "!dblecut") { SetIni("DbleCut", DbleCut() ? "0" : "1"); PublishView(); }   // 1.11.0
-                else if (key == "!dblecutlead") { SetIni("DbleCutLead", Math.Max(0, Math.Min(22, DbleCutLead() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }
-                else if (key == "!dblecutback") { SetIni("DbleCutBack", Math.Max(0, Math.Min(72, DbleCutBack() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }
-                else if (key == "!laservp") { SetIni("LaserVp", LaserVp() ? "0" : "1"); PublishView(); }   // 1.9.0
-                else if (key == "!laseroffvp") { SetIni(LK("LaserOffFramesVp"), Math.Max(-12, Math.Min(-1, LaserOffVp() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0
-                else if (key == "!laseradb") { if (k == Keys.Enter) LaserAdbKey(); }   // 1.8.0
-                else if (key == "!titanip") { if (k == Keys.Enter) TitanSearchKey(); }   // 1.8.0
-                else if (key == "!laserdev") { SetIni("LaserDevice", LaserDevice() == 1 ? "0" : "1"); laserState = ""; PublishView(); TitanSearchKey(); }   // 1.10.0: and find it
-                else if (key == "!rifemove") { SetIni("RifeWhenMoving", ((RifeMoveSetting() + (dir < 0 ? 3 : 1)) % 4).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.7.0
-                else if (key == "!rifeup") { SetIni("RifeUp", RifeUp() == 1 ? "0" : "1"); PublishView(); }   // 1.3.0
+                else if (key == "!eblcustom") { SetIni("EblCustom", EblCustom() ? "0" : "1"); }
+                else if (key.StartsWith("!eblv", StringComparison.Ordinal)) { int i = key[5] - '0'; if (i >= 0 && i < 6) SetIni(EblValKeys[i], Math.Max(0, Math.Min(EblValMax[i], EblVal(i) + (dir < 0 ? -EblValStep[i] : EblValStep[i]))).ToString(CultureInfo.InvariantCulture)); }
+                else if (key == "!eblreset") { if (k == Keys.Enter) for (int i = 0; i < 6; i++) SetIni(EblValKeys[i], EblValHigh[i].ToString(CultureInfo.InvariantCulture)); }
+                else if (key == "!irisdark") { SetIni("IrisDark", (((IrisDark() + (dir < 0 ? -1 : 1)) % 3 + 3) % 3).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.177.0
+                else if (key == "!irisclose") { SetIni("IrisCloseBelow", Math.Max(2, Math.Min(60, IrisCloseBelow() + (dir < 0 ? -2 : 2))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.178.0
+                else if (key == "!irisopen") { SetIni("IrisOpenAt", Math.Max(20, Math.Min(250, IrisOpenAt() + (dir < 0 ? -5 : 5))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.178.0
+                else if (key == "!dplift") { SetIni("DpLift", ((DpLiftOf(0) + (dir < 0 ? 2 : 1)) % 3).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.244.2
+                else if (key == "!dpdeep") DpDeepStep(0, dir);   // 2.244.15   // 2.258.0
+                else if (key == "!deepcal") { if (k == Keys.Enter) DeepCalBegin(0, 1); }
+                else if (key == "!shiftcal") { if (k == Keys.Enter) DeepCalBegin(0, 2); }   // 2.259.0   // 2.258.0
+                else if (key == "!dpstay") { SetIni("DpStayDark", Math.Max(0, Math.Min(3, DpDarkOf(0) + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.251.0
+                else if (key == "!dpsmooth") { SetIni("DpSmooth", Math.Max(0, Math.Min(2, DpSmoothOf(0) + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.252.0
+                else if (key == "!dpignsubs") { SetIni("IgnoreSubs", SubIgnOf(0) ? "0" : "1"); PublishView(); }   // 2.253.0
+                else if (key == "!dblplus") { SetIni("DblePlus", DpOf(0) ? "0" : "1"); PublishView(); }   // 2.240.0
+                else if (key == "!dbledarkbelow") { SetIni("DbleDarkAvg", Math.Max(5, Math.Min(500, DbleDarkAvg() + (dir < 0 ? -5 : 5))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.242.0 (2.171.0: the DBLE level)
+                else if (key == "!laserlead") { SetIni(LK("LaserOnFrames"), Math.Max(0, Math.Min(23, LaserOnFrames() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.168.4: frames   // 2.164.0 (2.166.0: on early, ms)
+                else if (key == "!lasermin") { SetIni(LK("LaserOffFramesMp"), Math.Max(-12, Math.Min(24, LaserOffSet() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.168.4
+                else if (key == "!laserdev") { SetIni("LaserDevice", LaserDevice() == 1 ? "0" : "1"); laserState = ""; PublishView(); LaserSearchKey(); }   // 2.168.7: and find it
+                else if (key == "!pjip") { if (k == Keys.Enter) LaserSearchKey(); }   // 2.168.7   // 2.168.6
+                else if (key == "!laserapp") LaserAppKey(dir);   // 2.232.0
+                else if (key == "!laseradb") { if (k == Keys.Enter) LaserAdbKey(); else { SetIni("TitanTestMethod", ((TitanTestMethod() + (dir < 0 ? TitanLaser.MethodNames.Length - 1 : 1)) % TitanLaser.MethodNames.Length).ToString(CultureInfo.InvariantCulture)); laserState = ""; } }   // 2.163.0 (2.164.1: Left / Right: the method)
+                else if (key == "!motion") { if (k == Keys.Enter) StartMotionTest(); else motionIdx = (motionIdx + MotionRates.Length + dir) % MotionRates.Length; }   // 2.156.0
+                else if (key == "!rifemove") { SetIni("RifeWhenMoving", ((RifeMoveSetting() + (dir < 0 ? 3 : 1)) % 4).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.159.0 (2.159.1: Low = fewest)
+                else if (key == "!rifeup") { SetIni("RifeUp", RifeUp() == 1 ? "0" : "1"); PublishView(); }   // 2.150.0   // 2.141.0
+                else if (key == "!s3d") { SetIni("Stereo3D", ((S3d() + (dir < 0 ? 3 : 1)) % 4).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.139.0
+                else if (key == "!ssr") { if (PHost != null) PHost.SetSsr(!PHost.Ssr()); }   // 2.85.0
+                else if (key == "!gamma") { if (PHost != null) PHost.SetOutGamma((PHost.OutGamma() + (dir < 0 ? 2 : 1)) % 3); }   // 2.88.1
+                else if (key == "!mlgen") { SetIni("MlGen", MlGen() == 1 ? "0" : "1"); PublishView(); }   // 2.256.0
+                else if (key == "!gmcopy") { if (k == Keys.Enter) GameCopyKey(false); }   // 2.271.0 (2.269.0)
+                else if (key == "!gmback") { if (k == Keys.Enter) GameCopyKey(true); }   // 2.271.0 (2.270.0)
+                else if (key == "!depth") { if (PHost != null) PHost.SetDepthLevel(PHost.DepthLevel() + dir * 5); }   // 2.94.0
+                else if (key == "!fel") { if (PHost != null) PHost.SetFel(!PHost.Fel()); }   // 2.87.0
+                else if (key == "!calrun") { if (k == Keys.Enter) CalBegin(); }
+#if PLAYER
+                else if (key == "!clipbit") { SetIni("ClipBit", ((ClipBitMode() + 6 + dir) % 6).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.109.0
                 else if (key == "!cbdetail") { SetIni("BitrateDetail", Math.Max(0, Math.Min(100, DetDetail() + dir * 5)).ToString(CultureInfo.InvariantCulture)); PublishView(); }
                 else if (key == "!cbgrain") { SetIni("BitrateGrain", Math.Max(0, Math.Min(100, DetGrain() + dir * 5)).ToString(CultureInfo.InvariantCulture)); PublishView(); }
-                else if (key == "!lensup")   // 0.9.6: Lightweight / Standard / Neural 2x first
+                else if (key == "!lens") { int i = Array.IndexOf(LensVals, scrProf.Lens); scrProf.Lens = LensVals[(Math.Max(0, i) + LensVals.Length + dir) % LensVals.Length]; SaveScreenProfile(); if (ovl != null) ovl.Invalidate(); }   // 2.105.0
+                else if (key == "!scope") { scrProf.Screen = scrProf.Screen == 235 ? 240 : 235; SaveScreenProfile(); }
+                else if (key == "!lensup")   // 2.110.0; 2.115.0: Lightweight / Standard / Neural 2x first
                 {
                     int[] order = { 2, 0, 1 };
                     int at = Array.IndexOf(order, LensUp());
                     SetIni("LensUpscale", order[((at + dir) % 3 + 3) % 3].ToString(CultureInfo.InvariantCulture)); PublishView();
                 }
-                else if (key == "!ravu") { SetIni("Ravu", Ini("Ravu", "1") == "1" ? "0" : "1"); PublishView(); }
-                else if (key == "!lens") { int i = Array.IndexOf(LensVals, scrProf.Lens); scrProf.Lens = LensVals[(Math.Max(0, i) + LensVals.Length + dir) % LensVals.Length]; SaveScreenProfile(); if (ovl != null) ovl.Invalidate(); }   // 0.9.5
-                else if (key == "!scope") { scrProf.Screen = scrProf.Screen == 235 ? 240 : 235; SaveScreenProfile(); }
+                else if (key == "!ravu") { SetIni("Ravu", Ini("Ravu", "1") == "1" ? "0" : "1"); PublishView(); }   // 2.114.0
                 else if (key == "!shape") { scrProf.Mode = (scrProf.Mode + 3 + dir) % 3; SaveScreenProfile(); }
                 else if (key == "!geodef") { if (k == Keys.Enter) GeoEditStart(); }
                 else if (key == "!geo") { scrProf.GeoOn = !scrProf.GeoOn; SaveScreenProfile(); }
-                else if (key == "!georeset") { if (k == Keys.Enter) { scrProf.Pt = new int[24]; SaveScreenProfile(); message = "Screen geometry reset."; } }
-                else if (key == "!cadef") { if (k == Keys.Enter) CaEditStart(); }   // 1.5.0
+                else if (key == "!cadef") { if (k == Keys.Enter) CaEditStart(); }   // 2.157.0
                 else if (key == "!ca") { scrProf.CaOn = !scrProf.CaOn; SaveScreenProfile(); }
-                else if (key == "!careset") { if (k == Keys.Enter) { scrProf.Ca = new int[60]; SaveScreenProfile(); message = "Colour fringe reset."; } }
+                else if (key == "!careset") { if (k == Keys.Enter) { scrProf.Ca = new int[60]; SaveScreenProfile(); message = "Colour fringe reset for " + ScreenProjector() + "."; } }
+                else if (key == "!georeset") { if (k == Keys.Enter) { scrProf.Pt = new int[24]; SaveScreenProfile(); message = "Screen geometry reset for " + ScreenProjector() + "."; } }
 #endif
                 else if (key == "!lut") LutStep(dir);
-                else if (key == "!lutgamut") { if (k == Keys.Enter) GamutView.Open(this, UnpluggedSettings.LutFile()); }   // 1.3.0
+                else if (key == "!lutgamut") { if (k == Keys.Enter) GamutView.Open(this, UnpluggedSettings.LutFile()); }   // 2.154.0
+                else if (key == "!lutrebuild") { if (k == Keys.Enter) GamutRebuild(); }   // 2.154.0
                 else if (key == "!caldir") { }
                 else if (key == "!copy")
                 {
@@ -5709,7 +7105,8 @@ namespace ClipGuard
                 }
                 else
                 {
-                    UnpluggedSettings.PictureStep(rows[picIdx], dir);
+                    if (prow < 0) return;
+                    UnpluggedSettings.PictureStep(prow, dir);
                     if (key == "hdr.outputGamut" && Ini("Bt2020Flag", "1") != "0")   // 2.108.0: the flag follows it at once
                     {
                         string dev = FrmDevice();
@@ -5718,9 +7115,6 @@ namespace ClipGuard
                     }
                 }
             }
-            else return false;
-            Invalidate();
-            return true;
         }
 
         // Back in a section goes to the list of sections.
@@ -5734,75 +7128,94 @@ namespace ClipGuard
 
         string PlayerRowValue(string key)
         {
+            if (key == "!advbanner") return Ini("AdvBanner", "0") == "1" ? "On" : "Off";   // 2.154.2
             if (key == "!expert") return UnpluggedSettings.Expert() ? "Expert" : "Standard";   // 2.190.0
             if (key == "!startin") return Ini("StartIn", "Library") == "VideoProcessor" ? "Video Processor" : "Library";
             if (key == "!frm") return FrmOn() ? "On" : "Off";
-            if (key == "!ssr") return PHost != null && PHost.Ssr() ? "On" : "Off";   // 2.85.0
-            if (key == "!gamma") return PHost == null ? "2.2" : new[] { "2.2", "2.4", "BT.1886" }[Math.Max(0, Math.Min(2, PHost.OutGamma()))];   // 2.88.1
-            if (key == "!depth") return PHost == null ? "-" : (PHost.DepthLevel() == 0 ? "Off" : PHost.DepthLevel().ToString(CultureInfo.InvariantCulture));   // 2.94.0
-            if (key == "!copy") return "Press Enter";
-            if (key == "!calrun") return "Press Enter";
-#if PLAYER
-            if (key == "!clipbit") return ClipBitNames[ClipBitMode()];   // 0.9.6
-            if (key == "!chroma") return "Press Enter";   // 1.3.0
-            if (key == "!laser") return LaserMode() == 1 ? "On (" + PjName + ")" : "Off";   // 1.9.0
-            if (key == "!laserlead") return LaserOnFrames() + (LaserOnFrames() == 1 ? " frame" : " frames") + "  (" + Math.Round(LaserOnFrames() * 1000 / 23.976).ToString(CultureInfo.InvariantCulture) + " ms at 24p)";   // 1.9.0
-            if (key == "!lasermin") return LaserFramesText(LaserOffFramesMp());   // 1.9.0
-            if (key == "!lasershort") return LaserShort() == 0 ? "Auto (long enough for the light to be back)" : (LaserShort() / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + " s";   // 1.9.0
-            if ((key == "!eblcut" || key == "!ebldark" || key == "!eblcustom") && EblPlusSet()) return "Off (EBL+ is on)";   // 1.16.0
-            if (key == "!eblplus") return !EblPlusSet() ? "Off" : (LaserDevice() == 1 ? "On" : "On (needs Laser projector Valerion)");
-            if (key == "!ebllift") return DpLifts[DpLift()] + (EblPlusSet() ? "" : " (needs EBL+ on)");
-            if (key == "!ebldeep") return DpDeep() + "x" + (DpDeep() == 12 && !DeepHas() ? " (deeper: run the deep dimming color correction first)" : "") + (EblPlusSet() ? "" : " (needs EBL+ on)");
-            if (key == "!eblshiftcal") return DeepCalText(2);   // 1.20.0
-            if (key == "!ebldeepcal") return DeepCalText(1);   // 1.20.0
-            if (key == "!mlgen") return MlGen() == 1 ? "Gen 2" : "Gen 1";   // 1.20.0
-            if (key == "!eblstay") return DpDarks[DpDark()] + (EblPlusSet() ? "" : " (needs EBL+ on)");   // 1.18.0
-            if (key == "!eblsmooth") return DpSmooths[DpSmooth()] + (!EblPlusSet() ? " (needs EBL+ on)" : DpSmooth() > 0 && DpLift() == 0 ? " (no effect with Lift: Whole picture)" : "");   // 1.19.0
-            if (key == "!eblignsubs") return !EblIgnSubs() ? "Off" : (LaserDevice() == 1 ? "On" : "On (needs Laser projector Valerion)");   // 1.19.0
-            if (key == "!dbleignsubs") return !DbleIgnSubs() ? "Off" : (LaserDevice() == 0 ? "On" : "On (needs Laser projector TITAN)");   // 1.19.0
-            if (key == "!dblecut") return !DbleCut() ? "Off" : (LaserDevice() == 0 ? "On" : "On (needs Laser projector TITAN)");   // 1.11.0
-            if (key == "!dblecutlead") return FramesMs(DbleCutLead());
-            if (key == "!dblecutback") return FramesMs(DbleCutBack());
+            if (key == "!lasergrey") return "Press Enter";   // 2.244.8
+            if (key == "!chroma") return "Press Enter";   // 2.151.0
+            if (key == "!laser") return LaserMode() == 1 ? "On (" + PjName + ")" : "Off";   // 2.168.4   // 2.164.0
+            if (key == "!lasershort") return LaserShort() == 0 ? "Auto (long enough for on time)" : (LaserShort() / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + " s";   // 2.168.2
+            if (key == "!laservp") return LaserVp() ? "On (" + PjName + ")" : "Off";   // 1.9.0
+            if (key == "!laseroffvp") return LaserFramesText(LaserOffVp());   // 1.9.0
+            if ((key == "!eblcut" || key == "!ebldark" || key == "!eblcustom") && DpOf(1)) return "Off (EBL+ is on)";   // 2.244.17
+            if (key == "!eblplus") return !DpOf(1) ? "Off" : (LaserDevice() == 1 ? "On" : "On (needs Laser projector Valerion)");
+            if (key == "!ebllift") return DpLifts[DpLiftOf(1)] + (DpOf(1) ? "" : " (needs EBL+ on)");
+            if (key == "!ebldeep") return DpDeepOf(1) + "x" + (DpDeepOf(1) == 12 && !DeepHas(1) ? " (deeper: run the deep dimming color correction first)" : "") + (DpOf(1) ? "" : " (needs EBL+ on)");
+            if (key == "!ebldeepcal") return DeepCalText(1, 1);
+            if (key == "!eblshiftcal") return DeepCalText(1, 2);   // 2.259.0   // 2.258.0
+            if (key == "!eblstay") return DpDarks[DpDarkOf(1)] + (DpOf(1) ? "" : " (needs EBL+ on)");   // 2.251.0
+            if (key == "!eblsmooth") return DpSmooths[DpSmoothOf(1)] + (!DpOf(1) ? " (needs EBL+ on)" : DpSmoothOf(1) > 0 && DpLiftOf(1) == 0 ? " (no effect with Lift: Whole picture)" : "");   // 2.252.0
+            if (key == "!eblignsubs") return !SubIgnOf(1) ? "Off" : (LaserDevice() == 1 ? "On" : "On (needs Laser projector Valerion)");   // 2.253.0
+            if ((key == "!dblecut" || key == "!dbledark") && DpOf(0)) return "Off (DBLE+ is on)";   // 2.244.2
+            if (key == "!dblecut") return !DbleCut() ? "Off" : (LaserDevice() == 0 ? "On" : "On (needs Laser projector TITAN)");   // 2.169.0
+            if (key == "!dblecutlead") return FramesMs(DbleCutLead());   // 2.169.0
+            if (key == "!dblecutback") return FramesMs(DbleCutBack());   // 2.169.0
             if (key == "!dbledark") return !DbleDark() ? "Off" : (LaserDevice() == 0 ? "On" : "On (needs Laser projector TITAN)");   // 2.171.0
-            if (key == "!eblcut") return !EblCut() ? "Off" : (LaserDevice() == 1 ? "On" : "On (needs Laser projector Valerion)");   // 1.15.0
+            if (key == "!irisdark") return IrisDark() == 0 || LaserDevice() == 0 ? IrisDarkNames[IrisDark()] : IrisDarkNames[IrisDark()] + " (needs Laser projector TITAN)";   // 2.177.0
+            if (key == "!irisclose") return "DBLE level " + IrisCloseBelow();   // 2.178.0
+            if (key == "!irisopen") return "DBLE level " + IrisOpenAt() + (IrisOpenAt() < IrisCloseBelow() + 10 ? "  (used: " + (IrisCloseBelow() + 10) + ", 10 over the close line)" : "");   // 2.178.0
+            if (key == "!eblinfoh") return "CP 10000 \u00B7 AP 32/0/254/0 \u00B7 SP 4";   // 2.202.1: one row per level (the single line ran off the panel)
+            if (key == "!eblinfom") return "CP 2000 \u00B7 AP 64/0/254/0 \u00B7 SP 4";
+            if (key == "!eblinfol") return "CP 2000 \u00B7 AP 32/0/254/0 \u00B7 SP 1";
+            if (key == "!eblcut") return !EblCut() ? "Off" : (LaserDevice() == 1 ? "On" : "On (needs Laser projector Valerion)");
             if (key == "!eblcutlead") return FramesMs(EblCutLead());
             if (key == "!eblcutback") return FramesMs(EblCutBack());
             if (key == "!ebldark") return !EblDark() ? "Off" : (LaserDevice() == 1 ? "On" : "On (needs Laser projector Valerion)");
-            if (key == "!eblcustom") return !EblCustom() ? "Off" : (LaserDevice() == 1 ? "On (on top of EBL High)" : "On (needs Laser projector Valerion)");   // 1.15.0
-            if (key.StartsWith("!eblv", StringComparison.Ordinal)) { int i = key[5] - '0'; if (i >= 0 && i < 6) return EblVal(i).ToString(CultureInfo.InvariantCulture) + "   (High: " + EblValHigh[i].ToString(CultureInfo.InvariantCulture) + ")"; }
             if (key == "!ebldarkbelow") return "Level " + EblDarkBelow() + "  (" + Math.Round(EblDarkBelow() * 100 / 255.0).ToString(CultureInfo.InvariantCulture) + "%)";
-            if (key == "!laserapp") return LaserAppText();   // 1.15.0
-            if (key == "!dbledarkbelow") return "DBLE level " + DbleDarkBelow() + "  (" + Math.Round(DbleDarkBelow() * 100 / 255.0).ToString(CultureInfo.InvariantCulture) + "%)";   // 2.171.0
-            if (key == "!laservp") return LaserVp() ? "On (" + PjName + ")" : "Off";   // 1.9.0
-            if (key == "!laseroffvp") return LaserFramesText(LaserOffVp());   // 1.9.0
-            if (key == "!laseradb") return laserState.Length > 0 ? laserState : "Press Enter: light off for 2 s, then on";
-            if (key == "!laserdev") return PjName + (TitanLaser.WrongPj.Length > 0 && titanSearch.Length == 0 ? "   (found a " + TitanLaser.WrongPj + " instead)" : "");   // 1.10.0   // 1.17.0: the other projector, when found
-            if (key == "!titanip")
-            {
-                if (titanSearch.Length > 0) return "Looking for the " + PjName + "...";
-                if (TitanManualIp().Length > 0) return TitanManualIp() + " (clipguard.ini)";
-                string f2 = Ini("TitanFoundIp", "");
-                return f2.Length > 0 ? "Auto: " + f2 + "   (Enter: search again)" : "Auto   (Enter: search now)";
-            }
-            if (key == "!rifemove") return RifeMoveNames[RifeMoveSetting()];   // 1.7.0
-            if (key == "!rifeup") return RifeUp() == 1 ? "RAVU-Zoom-AR" : "Lanczos";   // 1.3.0
-            if (key == "!rife") return RifePct() == 0 ? "Off" : RifePct().ToString(CultureInfo.InvariantCulture) + "%" + (RifePct() == 100 ? " (full)" : "");   // 1.2.3
+            if (key == "!eblcustom") return !EblCustom() ? "Off" : (LaserDevice() == 1 ? "On (on top of EBL High)" : "On (needs Laser projector Valerion)");
+            if (key.StartsWith("!eblv", StringComparison.Ordinal)) { int i = key[5] - '0'; if (i >= 0 && i < 6) return EblVal(i).ToString(CultureInfo.InvariantCulture) + "   (High: " + EblValHigh[i].ToString(CultureInfo.InvariantCulture) + ")"; }
+            if (key == "!eblreset") return "Enter: back to High's values";
+            if (key == "!dplift") return DpLifts[DpLiftOf(0)] + (DpOf(0) ? "" : " (needs DBLE+ on)");   // 2.244.2
+            if (key == "!dpdeep") return DpDeepOf(0) + "x" + (DpDeepOf(0) == 5 ? " (as deep as stock)" : "") + (DpDeepOf(0) == 12 && !DeepHas(0) ? " (deeper: run the deep dimming color correction first)" : "") + (DpOf(0) ? "" : " (needs DBLE+ on)");
+            if (key == "!deepcal") return DeepCalText(0, 1);
+            if (key == "!shiftcal") return DeepCalText(0, 2);   // 2.259.0   // 2.258.0   // 2.244.15
+            if (key == "!dpstay") return DpDarks[DpDarkOf(0)] + (DpOf(0) ? "" : " (needs DBLE+ on)");   // 2.251.0
+            if (key == "!dpsmooth") return DpSmooths[DpSmoothOf(0)] + (!DpOf(0) ? " (needs DBLE+ on)" : DpSmoothOf(0) > 0 && DpLiftOf(0) == 0 ? " (no effect with Lift: Whole picture)" : "");   // 2.252.0
+            if (key == "!dpignsubs") return !SubIgnOf(0) ? "Off" : (LaserDevice() == 0 ? "On" : "On (needs Laser projector TITAN)");   // 2.253.0
+            if (key == "!dblplus") return !DpOf(0) ? "Off" : (LaserDevice() == 0 ? "On" : "On (needs Laser projector TITAN)");   // 2.244.0
+            if (key == "!dbledarkbelow") return Avg10Text(DbleDarkAvg());   // 2.242.0
+            if (key == "!laserlead") return LaserOnFrames() + (LaserOnFrames() == 1 ? " frame" : " frames") + "  (" + Math.Round(LaserOnFrames() * 1000 / 23.976).ToString(CultureInfo.InvariantCulture) + " ms at 24p)";   // 2.168.4: frames
+            if (key == "!lasermin") return LaserFramesText(LaserOffSet());   // 2.168.4
+            if (key == "!laserdev") return PjName + (TitanLaser.WrongPj.Length > 0 && pjSearch.Length == 0 ? "   (found a " + TitanLaser.WrongPj + " instead)" : "");   // 1.17.0
+            if (key == "!pjip") { if (pjSearch.Length > 0) return "Looking for the " + PjName + "..."; if (LaserManualIp().Length > 0) return LaserManualIp() + " (clipguard.ini)"; string f2 = Ini(FoundKey, ""); return f2.Length > 0 ? "Auto: " + f2 + "   (Enter: search again)" : "Auto   (Enter: search now)"; }   // 2.168.7   // 2.168.6
+            if (key == "!laserapp") return LaserAppText();   // 2.232.0
+            if (key == "!gmstate") return TitanLaser.GameStateText;   // 2.271.0
+            if (key == "!gmcopy") return gameCopyMsg.Length > 0 && !gameCopyBack && (gameCopyRun || DateTime.Now < gameCopyShown) ? gameCopyMsg : TitanLaser.GameCopyText;
+            if (key == "!gmback") return gameCopyMsg.Length > 0 && gameCopyBack && (gameCopyRun || DateTime.Now < gameCopyShown) ? gameCopyMsg : TitanLaser.GameBackText;
+            if (key == "!gmfps") return TitanLaser.GameFpsText;
+            if (key == "!laseradb") return laserState.Length > 0 ? laserState : LaserDevice() == 1 ? "Valerion: Audio Only off 2 s, then on   (Enter)" : TitanLaser.MethodNames[TitanTestMethod()] + "   (Enter: off 2 s, then on; Left / Right: method)";   // 2.163.0 (2.164.1)
+            if (key == "!motion") return MotionRates[motionIdx] + " fps   (Enter plays)";   // 2.156.0
+            if (key == "!rifemove") return RifeMoveNames[RifeMoveSetting()];   // 2.159.0
+            if (key == "!rifeup") return RifeUp() == 1 ? "RAVU-Zoom-AR" : "Lanczos";   // 2.150.0
+            if (key == "!rife") return RifePct() == 0 ? "Off" : RifePct().ToString(CultureInfo.InvariantCulture) + "%" + (RifePct() == 100 ? " (full)" : "");   // 2.144.0   // 2.141.0
+            if (key == "!s3d") return new[] { "Auto (2D)", "Off", "Side-by-side (2D)", "Top-and-bottom (2D)" }[S3d()];   // 2.139.0
+            if (key == "!ssr") return PHost != null && PHost.Ssr() ? "On" : "Off";   // 2.85.0
+            if (key == "!gamma") return PHost == null ? "2.2" : new[] { "2.2", "2.4", "BT.1886" }[Math.Max(0, Math.Min(2, PHost.OutGamma()))];   // 2.88.1
+            if (key == "!mlgen") return MlGen() == 1 ? "Gen 2" : "Gen 1";   // 2.256.0
+            if (key == "!depth") return PHost == null ? "-" : (PHost.DepthLevel() == 0 ? "Off" : PHost.DepthLevel().ToString(CultureInfo.InvariantCulture));   // 2.94.0
+            if (key == "!fel") return PHost != null && PHost.Fel() ? "On" : "Off";   // 2.87.0
+            if (key == "!copy") return "Press Enter";
+            if (key == "!calrun") return "Press Enter";
+#if PLAYER
+            if (key == "!clipbit") return ClipBitNames[ClipBitMode()];   // 2.109.0
             if (key == "!cbdetail") return DetDetail() == 0 ? "Off" : DetDetail().ToString(CultureInfo.InvariantCulture);
             if (key == "!cbgrain") return DetGrain() == 0 ? "Off" : DetGrain().ToString(CultureInfo.InvariantCulture);
-            if (key == "!lensup") { int lu = LensUp(); return lu == 1 ? "Neural 2\u00d7 first" : (lu == 2 ? "Lightweight" : "Standard"); }
-            if (key == "!ravu") return Ini("Ravu", "1") == "1" ? "On" : "Off";
-            if (key == "!lens") return scrProf.Lens == 0 ? "Off" : (scrProf.Lens / 100.0).ToString("0.00", CultureInfo.InvariantCulture) + "\u00d7";   // 0.9.5
+            if (key == "!lens") return scrProf.Lens == 0 ? "Off" : (scrProf.Lens / 100.0).ToString("0.00", CultureInfo.InvariantCulture) + "\u00d7";   // 2.105.0
             if (key == "!scope") return (scrProf.Screen / 100.0).ToString("0.00", CultureInfo.InvariantCulture);
+            if (key == "!lensup") { int lu = LensUp(); return lu == 1 ? "Neural 2\u00d7 first" : (lu == 2 ? "Lightweight" : "Standard"); }   // 2.110.0 / 2.115.0
+            if (key == "!ravu") return Ini("Ravu", "1") == "1" ? "On" : "Off";   // 2.114.0
             if (key == "!shape") return new[] { "Auto", "Scope", "Not scope" }[scrProf.Mode];
             if (key == "!geodef") return "Press Enter";
-            if (key == "!geo") return scrProf.GeoOn ? "On" : "Off";
-            if (key == "!georeset") return "Press Enter";
-            if (key == "!cadef") return "Press Enter";   // 1.5.0
+            if (key == "!cadef") return "Press Enter";   // 2.157.0
             if (key == "!careset") return "Press Enter";
-            if (key == "!ca") { bool anyCa = false; foreach (int v in scrProf.Ca) if (v != 0) anyCa = true; return (scrProf.CaOn ? "On" : "Off") + (anyCa ? "" : "  (not set)"); }
+            if (key == "!ca") { bool anyCa = false; foreach (int v in scrProf.Ca) if (v != 0) anyCa = true; return (scrProf.CaOn ? "On" : "Off") + (anyCa ? "" : "  (not set)") + "  (" + ScreenProjector() + ")"; }
+            if (key == "!geo") return (scrProf.GeoOn ? "On" : "Off") + "  (" + ScreenProjector() + ")";
+            if (key == "!georeset") return "Press Enter";
 #endif
             if (key == "!lut") return LutName(UnpluggedSettings.LutFile());
-            if (key == "!lutgamut") return GamutRowText();   // 1.3.0
+            if (key == "!lutgamut") return GamutRowText();   // 2.154.0
+            if (key == "!lutrebuild") return "Press Enter";
             if (key == "!caldir") return CalDir;
             return "";
         }
@@ -5882,7 +7295,7 @@ namespace ClipGuard
                     UnpluggedSettings.PRow p = UnpluggedSettings.PRows[rows[i]];
                     label = p.Label;
                     val = p.Key.StartsWith("!") ? PlayerRowValue(p.Key) : UnpluggedSettings.ValueOf(rows[i]);
-                    rowOff = (p.Key == "!ebldeepcal" || p.Key == "!eblshiftcal") && DeepCalWhy() != null;   // 1.20.0: greyed out until it can run
+                    rowOff = (p.Key == "!deepcal" || p.Key == "!ebldeepcal" || p.Key == "!shiftcal" || p.Key == "!eblshiftcal") && DeepCalWhy(p.Key == "!deepcal" || p.Key == "!shiftcal" ? 0 : 1) != null;   // 2.258.0: greyed out until it can run
                 }
                 float y = 180 + r * (rowH + 6);
                 RectangleF rr = new RectangleF(paneX, y, paneW, rowH);
@@ -5931,19 +7344,77 @@ namespace ClipGuard
         bool frmDone;          // a film: matched once
         DateTime frmResumeAt = DateTime.MaxValue;
         long frmResumePos = -1;
-        bool frmPause;
+        bool frmPause;         // 2.244.7: pause was pressed last: a film held for the rate change stays paused after it
         double capFpsLast;
 
         bool FrmOn() { return Ini("MatchFrameRate", "1") != "0"; }
+        // 2.139.0: 3D films: 0 Auto (found from the picture), 1 Off, 2 side-by-side, 3 top-and-bottom
+        // 2.141.0 (test): RIFE 24p -> 48p in the renderer (needs Set up RIFE.bat on this PC)
+        bool RifeOn() { return RifePct() > 0; }
+        // 2.144.0: 0 off, 10-100 in tens = how far toward the halfway picture (100 = halfway).
+        // Older settings: 2.143.0's RifeLevel 1-4 (25-100%, rounded to tens), the first on/off = 100.
+        int RifePct()
+        {
+            int n;
+            if (int.TryParse(Ini("RifePct", ""), NumberStyles.Integer, CultureInfo.InvariantCulture, out n)) return Math.Max(0, Math.Min(100, n / 5 * 5));   // 2.150.0: 5% steps
+            if (int.TryParse(Ini("RifeLevel", ""), NumberStyles.Integer, CultureInfo.InvariantCulture, out n)) return new[] { 0, 30, 50, 80, 100 }[Math.Max(0, Math.Min(4, n))];
+            return Ini("Rife48", "0") == "1" ? 100 : 0;
+        }
+        int RifeUp() { return Ini("RifeUp", "0") == "1" ? 1 : 0; }   // 2.150.0
+        // 2.256.0: which tone models the ML grade asks in Auto: 0 = Gen 1 (as before), 1 = Gen 2
+        // (Unplugged DTM's "shipping candidate" heads for gamma, highlight and shadow; the renderer's MlGen2.h). Kept as MlGen in clipguard.ini.
+        int MlGen() { return Ini("MlGen", "0") == "1" ? 1 : 0; }
+        // 2.159.0: RIFE when moving (Media Player). 2.159.1: Low makes the fewest frames: the setting
+        // (RifeWhenMoving) 0 Off (every frame), 1 Low (20 pixels a frame), 2 Medium (10), 3 High (4);
+        // Low when nothing is set. 2.159.0's RifeMove (1 = 4 pixels ... 3 = 20) is turned round once.
+        int RifeMoveSetting()
+        {
+            int n;
+            string v = Ini("RifeWhenMoving", "");
+            if (int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out n)) return Math.Max(0, Math.Min(3, n));
+            if (int.TryParse(Ini("RifeMove", ""), NumberStyles.Integer, CultureInfo.InvariantCulture, out n))
+            {
+                n = Math.Max(0, Math.Min(3, n));
+                n = n == 0 ? 0 : 4 - n;
+                SetIni("RifeWhenMoving", n.ToString(CultureInfo.InvariantCulture));
+                return n;
+            }
+            return 1;
+        }
+        int RifeMove() { int u = RifeMoveSetting(); return u == 0 ? 0 : 4 - u; }   // the renderer's: 1 = 4 pixels, 2 = 10, 3 = 20
+        static readonly string[] RifeMoveNames = { "Off (every frame)", "Low (fewest frames)", "Medium", "High (most frames)" };
+        void SetRifePct(int v) { SetIni("RifePct", Math.Max(0, Math.Min(100, v)).ToString(CultureInfo.InvariantCulture)); PublishView(); }
+        // 2.144.0: the RIFE row on the Up bar only once "Set up RIFE" has been run on this PC.
+        static bool RifeSetUp()
+        {
+            try { return File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "rife", "path.txt")); }
+            catch (Exception) { return false; }
+        }
+        int DetRows() { return RifeSetUp() ? 3 : 2; }
+        // 2.142.0: with RIFE 48p the frames are shown 3 refreshes later than without it (62.6 ms at
+        // 47.952 Hz), so the sound is held back that much more: a 23.976 film with Windows at
+        // 47.952 Hz and RIFE 48p on (not the Video Processor).
+        int rifeDelay;
+        int RifeAudioMs()
+        {
+            if (!RifeOn() || capturing) return 0;
+            double fps = 0;
+            try { fps = EngineFps(false); } catch (Exception) { }
+            if (Math.Abs(fps - 23.976) > 0.02) return 0;
+            DEVMODE cur = NewMode();
+            if (!EnumDisplaySettingsW(FrmDevice(), ENUM_CURRENT_SETTINGS, ref cur) || cur.dmDisplayFrequency != 47) return 0;
+            return 63;
+        }
+        int S3d() { int v; return int.TryParse(Ini("Stereo3D", "0"), out v) && v >= 0 && v <= 3 ? v : 0; }
         string FrmDevice() { return UnpluggedScreen().DeviceName; }
 
         static DEVMODE NewMode() { DEVMODE d = new DEVMODE(); d.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE)); return d; }
 
         // Windows' whole-number rates: 23 = 23.976, 59 = 59.94.
-        // 1.2.0: with 48 Hz for films, 23.976 and 24 go to 47.952 / 48 Hz first.
+        // 2.129.0: with 48 Hz for films, 23.976 and 24 go to 47.952 / 48 Hz first.
         int[] FrmTargets(double fps)
         {
-            bool f48 = Films48();
+            bool f48 = Ini("Films48", "0") == "1";
             if (Math.Abs(fps - 23.976) < 0.02) return f48 ? new[] { 47, 48, 23, 24 } : new[] { 23, 24 };
             if (Math.Abs(fps - 24.0) < 0.02) return f48 ? new[] { 48, 47, 24, 23 } : new[] { 24, 23 };
             if (Math.Abs(fps - 25.0) < 0.05) return new[] { 50, 25 };
@@ -5952,22 +7423,27 @@ namespace ClipGuard
             if (Math.Abs(fps - 50.0) < 0.1) return new[] { 50 };
             if (Math.Abs(fps - 59.94) < 0.05) return new[] { 59, 60 };
             if (Math.Abs(fps - 60.0) < 0.05) return new[] { 60, 59 };
+            // 2.140.0: 120 fps films at half rate: every second frame shown
+            if (Math.Abs(fps - 119.88) < 0.05) return new[] { 59, 60 };
+            if (Math.Abs(fps - 120.0) < 0.05) return new[] { 60, 59 };
             return new int[0];
         }
 
-        // True when the rate was changed (the projector and receiver re-sync).
         bool FrmApply(double fps)
         {
             if (!FrmOn() || fps <= 1) return false;
             int[] want = FrmTargets(fps);
-            if (want.Length == 0) return false;
             string dev = FrmDevice();
             DEVMODE cur = NewMode();
-            if (!EnumDisplaySettingsW(dev, ENUM_CURRENT_SETTINGS, ref cur)) return false;
-            if (cur.dmDisplayFrequency == want[0]) return false;
+            if (!EnumDisplaySettingsW(dev, ENUM_CURRENT_SETTINGS, ref cur)) { PlayerLog.Write("[RATE] " + FpsName(fps) + " fps: the display's mode can't be read"); return false; }
+            string head = "[RATE] " + FpsName(fps) + " fps, display " + cur.dmPelsWidth + "x" + cur.dmPelsHeight + " " + cur.dmBitsPerPel + "-bit " + HzName(cur.dmDisplayFrequency) + " Hz";
+            if (want.Length == 0) { PlayerLog.Write(head + ": no rate set for this frame rate, left as it is"); return false; }
+            List<string> names = new List<string>();
+            foreach (int hz in want) names.Add(HzName(hz));
+            string wants = string.Join(" / ", names.ToArray());
             foreach (int hz in want)
             {
-                if (hz == cur.dmDisplayFrequency) return false;   // already a good match
+                if (hz == cur.dmDisplayFrequency) { PlayerLog.Write(head + ": wanted " + wants + " Hz, already " + HzName(hz) + " Hz"); return false; }   // already a good match
                 for (int i = 0; ; i++)
                 {
                     DEVMODE m = NewMode();
@@ -5978,12 +7454,18 @@ namespace ClipGuard
                     set.dmDisplayFrequency = hz;
                     set.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
                     int rc = ChangeDisplaySettingsExW(dev, ref set, IntPtr.Zero, CDS_FULLSCREEN, IntPtr.Zero);
-                    if (rc == 0) { frmChanged = true; frmHz = hz; Bt2020Later(dev); return true; }
+                    if (rc == 0) { PlayerLog.Write(head + ": wanted " + wants + " Hz, set " + HzName(hz) + " Hz"); frmChanged = true; frmHz = hz; Bt2020Later(dev); return true; }
+                    PlayerLog.Write(head + ": wanted " + wants + " Hz, Windows refused " + HzName(hz) + " Hz (code " + rc + "), left at " + HzName(cur.dmDisplayFrequency) + " Hz");
+                    RateMiss(HzName(hz) + " Hz refused: stays at " + HzName(cur.dmDisplayFrequency) + " Hz");
                     return false;
                 }
             }
+            PlayerLog.Write(head + ": wanted " + wants + " Hz, no such mode at " + cur.dmPelsWidth + "x" + cur.dmPelsHeight + " " + cur.dmBitsPerPel + "-bit, left at " + HzName(cur.dmDisplayFrequency) + " Hz");
+            RateMiss("No " + wants + " Hz mode: stays at " + HzName(cur.dmDisplayFrequency) + " Hz");
             return false;
         }
+
+        static string FpsName(double fps) { return fps.ToString("0.###", CultureInfo.InvariantCulture); }
 
         void FrmRestore()
         {
@@ -6017,36 +7499,20 @@ namespace ClipGuard
                 default: return hz.ToString(CultureInfo.InvariantCulture) + ".00";
             }
         }
-        // 0.9.6: ClipBit: Detail and Grain for 4K films under the bitrate limit (Settings).
-        // Mode: 0 Off, 1-4 under 15 / 20 / 25 / 30 Mbps, 5 Always (4K still required).
-        int DetDetail() { return Math.Max(0, Math.Min(100, IniInt("BitrateDetail", 80))); }
-        int DetGrain() { return Math.Max(0, Math.Min(100, IniInt("BitrateGrain", 50))); }
-        static readonly int[] ClipBitLimits = { 0, 15, 20, 25, 30, 0 };
-        static readonly string[] ClipBitNames = { "Off", "Under 15 Mbps", "Under 20 Mbps", "Under 25 Mbps", "Under 30 Mbps", "Always" };
-        int ChromaCg() { return Math.Max(0, Math.Min(2, IniInt("ChromaGuided", 0))); }
-        int SsimDown() { return IniInt("SsimDown", 0) == 1 ? 1 : 0; }
-        int LensUp() { int v = IniInt("LensUpscale", 0); return v == 1 || v == 2 ? v : 0; }
-        int ClipBitMode() { return Math.Max(0, Math.Min(5, IniInt("ClipBit", 3))); }
-        long ClipBitKbps() { Ver v = curVer; return v == null ? 0 : (v.VBitrate > 0 ? v.VBitrate : v.Bitrate); }
-        bool ClipBit4K() { Ver v = curVer; return v != null && v.Res == "4K"; }
-        int ClipBitState()
+        // 2.140.0: the film's rate has no mode on this display: said on the card for 6 s
+        bool rateMiss;
+        void RateMiss(string text)
         {
-            if (!ClipBit4K()) return 0;
-            int m = ClipBitMode();
-            if (m == 0) return 0;
-            if (m == 5) return 1;
-            long kb = ClipBitKbps();
-            return kb > 0 && kb < ClipBitLimits[m] * 1000L ? 1 : 0;
+            rateHz = text;
+            rateMiss = true;
+            rateChanging = false;
+            rateUntil = DateTime.Now.AddMilliseconds(6000);
+            Kick();
         }
-        int IniInt(string k, int d)
-        {
-            int v;
-            return int.TryParse(Ini(k, d.ToString(CultureInfo.InvariantCulture)), NumberStyles.Integer, CultureInfo.InvariantCulture, out v) ? v : d;
-        }
-
         void RateCard(bool changing)
         {
             rateHz = HzLabel(frmHz);
+            rateMiss = false;
             rateChanging = changing;
             rateUntil = DateTime.Now.AddMilliseconds(changing ? 6000 : 2500);
             Kick();
@@ -6056,7 +7522,8 @@ namespace ClipGuard
             string lead = rateChanging ? "Changing to " : "";
             Font fl = FontC(30, true), fv = FontC(30, true), ft = FontC(18, true);
             SizeF zl = lead.Length > 0 ? g.MeasureString(lead, fl) : SizeF.Empty;
-            SizeF zv = g.MeasureString(rateHz + " Hz", fv);
+            string val = rateMiss ? rateHz : rateHz + " Hz";   // 2.140.0
+            SizeF zv = g.MeasureString(val, fv);
             float w = zl.Width + zv.Width + 72, h = 96;
             float x = (W - w) / 2, y = BarOn() ? 1080 - 250 - h - 24 : 1080 - h - 70;
             using (SolidBrush b = new SolidBrush(Bg)) g.FillRectangle(b, x, y, w, h);
@@ -6065,10 +7532,10 @@ namespace ClipGuard
             using (SolidBrush b = new SolidBrush(Grey)) g.DrawString("FRAME RATE", ft, b, x + 36, y + 12);
             float tx = x + 36, ty = y + 40;
             if (lead.Length > 0) using (SolidBrush b = new SolidBrush(Color.White)) g.DrawString(lead, fl, b, tx, ty);
-            using (SolidBrush b = new SolidBrush(Yellow)) g.DrawString(rateHz + " Hz", fv, b, tx + zl.Width, ty);
+            using (SolidBrush b = new SolidBrush(Yellow)) g.DrawString(val, fv, b, tx + zl.Width, ty);
         }
 
-        static string HzName(int hz) { return hz == 23 ? "23.976" : (hz == 59 ? "59.94" : hz.ToString(CultureInfo.InvariantCulture)); }
+        static string HzName(int hz) { return hz == 23 ? "23.976" : (hz == 59 ? "59.94" : (hz == 47 ? "47.952" : (hz == 119 ? "119.88" : hz.ToString(CultureInfo.InvariantCulture)))); }   // 2.140.0: and 47.952
 
         // The film's or the source's frame rate, as the engine has it (0 = not known yet).
         static double EngineFps(bool capture)
@@ -6087,7 +7554,6 @@ namespace ClipGuard
             return md.Success ? double.Parse(md.Groups[1].Value, CultureInfo.InvariantCulture) : 0;
         }
 
-        // A film: match once, with the film held while the projector and receiver re-sync.
         void FrmFilmTick(string st)
         {
             if (frmResumeAt != DateTime.MaxValue)
@@ -6178,19 +7644,19 @@ namespace ClipGuard
             return '\0';
         }
 
-        bool calStarting;
-        // 1.20.0: the Color shift correction and the Deep dimming color correction: their own rows under EBL > Deepest dimming. Each runs
-        // with what the chosen LUT's calibration ran with: its correction file and meter mode, kept in the LUT's .txt by ClipGuard Meter
-        // (ccss= / meter=). Null: it can run; else why not.
-        string DeepCalWhy() { string a, b; int c; return DeepCalWhy(out a, out b, out c); }
-        string DeepCalWhy(out string name, out string ccss, out int meter)
+        bool calStarting;   // 2.244.19: the laser dimming is being switched off for the run
+        // 2.258.0:
+        // the Deep dimming color correction's own row. It runs with what the chosen LUT's calibration ran with: its correction file,
+        // meter mode and patterns, kept in the LUT's .txt by ClipGuard Meter (ccss= / meter= / patterns=). Null: it can run; else why not.
+        string DeepCalWhy(int dev) { string a, b; int c, d; return DeepCalWhy(dev, out a, out b, out c, out d); }
+        string DeepCalWhy(int dev, out string name, out string ccss, out int meter, out int patterns)
         {
-            name = ""; ccss = ""; meter = -1;
+            name = ""; ccss = ""; meter = -1; patterns = -1;
             const string first = "Run a 3D LUT calibration first";
-            if (LaserDevice() != 1) return "Needs Laser projector Valerion";
+            if (LaserDevice() != dev) return "Needs Laser projector " + (dev == 1 ? "Valerion" : "TITAN");
             string f = UnpluggedSettings.LutFile();
             if (string.IsNullOrEmpty(f)) return first + " (no LUT chosen)";
-            string cs = null;
+            string cs = null; bool patSeen = false;
             try
             {
                 string t = Path.ChangeExtension(f, ".txt");
@@ -6200,10 +7666,12 @@ namespace ClipGuard
                     string l = raw.Trim();
                     if (l.StartsWith("ccss=")) cs = l.Substring(5).Trim();
                     else if (l.StartsWith("meter=")) { if (!int.TryParse(l.Substring(6).Trim(), out meter)) meter = -1; }
+                    else if (l.StartsWith("patterns=")) { patSeen = true; if (!int.TryParse(l.Substring(9).Trim(), out patterns)) patterns = -1; }
                 }
             }
             catch (Exception) { return first; }
-            if (string.IsNullOrEmpty(cs) || meter < 0 || meter > 1) return first + " (with this version: this LUT's settings were not kept)";
+            if (!string.IsNullOrEmpty(cs) && meter >= 0 && patterns == -1 && !patSeen) patterns = 0;   // made with 1.20.0: no patterns line, it always used the 10% window
+            if (string.IsNullOrEmpty(cs) || meter < 0 || meter > 1 || patterns < 0 || patterns > 1) return first + " (this LUT's settings were not kept)";
             name = Path.GetFileNameWithoutExtension(f);
             if (!string.Equals(cs, "none", StringComparison.OrdinalIgnoreCase))
             {
@@ -6212,25 +7680,27 @@ namespace ClipGuard
             }
             return null;
         }
-        string DeepCalText(int mode)   // mode 1 Deep dimming color correction, 2 Color shift correction
+        bool ShiftHas(int dev) { return ShiftFix.HasColor(Ini(dev == 1 ? "ColorFixValerion" : "ColorFixTitan", "")); }   // 2.259.0
+        string DeepCalText(int dev, int mode)   // mode 1 Deep dimming color correction, 2 Color shift correction
         {
-            string why = DeepCalWhy();
+            string why = DeepCalWhy(dev);
             if (why != null) return why;
-            return (mode == 2 ? ShiftHas() : DeepHas()) ? "Done (Enter runs it again)" : "Press Enter";
+            return (mode == 2 ? ShiftHas(dev) : DeepHas(dev)) ? "Done (Enter runs it again)" : "Press Enter";
         }
         bool calDeepRun; string calDeepCcss = "", calDeepArgs = "", calDeepName = "", calDeepWhat = "";
-        void DeepCalBegin(int mode)
+        void DeepCalBegin(int dev, int mode)
         {
             if (calStarting) return;
-            string name, ccss; int meter;
-            string why = DeepCalWhy(out name, out ccss, out meter);
+            string name, ccss; int meter, patterns;
+            string why = DeepCalWhy(dev, out name, out ccss, out meter, out patterns);
             if (why != null) { message = why + "."; Invalidate(); return; }
             try { Directory.CreateDirectory(CalDir); } catch (Exception) { }
             calDeepRun = true; calDeepCcss = ccss; calDeepName = name;
             calDeepWhat = mode == 2 ? "Color shift correction" : "Deep dimming color correction";
-            calDeepArgs = " --deep " + (mode == 2 ? "2" : "1") + " --meter " + meter.ToString(CultureInfo.InvariantCulture);
+            calDeepArgs = " --deep " + (mode == 2 ? "2" : "1") + " --meter " + meter.ToString(CultureInfo.InvariantCulture) + " --patterns " + patterns.ToString(CultureInfo.InvariantCulture);
             CalLaunch();
         }
+
         void CalBegin()
         {
             if (calStarting) return;
@@ -6282,36 +7752,34 @@ namespace ClipGuard
             calState = 0;
             if (!File.Exists(exe)) { message = "The calibration program (ClipGuardMeter.exe) is not in the Player folder."; Invalidate(); return; }
             if (!File.Exists(Path.Combine(PlayerDir, "spotread.exe"))) { message = "ArgyllCMS (spotread.exe) is not in the Player folder, so the calibration can't run."; Invalidate(); return; }
-            string ccssArg = calDeepRun ? calDeepCcss : CalCcssChoice();   // 1.20.0: the correction rows: the chosen LUT's own
+            string ccssArg = calDeepRun ? calDeepCcss : CalCcssChoice();   // 2.258.0: the deep dimming row: the chosen LUT's own
 #if PLAYER
-            // EBL+ and the projector's own DBLE / EBL off first, then the run (it says what was switched off, or why not)
-            if (!pjUsed) { CalLaunch2(exe, ccssArg, UnpluggedScreen().DeviceName, calDeepRun ? calDeepArgs : ""); return; }
-            string scr = UnpluggedScreen().DeviceName, pj = LaserDevice() == 1 ? "EBL+ and EBL" : "DBLE", on = LaserDevice() == 1 ? "Valerion" : "TITAN";
+            // 2.244.19: DBLE+ / EBL+ and the projector's own DBLE / EBL off first, then the run (it says what was switched off, or why not)
+            string scr = UnpluggedScreen().DeviceName, pj = LaserDevice() == 1 ? "EBL+ and EBL" : "DBLE+ and DBLE", on = LaserDevice() == 1 ? "Valerion" : "TITAN";
             calStarting = true;
             message = "Switching " + pj + " off on the " + on + " for the calibration..."; Invalidate();
             Thread ct = new Thread(delegate()
             {
                 string why;
                 try { why = CalDimOff(); } catch (Exception ex) { why = ex.Message; }
-                try { BeginInvoke((MethodInvoker)delegate { calStarting = false; CalLaunch2(exe, ccssArg, scr, " --dimmed \"" + (why == null ? "1" : "0") + "\" --dimtext \"" + (why == null ? pj + (LaserDevice() == 1 ? " are" : " is") + " off on the " + on : pj + " on the " + on + ": " + why).Replace("\"", "") + "\"" + (calDeepRun ? calDeepArgs : "")); }); }
+                try { BeginInvoke((MethodInvoker)delegate { calStarting = false; CalLaunch2(exe, ccssArg, scr, " --dimmed \"" + (why == null ? "1" : "0") + "\" --dimtext \"" + (why == null ? pj + " are off on the " + on : pj + " on the " + on + ": " + why).Replace("\"", "") + "\""); }); }
                 catch (Exception) { calStarting = false; calWant = false; }
             });
             ct.IsBackground = true;
             ct.Start();
 #else
-            CalLaunch2(exe, ccssArg, UnpluggedScreen().DeviceName, calDeepRun ? calDeepArgs : "");
+            CalLaunch2(exe, ccssArg, UnpluggedScreen().DeviceName, "");
 #endif
         }
 
         void CalLaunch2(string exe, string ccssArg, string screen, string dim)
         {
             bool deep = calDeepRun; calDeepRun = false;
-            string args = "--cal \"" + (deep ? calDeepName : calName).Replace("\"", "") + "\" --ccss \"" + (ccssArg.Length > 0 ? ccssArg : "none")
-                + "\" --out \"" + CalDir + "\" --argyll \"" + PlayerDir + "\" --screen \"" + screen + "\"" + dim;
+            string runName = deep ? calDeepName : calName;
+            string args = "--cal \"" + runName.Replace("\"", "") + "\" --ccss \"" + (ccssArg.Length > 0 ? ccssArg : "none")
+                + "\" --out \"" + CalDir + "\" --argyll \"" + PlayerDir + "\" --screen \"" + screen + "\"" + dim + (deep ? calDeepArgs : "");
             Process p;
-            ProcessStartInfo psi = new ProcessStartInfo(exe, args) { UseShellExecute = false, WorkingDirectory = PlayerDir };
-            if (dim.IndexOf("--laser ") >= 0) psi.EnvironmentVariables["CG_LASER_KEY"] = Ini("LaserAppKeyV", "");   // 1.16.0: not on the command line
-            try { p = Process.Start(psi); }
+            try { p = Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, WorkingDirectory = PlayerDir }); }
             catch (Exception ex)
             {
 #if PLAYER
@@ -6325,8 +7793,8 @@ namespace ClipGuard
             {
                 try { p.WaitForExit(); } catch (Exception) { }
 #if PLAYER
-                if (!deep) CalSaveTemp(calTxt, calFrom);   // 1.20.0: the correction runs write no LUT
-                calWant = false;
+                if (!deep) CalSaveTemp(calTxt, calFrom);   // 2.244.20   // 2.258.0: the deep dimming run writes no LUT
+                calWant = false;   // 2.244.19: the loop puts DBLE / EBL back, then DBLE+ / EBL+ takes the laser again
 #endif
                 BeginInvoke((MethodInvoker)delegate
                 {
@@ -6406,10 +7874,11 @@ namespace ClipGuard
             if (i < 0) i = 0;
             i = ((i + dir) % l.Count + l.Count) % l.Count;
             UnpluggedSettings.SetLut(l[i]);
-            PublishView();   // 1.3.0: the gamut mapping follows the LUT
+            RememberLutChoice(l[i]);   // 2.254.1: kept for the next start
+            PublishView();   // 2.154.0: the gamut mapping follows the LUT
         }
 
-        // 1.3.0: the selected LUT's measured primaries, and the gamut-mapped LUT from the last run.
+        // 2.154.0: the selected LUT's measured primaries, and the gamut-mapped LUT from the last run.
         string GamutRowText()
         {
             string f = UnpluggedSettings.LutFile();
@@ -6417,6 +7886,17 @@ namespace ClipGuard
             LutGamut.Prims p = LutGamut.Read(f);
             if (p == null) return "Not in this LUT's file";
             return "BT.2020 " + (LutGamut.Coverage(p, LutGamut.B2020) * 100).ToString("0.0", CultureInfo.InvariantCulture) + "%  (Enter)";
+        }
+        void GamutRebuild()
+        {
+            string f = UnpluggedSettings.LutFile();
+            if (string.IsNullOrEmpty(f)) { message = "Choose the LUT first (the LUT row)."; Invalidate(); return; }
+            string msg, made = null;
+            try { made = LutGamut.Rebuild(Path.Combine(PlayerDir, "cal"), f, out msg); }
+            catch (Exception ex) { msg = "Not built: " + ex.Message; }
+            PlayerLog.Write("[GAMUT] rebuild: " + msg);
+            message = made != null ? msg + " Choose it in the LUT row." : msg;   // the settings page's message box (Say only shows over a film)
+            Invalidate();
         }
 
         // F5 while watching: the LUT off and on, for comparing (2.66.0, in the player).
@@ -6462,7 +7942,7 @@ namespace ClipGuard
             IPlayerHost h = PHost;
             int n = h != null ? h.TabRowCount() : 0;
             const float rowH = 50;
-            int vis = 13;   // 1.2.0: was 14 (kHelpY)
+            int vis = 13;   // 2.135.0: was 14 (kHelpY)
             int first = Math.Max(0, Math.Min(cgIdx - vis / 2, n - vis));
             for (int r = 0; r < vis && first + r < n; r++)
             {
@@ -6594,7 +8074,7 @@ namespace ClipGuard
             Movie s = showCur;
             if (s == null) return;
             Image art = Img(s, s.Art, 1920, 1080);
-            if (art != null) DrawFit(g, art, new RectangleF(0, 0, 1920, 1080), 215, Bg);   // 0.9.4
+            if (art != null) DrawFit(g, art, new RectangleF(0, 0, 1920, 1080), 215, Bg);   // 2.104.0
             Poster(g, s, 0, 96, 120, 300, 450, false);
             float x = 460;
             TextBox(g, s.Title, 48, true, Color.White, new RectangleF(x, 110, 1360, 70));
@@ -6719,8 +8199,11 @@ namespace ClipGuard
             curUrl = file;
             curVer = m != null && m.Versions.Count > 0 ? m.Versions[Math.Max(0, Math.Min(m.Versions.Count - 1, m.VerIdx))] : null;
             Plex.RememberVer(m, curVer);   // 2.92.0: next time it opens on this version
-            PublishView();   // 0.9.6: ClipBit decides for each film
+            clipBitFilm = false;   // 2.109.0: ClipBit decides again for each film
+            PublishView();
             depthOpen = false;   // 2.94.0
+            dbleOpen = false;    // 2.101.0
+            eblOpen = false;     // 2.202.0
             // 2.57.0: start on the sound and subtitles Plex has chosen for this film.
             audioCur = PlexTrack(curVer == null ? null : curVer.Audios);
             subCur = PlexTrack(curVer == null ? null : curVer.Subs);
@@ -6735,7 +8218,7 @@ namespace ClipGuard
             bif = null; bifImg = null; bifImgIdx = -1;
             logoImg = null;
             barUntil = DateTime.MinValue; msgUntil = DateTime.MinValue;
-            capturing = false;
+            capturing = false; PublishView();   // 2.118.1
             frmDone = false; rateUntil = DateTime.MinValue; frmResumeAt = DateTime.MaxValue; frmResumePos = -1; frmPause = false; lutCompareOff = false;
             if (PHost != null) PHost.SetPlayerSource(1);   // 2.64.1: the Media Player's look-ahead
             EnsureVideo();
@@ -6752,6 +8235,7 @@ namespace ClipGuard
                 if (rc != 0)
                 {
                     player = null;
+                    laserGrey = false;   // 2.244.8
                     caEdit = false;   // 2.157.1
                     scr = lip || m == null ? SetScreen : Screen2.Details;
                     message = "The player could not open " + (lip ? "the lip sync clip" : (m == null ? "\"" + Path.GetFileName(f) + "\"" : "\"" + m.Title + "\"")) + " (0x" + rc.ToString("X8") + "). The engine's log: " + Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".unplugged", "logs", "engine.log");
@@ -6873,13 +8357,23 @@ namespace ClipGuard
         string engState = "";
         void PlayTick()
         {
+#if TEST
+            // 2.89.0: remember whether a Dolby Vision P7 film's enhancement layer is full or minimal
+            if (playing != null && playing.Hdr == "Dolby Vision" && PHost != null && (DateTime.Now - playStarted).TotalSeconds > 4)
+            {
+                int el = 0;
+                try { el = PHost.DoviEl(); } catch (Exception) { }
+                if (el == 2) DvElRemember(playing, "FEL");
+                else if (el == 1) DvElRemember(playing, "MEL");
+            }
+#endif
             if (player == null) { playTimer.Stop(); return; }
             if (capturing) { CaptureTick(); return; }
             int gen;
             long pos, dur;
             string st = Engine.State(out gen, out pos, out dur);
             FrmFilmTick(st);   // 2.65.0: frame rate matching
-            if ((tickN & 7) == 0) rifeDelay = RifeAudioMs();   // 1.2.3
+            if ((tickN & 7) == 0) rifeDelay = RifeAudioMs();   // 2.142.0
             // Unplugged re-pushes its settings on every graph generation (a rebuild drops them).
             if (gen >= 1 && gen != pushedGen) { pushedGen = gen; UnpluggedSettings.Push(); }
             ApplyDelay();   // follows ClipGuard's look-ahead when it is changed in the F7 menu
@@ -6891,18 +8385,22 @@ namespace ClipGuard
             {
                 if (reconnects > 0 && (DateTime.Now - lastReconnect).TotalSeconds > 120) reconnects = 0;
                 bool early = st == "ended" && lastDur > 0 && lastPos < lastDur - 300000;   // the stream ended, the film didn't
-                if (st == "error" || early) { Reconnect(); return; }
+                if (st == "error" || early) { Reconnect(st == "error" ? "the engine reported an error" : "the stream ended early (at " + (lastPos / 1000).ToString(CultureInfo.InvariantCulture) + " s of " + (lastDur / 1000).ToString(CultureInfo.InvariantCulture) + " s)"); return; }
                 if (st == "playing")
                 {
                     if (pos != lastMovePos)
                     {
-                        if (lastMovePos >= 0 && reconnecting) { reconnecting = false; Say("Connected again", 2000); }
+                        if (lastMovePos >= 0 && reconnecting)
+                        {
+                            reconnecting = false; Say("Connected again", 2000);
+                            PlayerLog.Write("[RECONNECT] playing again at " + (pos / 10000000.0).ToString("0.0", CultureInfo.InvariantCulture) + " s, " + (DateTime.Now - lastReconnect).TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s after the reconnect");   // 2.153.0
+                        }
                         lastMovePos = pos;
                         lastMove = DateTime.Now;
                     }
-                    else if ((DateTime.Now - lastMove).TotalSeconds > 30) { Reconnect(); return; }
+                    else if ((DateTime.Now - lastMove).TotalSeconds > 30) { Reconnect("the position hasn't moved for 30 s"); return; }
                 }
-                else if (st == "opening") { if ((DateTime.Now - lastMove).TotalSeconds > 60) { Reconnect(); return; } }
+                else if (st == "opening") { if ((DateTime.Now - lastMove).TotalSeconds > 60) { Reconnect("still opening after 60 s"); return; } }
                 else lastMove = DateTime.Now;   // paused: not a stall
             }
             if (st == "ended" || st == "error")
@@ -6925,9 +8423,19 @@ namespace ClipGuard
             }
         }
 
-        void Reconnect()
+        void Reconnect(string why)
         {
             reconnects++;
+            // 2.153.0: why, and what the engine said, in the log (black for a few seconds, counters reset)
+            try
+            {
+                string js = Engine.LastStats ?? "";
+                if (js.Length > 700) js = js.Substring(0, 700) + "...";
+                PlayerLog.Write("[RECONNECT] " + reconnects.ToString(CultureInfo.InvariantCulture) + " of 3: " + why
+                    + "; position " + (lastPos / 1000).ToString(CultureInfo.InvariantCulture) + " s, last moved "
+                    + (DateTime.Now - lastMove).TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s ago; engine: " + js);
+            }
+            catch (Exception) { }
             lastReconnect = DateTime.Now;
             if (reconnects > 3)
             {
@@ -6953,8 +8461,9 @@ namespace ClipGuard
             if (player == null) return;
             if (caEdit)
             {
-                caEdit = false; caAdjust = false; SaveScreenProfile();   // 1.5.0: however the pattern ends, the colour fringe is kept
-                viewAspect = scrProf.Mode == 1 ? 2400 : (scrProf.Mode == 2 ? -1 : 0);
+                caEdit = false; SaveScreenProfile();   // 2.157.0: however the pattern ends, the colour fringe is kept
+                viewAspect = scrProf.Mode == 1 ? 2400 : (scrProf.Mode == 2 ? -1 : 0);   // 2.157.2
+                PlayerLog.Write("[FRINGE] pattern ended, kept");
             }
             playTimer.Stop();
             seekTimer.Stop();
@@ -6966,7 +8475,7 @@ namespace ClipGuard
             }
             Engine.Cmd("{\"a\":\"stopgraph\"}");
             barUntil = msgUntil = DateTime.MinValue;
-            if (ovl != null) ovl.Hide();
+            if (ovl != null) ovl.BlankHide();
             FilmEnded();
             ShowOverVideo();   // 2.70.0: the film's page over the picture, then the picture goes
         }
@@ -6981,10 +8490,10 @@ namespace ClipGuard
         // lip sync test's change while it runs); LAV Audio does it, + = sound later.
         void ApplyDelay()
         {
-            int d = TotalDelay() + rifeDelay + (lipSync ? lipDelta : 0);   // 1.2.3: + RIFE 48p's
+            int d = TotalDelay() + rifeDelay + (lipSync ? lipDelta : 0);   // 2.142.0: + RIFE 48p's (2.167.0: the look-ahead part is the renderer's real hold)
             if (d == sentDelay) return;
             sentDelay = d;
-            TitanLaser.Log("sound: held back " + d + " ms (picture held " + LookAheadMs() + (rendererHoldMs < 0 ? " worked out" : "") + ", Audio delay " + unpluggedDelay + ", RIFE " + rifeDelay + (lipSync ? ", lip sync test " + lipDelta : "") + ")");   // 1.16.1
+            TitanLaser.Log("sound: held back " + d + " ms (picture held " + LookAheadMs() + (rendererHoldMs < 0 ? " worked out" : "") + ", Audio delay " + unpluggedDelay + ", RIFE " + rifeDelay + (lipSync ? ", lip sync test " + lipDelta : "") + ")");   // 2.244.22
             Engine.Cmd("{\"a\":\"set\",\"sets\":\"audio.delay=" + d.ToString(CultureInfo.InvariantCulture) + "\"}");
         }
 
@@ -6998,8 +8507,6 @@ namespace ClipGuard
         void DepthOpen()
         {
             if (PHost == null) return;
-            rifeOpen = false;   // 1.2.3
-            eblOpen = false;    // 1.15.0
             depthOpen = true;
             DepthShow();
         }
@@ -7028,44 +8535,78 @@ namespace ClipGuard
             return PlayerKey(k, false, false);
         }
 
-        // ---- 1.2.3: RIFE 48p ------------------------------------------------------------------
-        // Strength 0 off, 10-100 in tens = how far toward the halfway picture (100 = halfway).
-        int RifePct()
+        // 2.101.0: DBLE strength while watching (Titan DBLE High / Low only): Up opens a bar,
+        // Left / Right change it in steps of 5, Up / Down / Enter / Back close it; 8 s untouched closes it.
+        bool dbleOpen;
+        DateTime dbleUntil;
+        // 2.107.0: Up opens Detail and Grain for low-bitrate films (was the DBLE strength bar,
+        // 2.101.0; the saved DBLE strengths stay as they are). Up / Down pick the row,
+        // Left / Right set it 0-100 in fives. Kept in clipguard.ini, the same for every film.
+        int detRow;
+        int DetDetail() { return Math.Max(0, Math.Min(100, IniInt("BitrateDetail", 80))); }   // 2.109.0: ClipBit defaults 80 / 50
+        int DetGrain() { return Math.Max(0, Math.Min(100, IniInt("BitrateGrain", 50))); }
+        // 2.109.0: ClipBit: Detail and Grain, on by itself for 4K films under the bitrate limit.
+        // Mode: 0 Off, 1-4 under 15 / 20 / 25 / 30 Mbps, 5 Always (4K still required).
+        static readonly int[] ClipBitLimits = { 0, 15, 20, 25, 30, 0 };
+        static readonly string[] ClipBitNames = { "Off", "Under 15 Mbps", "Under 20 Mbps", "Under 25 Mbps", "Under 30 Mbps", "Always" };
+        int ChromaCg() { return Math.Max(0, Math.Min(2, IniInt("ChromaGuided", 0))); }   // 2.111.0
+        int SsimDown() { return IniInt("SsimDown", 0) == 1 ? 1 : 0; }   // 2.114.0
+        int LensUp() { int v = IniInt("LensUpscale", 0); return v == 1 || v == 2 ? v : 0; }   // 2.115.0
+        int ClipBitMode() { return Math.Max(0, Math.Min(5, IniInt("ClipBit", 3))); }
+        bool clipBitFilm;      // this film turned on by hand from the bar
+        long ClipBitKbps() { Ver v = curVer; return v == null ? 0 : (v.VBitrate > 0 ? v.VBitrate : v.Bitrate); }
+        bool ClipBit4K() { Ver v = curVer; return v != null && v.Res == "4K"; }
+        // 0 off, 1 on (under the limit / Always), 2 on for this film (by hand)
+        int ClipBitState()
         {
-            int n;
-            if (int.TryParse(Ini("RifePct", ""), NumberStyles.Integer, CultureInfo.InvariantCulture, out n)) return Math.Max(0, Math.Min(100, n / 5 * 5));
-            return 0;
+            if (!ClipBit4K()) return 0;
+            int m = ClipBitMode();
+            if (m == 0) return 0;
+            if (m == 5) return 1;
+            long kb = ClipBitKbps();
+            if (kb > 0 && kb < ClipBitLimits[m] * 1000L) return 1;
+            return clipBitFilm ? 2 : 0;
         }
-        bool RifeOn() { return RifePct() > 0; }
-        int RifeUp() { return Ini("RifeUp", "0") == "1" ? 1 : 0; }   // 1.3.0
-        // 1.7.0: RIFE when moving (Media Player): the setting (RifeWhenMoving) 0 Off (every frame),
-        // 1 Low (20 pixels a frame, the fewest made frames), 2 Medium (10), 3 High (4); Low when not set
-        int RifeMoveSetting() { int n; return int.TryParse(Ini("RifeWhenMoving", ""), NumberStyles.Integer, CultureInfo.InvariantCulture, out n) ? Math.Max(0, Math.Min(3, n)) : 1; }
-        int RifeMove() { int u = RifeMoveSetting(); return u == 0 ? 0 : 4 - u; }   // the renderer's: 1 = 4 pixels, 2 = 10, 3 = 20
-        static readonly string[] RifeMoveNames = { "Off (every frame)", "Low (fewest frames)", "Medium", "High (most frames)" };
-        void SetRifePct(int v) { SetIni("RifePct", Math.Max(0, Math.Min(100, v)).ToString(CultureInfo.InvariantCulture)); PublishView(); }
-        // The sound held back with RIFE on: its pictures are shown 3 refreshes later (files only:
-        // the Video Processor's sound doesn't go through the PC).
-        int rifeDelay;
-        int RifeAudioMs()
+        string ClipBitWhy()
         {
-            if (!RifeOn() || capturing) return 0;
-            double fps = 0;
-            try { fps = EngineFps(false); } catch (Exception) { }
-            if (Math.Abs(fps - 23.976) > 0.02) return 0;
-            DEVMODE cur = NewMode();
-            if (!EnumDisplaySettingsW(FrmDevice(), ENUM_CURRENT_SETTINGS, ref cur) || cur.dmDisplayFrequency != 47) return 0;
-            return 63;
+            if (curVer == null) return "ClipBit off: no film information";
+            if (!ClipBit4K()) return "ClipBit off: not 4K";
+            int m = ClipBitMode(), st = ClipBitState();
+            long kb = ClipBitKbps();
+            string rate = kb > 0 ? Mbps(kb) : "bitrate unknown";
+            if (m == 0) return "ClipBit off (Settings)";
+            if (st == 1) return "ClipBit on: " + rate + (m == 5 ? " (Always)" : " (under " + ClipBitLimits[m] + ")");
+            if (st == 2) return "ClipBit on for this film: " + rate;
+            return "ClipBit off: " + rate + (kb > 0 ? " (" + ClipBitLimits[m] + " or more)" : "");
         }
-        // 1.15.0: the EBL bar (Valerion, Custom EBL, experimental) while watching or paused: E opens it, Up / Down pick
-        // the value, Left / Right change it (sent at once by the laser loop), OK turns Custom EBL on or off, E / Esc /
-        // Back close it. Drawn dim, inside the top of the screen; stays until closed.
+        int IniInt(string k, int d)
+        {
+            int v;
+            return int.TryParse(Ini(k, d.ToString(CultureInfo.InvariantCulture)), NumberStyles.Integer, CultureInfo.InvariantCulture, out v) ? v : d;
+        }
+        void DbleOpen()
+        {
+            detRow = 0;
+            depthOpen = false;
+            dbleOpen = true;
+            DbleShow();
+        }
+        void DbleShow()
+        {
+            dbleUntil = DateTime.Now.AddSeconds(8);
+            msgUntil = DateTime.MinValue;
+            Kick();
+        }
+        // 2.202.0: the EBL bar (Valerion, Custom EBL) while watching or paused: E opens it, Up / Down pick the value,
+        // Left / Right change it (sent at once by the laser loop), Enter turns Custom EBL on or off, E / Esc / Back
+        // close it. Drawn dim like the DBLE strength bar. The same values as the menu rows. 2.202.2: inside the
+        // picture, no playback bar, and it stays until closed.
         bool eblOpen;
         DateTime eblUntil;
         int eblRow;
         static readonly string[] EblValNames = { "CLIPPIXEL", "APERTURE 1", "APERTURE 2", "APERTURE 3", "APERTURE 4", "SPEED" };
-        void EblOpen() { depthOpen = false; rifeOpen = false; eblOpen = true; EblShow(); }
-        void EblShow() { eblUntil = DateTime.MaxValue; msgUntil = DateTime.MinValue; Kick(); }
+        void EblOpen() { depthOpen = false; dbleOpen = false; eblOpen = true; EblShow(); }
+        void EblShow() { eblUntil = DateTime.MaxValue; msgUntil = DateTime.MinValue; Kick(); }   // 2.202.2: stays until closed
         bool EblKey(Keys k)
         {
             if (k == Keys.Left || k == Keys.Right)
@@ -7084,21 +8625,22 @@ namespace ClipGuard
         void DrawEblBar(Graphics g, float W)
         {
             const float BW = 1880, Scale = 0.5f;
-            Color dimWhite = Color.FromArgb(52, 52, 52), dimYellow = Color.FromArgb(54, 44, 6);
             GraphicsState st = g.Save();
             try
             {
-                g.TranslateTransform((W - BW * Scale) / 2, 16);
+                // 2.202.2: inside the picture (its top edge, as the renderer reports it), not on the bar above it
+                float pt = 0, pb = 1080;
+                g.TranslateTransform((W - BW * Scale) / 2, pt + 16);
                 g.ScaleTransform(Scale, Scale);
                 const float H = 150;
                 using (SolidBrush b = new SolidBrush(Color.FromArgb(8, 8, 10))) g.FillRectangle(b, 0, 0, BW, H);
-                using (SolidBrush b = new SolidBrush(dimWhite)) g.FillRectangle(b, 0, H - 4, BW, 4);
+                using (SolidBrush b = new SolidBrush(DimWhite)) g.FillRectangle(b, 0, H - 4, BW, 4);
                 int i = EblRows[Math.Max(0, Math.Min(EblRows.Length - 1, eblRow))];
-                string head = "EBL  " + (EblCustom() ? "CUSTOM ON (EXPERIMENTAL)" : "CUSTOM OFF (OK: on, experimental)") + (LaserDevice() == 1 ? "" : "   needs Laser projector Valerion");
-                Txt(g, head, 26, true, dimWhite, 56, 16);
-                Txt(g, "\u25c0 \u25b6  value     \u25b2 \u25bc  setting     OK  custom on / off     E  closes", 24, true, dimWhite, BW - 900, 18);
-                Txt(g, EblValNames[i], 40, true, dimYellow, 56, 70);
-                Txt(g, EblVal(i).ToString(CultureInfo.InvariantCulture), 40, true, dimWhite, 520, 70);
+                string head = "EBL  " + (EblCustom() ? "CUSTOM ON" : "CUSTOM OFF (Enter: on)") + (LaserDevice() == 1 ? "" : "   needs Laser projector Valerion");
+                Txt(g, head, 26, true, DimWhite, 56, 16);
+                Txt(g, "\u25c0 \u25b6  value     \u25b2 \u25bc  setting     OK  custom on / off     E  closes", 24, true, DimWhite, BW - 900, 18);
+                Txt(g, EblValNames[i], 40, true, DimYellow, 56, 70);
+                Txt(g, EblVal(i).ToString(CultureInfo.InvariantCulture), 40, true, DimWhite, 520, 70);
                 Txt(g, "High " + EblValHigh[i].ToString(CultureInfo.InvariantCulture), 30, false, Color.FromArgb(40, 40, 42), 760, 78);
                 StringBuilder all = new StringBuilder();
                 foreach (int j in EblRows) all.Append(j == 0 ? "CP " : j == 5 ? "   SP " : j == 1 ? "   AP " : "/").Append(EblVal(j));
@@ -7106,75 +8648,34 @@ namespace ClipGuard
             }
             finally { g.Restore(st); }
         }
-        // Up while watching: the RIFE bar. Left / Right change it in tens; Up / Down / OK / Back close it.
-        bool rifeOpen;
-        DateTime rifeUntil;
-        void RifeOpen()
-        {
-            depthOpen = false; eblOpen = false;
-            rifeOpen = true;
-            RifeShow();
-        }
-        void RifeShow()
-        {
-            rifeUntil = DateTime.Now.AddSeconds(8);
-            msgUntil = DateTime.MinValue;
-            Kick();
-        }
-        bool RifeKey(Keys k)
+        bool DbleKey(Keys k)
         {
             if (k == Keys.Left || k == Keys.Right)
             {
-                SetRifePct(RifePct() + (k == Keys.Right ? 5 : -5));
-                RifeShow();
+                if (detRow == 2) { SetRifePct(RifePct() + (k == Keys.Right ? 5 : -5)); DbleShow(); return true; }   // 2.144.0 (2.150.0: 5% steps)
+                string key = detRow == 0 ? "BitrateDetail" : "BitrateGrain";
+                int v = (detRow == 0 ? DetDetail() : DetGrain()) + (k == Keys.Right ? 5 : -5);
+                SetIni(key, Math.Max(0, Math.Min(100, v)).ToString(CultureInfo.InvariantCulture));
+                if (ClipBitState() == 0 && ClipBit4K() && ClipBitMode() != 0) clipBitFilm = true;   // 2.109.0: on for this film
+                PublishView();
+                DbleShow();
                 return true;
             }
-            if (k == Keys.Down || k == Keys.Up || k == Keys.Enter || k == Keys.Escape || k == Keys.Back || k == Keys.BrowserBack)
+            if (k == Keys.Up || k == Keys.Down)
             {
-                rifeOpen = false;
+                int n = DetRows();
+                detRow = (detRow + (k == Keys.Down ? 1 : n - 1)) % n;   // 2.144.0: 3 rows with RIFE
+                DbleShow();
+                return true;
+            }
+            if (k == Keys.Enter || k == Keys.Escape || k == Keys.Back || k == Keys.BrowserBack)
+            {
+                dbleOpen = false;
                 Kick();
                 return true;
             }
-            rifeOpen = false;
+            dbleOpen = false;
             return PlayerKey(k, false, false);
-        }
-        void DrawRifeBar(Graphics g, float W)
-        {
-            const float BW = 1880, Scale = 0.5f;
-            GraphicsState st = g.Save();
-            try
-            {
-                g.TranslateTransform((W - BW * Scale) / 2, 0);
-                g.ScaleTransform(Scale, Scale);
-                DrawRifeBarFull(g, BW);
-            }
-            finally { g.Restore(st); }
-        }
-        // drawn dim (nothing above about 20% signal), so the bar itself hardly moves the laser
-        void DrawRifeBarFull(Graphics g, float W)
-        {
-            Color dimWhite = Color.FromArgb(52, 52, 52), dimYellow = Color.FromArgb(54, 44, 6);
-            const float H = 164;
-            int v = RifePct();
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(8, 8, 10))) g.FillRectangle(b, 0, 0, W, H);
-            using (SolidBrush b = new SolidBrush(dimYellow)) g.FillRectangle(b, 0, H - 5, W, 5);
-            Txt(g, "RIFE 48P", 26, true, v > 0 ? dimYellow : dimWhite, 56, 16);
-            Txt(g, "\u25C0 \u25B6  adjust     OK closes", 24, true, dimWhite, W - 520, 18);
-            float y = 70, x = 56;
-            RectangleF bd = new RectangleF(x, y, 160, 66);
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(24, 25, 30))) g.FillRectangle(b, bd);
-            using (Pen p = new Pen(dimWhite, 4)) g.DrawRectangle(p, bd.X, bd.Y, bd.Width, bd.Height);
-            using (Font f = F(40, true)) using (SolidBrush b = new SolidBrush(dimWhite)) using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                g.DrawString(v == 0 ? "Off" : v.ToString(CultureInfo.InvariantCulture) + "%", f, b, bd, sf);
-            x += 160 + 50;
-            float tw = W - x - 80, ty = y + 23, th = 20;
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(18, 18, 22))) g.FillRectangle(b, x, ty, tw, th);
-            using (SolidBrush b = new SolidBrush(dimYellow)) g.FillRectangle(b, x, ty, tw * v / 100f, th);
-            using (Pen p = new Pen(dimWhite, 3)) g.DrawRectangle(p, x, ty, tw, th);
-            float kx = x + tw * v / 100f;
-            using (SolidBrush b = new SolidBrush(dimWhite)) g.FillEllipse(b, kx - 18, ty + th / 2 - 18, 36, 36);
-            using (SolidBrush b = new SolidBrush(BeeInk)) g.FillEllipse(b, kx - 11, ty + th / 2 - 11, 22, 22);
-            using (SolidBrush b = new SolidBrush(dimWhite)) g.FillEllipse(b, kx - 8, ty + th / 2 - 8, 16, 16);
         }
 
         void Say(string text) { Say(text, 2500); }
@@ -7195,9 +8696,9 @@ namespace ClipGuard
 
         void Kick() { if (ovl != null) ovl.Kick(); }
 
-        // 0.9.4: while paused the renderer draws only when asked, so ClipGuard's banner and
-        // F7 menu are redrawn after their keys, then every second until the menu has had
-        // time to close by itself.
+        // 2.102.0: while paused the renderer draws only when asked, so ClipGuard's banner,
+        // F7 menu and Fix areas view are redrawn after their keys, then every second until
+        // the menu has had time to close by itself.
 #if PLAYER
         DateTime pausedRedrawUntil = DateTime.MinValue;
         public void PausedRedraw(int ms)
@@ -7210,10 +8711,10 @@ namespace ClipGuard
 #endif
 
         bool PreviewOn() { return seekTarget >= 0 && DateTime.Now < seekHold; }
-        bool BarOn() { return !lipSync && playing != null && (DateTime.Now < barUntil || PreviewOn()); }   // 0.9.4: not held up while paused
-        // 1.16.0: a menu, panel or the playback bar is up (EBL+: full laser, no lift). Short messages don't count
-        bool PanelUp() { return player != null && (caEdit || (depthOpen && DateTime.Now < depthUntil) || (rifeOpen && DateTime.Now < rifeUntil) || (eblOpen && DateTime.Now < eblUntil) || BarOn() || menuOpen || (capturing && DateTime.Now < capUntil)); }
-        bool OverlayWanted() { return player != null && (caEdit || (depthOpen && DateTime.Now < depthUntil) || (rifeOpen && DateTime.Now < rifeUntil) || (eblOpen && DateTime.Now < eblUntil) || DateTime.Now < msgUntil || DateTime.Now < rateUntil || BarOn() || menuOpen || (capturing && DateTime.Now < capUntil)); }
+        bool BarOn() { return !lipSync && playing != null && (DateTime.Now < barUntil || PreviewOn()); }   // 2.102.0: not held up while paused
+        // 2.244.0: a menu, panel or the playback bar is up (DBLE+: full laser, no lift). Short messages and the volume don't count
+        bool PanelUp() { return player != null && (caEdit || (depthOpen && DateTime.Now < depthUntil) || (dbleOpen && DateTime.Now < dbleUntil) || (eblOpen && DateTime.Now < eblUntil) || avrMenu || BarOn() || menuOpen || (capturing && DateTime.Now < capUntil)); }
+        bool OverlayWanted() { return player != null && (caEdit || (depthOpen && DateTime.Now < depthUntil) || (dbleOpen && DateTime.Now < dbleUntil) || (eblOpen && DateTime.Now < eblUntil) || DateTime.Now < msgUntil || DateTime.Now < rateUntil || VolumeOn() || avrMenu || BarOn() || menuOpen || (capturing && DateTime.Now < capUntil)); }
 
         long PosMs() { return PreviewOn() ? seekTarget / 10000 : Math.Max(0, lastPos); }
         long DurMs() { return Math.Max(lastDur, playing != null ? playing.Duration : 0); }
@@ -7222,17 +8723,17 @@ namespace ClipGuard
         public bool PlayerKey(Keys k, bool shift, bool ctrl)
         {
             if (player == null) return false;   // 2.73.0: Esc no longer closes the player
-            if (caEdit) return CaEditKey(k);   // 1.5.0
+            if (caEdit) return CaEditKey(k);   // 2.157.0
             if (capturing) return CaptureKey(k, ctrl);
             if (menuOpen) return MenuKey(k);
             if (depthOpen && DateTime.Now > depthUntil) depthOpen = false;   // 2.94.0: closed itself after a while
             if (depthOpen && !ctrl) return DepthKey(k);
-            if (rifeOpen && DateTime.Now > rifeUntil) rifeOpen = false;   // 1.2.3
-            if (rifeOpen && !ctrl) return RifeKey(k);
-            if (eblOpen && DateTime.Now > eblUntil) eblOpen = false;   // 1.15.0
+            if (dbleOpen && DateTime.Now > dbleUntil) dbleOpen = false;   // 2.101.0
+            if (dbleOpen && !ctrl) return DbleKey(k);
+            if (eblOpen && DateTime.Now > eblUntil) eblOpen = false;   // 2.202.0
             if (eblOpen && !ctrl) return EblKey(k);
-            if (k == Keys.E && !ctrl && !shift) { EblOpen(); return true; }   // 1.15.0: the EBL bar
-            if (paused) ShowBar(3000);   // 0.9.4: any key while paused brings the bar back for 3 s
+            if (k == Keys.E && !ctrl && !shift) { EblOpen(); return true; }   // 2.202.2: the EBL bar, without the playback bar
+            if (paused) ShowBar(3000);   // 2.102.0: any key while paused brings the bar back for 3 s
             if (lipSync)
             {
                 if (k == Keys.Left || k == Keys.Right)
@@ -7278,7 +8779,8 @@ namespace ClipGuard
                         return true;
                     }
                 case Keys.Down: DepthOpen(); return true;   // 2.94.0: the Depth bar
-                case Keys.Up: RifeOpen(); return true;   // 1.2.3: the RIFE bar
+                case Keys.Up: DbleOpen(); return true;   // 2.107.0: Detail and Grain (low-bitrate films)
+                case Keys.E: EblOpen(); return true;   // 2.202.0: the EBL bar (Valerion, Custom EBL)
                 case Keys.PageUp: case Keys.MediaPreviousTrack: ChapterJump(-1); return true;
                 case Keys.PageDown: case Keys.MediaNextTrack: ChapterJump(1); return true;
                 case Keys.Home: SeekTo(0); return true;
@@ -7286,7 +8788,8 @@ namespace ClipGuard
                 case Keys.A: OpenMenu(0); return true;
                 case Keys.S: OpenMenu(1); return true;
                 case Keys.T: case Keys.Apps: OpenMenu(0); return true;
-                case Keys.L:   // 0.9.7: Lens upscale: Lightweight > Standard > Neural 2x first (paused too, for A/B)
+#if PLAYER
+                case Keys.L:   // 2.117.0: Lens upscale: Lightweight > Standard > Neural 2x first (paused too, for A/B shots)
                     {
                         int[] order = { 2, 0, 1 };
                         int at = Array.IndexOf(order, LensUp());
@@ -7297,6 +8800,7 @@ namespace ClipGuard
                         Say("Lens upscale: " + (nv == 1 ? "Neural 2\u00d7 first" : (nv == 2 ? "Lightweight" : "Standard")), 1500);
                         return true;
                     }
+#endif
                 case Keys.OemOpenBrackets: case Keys.OemCloseBrackets:
                     unpluggedDelay = ClampDelay(unpluggedDelay + (k == Keys.OemCloseBrackets ? 5 : -5));
                     SetIni(DelayKey, unpluggedDelay.ToString(CultureInfo.InvariantCulture));
@@ -7318,10 +8822,11 @@ namespace ClipGuard
         public bool PlayerAppCommand(int cmd)
         {
             if (player == null) return false;
-            if (caEdit)   // 1.5.0: remote Play/Pause, Play, Pause, Stop and Back in the colour fringe editor
+            if (caEdit)   // 2.157.4: separate Play, Pause and Stop buttons work in the colour fringe editor
             {
                 Keys t = cmd == 14 ? Keys.MediaPlayPause : cmd == 46 ? Keys.Play : cmd == 47 ? Keys.Pause : cmd == 13 ? Keys.MediaStop : cmd == 1 ? Keys.BrowserBack : Keys.None;
                 if (t != Keys.None) return CaEditKey(t);
+                PlayerLog.Write("[FRINGE] remote command " + cmd.ToString(CultureInfo.InvariantCulture) + " not used");
                 return true;
             }
             if (cmd == 7) { BannerKey(); return true; }   // 2.83.0: Home (browser home) is F6
@@ -7354,10 +8859,10 @@ namespace ClipGuard
         void Play(bool play)
         {
             frmPause = !play;
-            if (FrmHolds()) { ShowBar(3000); return; }
+            if (FrmHolds()) { ShowBar(3000); return; }   // 2.244.7: done when the wait ends (FrmFilmTick)
             Engine.Cmd(play ? "{\"a\":\"play\"}" : "{\"a\":\"pause\"}");
             paused = !play;
-            ShowBar(3000);   // 0.9.4: paused, the bar goes after 3 s too
+            ShowBar(3000);   // 2.102.0: paused, the bar goes after 3 s too (any key brings it back)
         }
 
         void ToggleBar()
@@ -7391,7 +8896,7 @@ namespace ClipGuard
                     if (player == null || seekTarget < 0) return;
                     Engine.Cmd("{\"a\":\"seek\",\"pos\":" + seekTarget.ToString(CultureInfo.InvariantCulture) + "}");
                     lastPos = seekTarget / 10000;
-                    if (FrmHolds()) frmResumePos = lastPos;
+                    if (FrmHolds()) frmResumePos = lastPos;   // 2.244.7: the film goes on from where you skipped to
                     lastMove = DateTime.Now;
                     seekHold = DateTime.Now.AddMilliseconds(1500);
                     Kick();
@@ -7419,7 +8924,7 @@ namespace ClipGuard
             if (m == null || m.Chapters.Count < 2)
             {
                 Engine.Cmd("{\"a\":\"chapter\",\"dir\":" + dir.ToString(CultureInfo.InvariantCulture) + "}");
-                if (FrmHolds()) frmResumePos = -1;
+                if (FrmHolds()) frmResumePos = -1;   // 2.244.7: from the chapter, not back to where it was
                 Say(dir > 0 ? "Next chapter" : "Chapter back", 1500);
                 ShowBar(4000);
                 return;
@@ -7483,6 +8988,8 @@ namespace ClipGuard
             return i >= 0 && i < audioNames.Count ? audioNames[i] : (audioNames.Count == 0 ? "-" : "Track " + (i + 1).ToString(CultureInfo.InvariantCulture));
         }
 
+        string SubLabelAt(int i) { return SubName(i); }
+        int MenuSubCount() { return subNames.Count + extSubs.Count; }
         string SubLabel()
         {
             return SubName(SubNow());
@@ -7595,7 +9102,7 @@ namespace ClipGuard
                 if (s >= 0) Engine.Cmd("{\"a\":\"subvisible\",\"on\":1}");
                 Engine.Cmd("{\"a\":\"subtrack\",\"index\":" + s.ToString(CultureInfo.InvariantCulture) + "}");
                 engSub = s;
-                Say(s < 0 ? "Subtitles Off" : "Subtitles: " + SubName(s), 3000);
+                Say(s < 0 ? "Subtitles Off" : "Subtitles: " + subNames[s], 3000);
                 if (subPlex && m != null && curVer != null && curVer.PartId > 0)
                     RememberInPlex(m, "subtitleStreamID=" + (s < 0 ? "0" : Embedded(curVer.Subs)[s].Id.ToString(CultureInfo.InvariantCulture)));
             }
@@ -7752,18 +9259,18 @@ namespace ClipGuard
         }
 
         // ---- drawing the on-screen display (1920 x 1080 units) ---------------------------
-        // 0.9.4: only the bottom bar is up (the overlay's once-a-second repaint can stay inside it)
+        // 2.104.0: only the bottom bar is up (the overlay's once-a-second repaint can stay inside it)
         bool OverlayBarOnly()
         {
             DateTime now = DateTime.Now;
-            return BarOn() && !caEdit && !menuOpen && now >= msgUntil && now >= rateUntil && !(depthOpen && now < depthUntil)
-                && !(rifeOpen && now < rifeUntil) && !(eblOpen && now < eblUntil) && !(capturing && now < capUntil);
+            return BarOn() && !caEdit && !menuOpen && now >= msgUntil && now >= rateUntil && !(depthOpen && now < depthUntil) && !(dbleOpen && now < dbleUntil) && !(eblOpen && now < eblUntil)
+                && !(capturing && now < capUntil) && !avrMenu && !VolumeOn();
         }
 
         void DrawOverlay(Graphics g, Size size)
         {
             float sc = size.Height / 1080f;
-            float scx = sc / LensSqueeze();   // 0.9.5: squeezed for the lens; the bar still spans the width
+            float scx = sc / LensSqueeze();   // 2.105.1: squeezed for the lens; the bar still spans the width
             float W = size.Width / scx;
             g.ScaleTransform(scx, sc);
             g.SmoothingMode = SmoothingMode.None;
@@ -7774,12 +9281,12 @@ namespace ClipGuard
                 if (BarOn()) DrawBar(g, W);
                 if (menuOpen) DrawMenu(g, W);
                 if (DateTime.Now < msgUntil) DrawMsg(g, W);
-                if (DateTime.Now < rateUntil) DrawRateCard(g, W);   // 0.9.6
+                if (DateTime.Now < rateUntil) DrawRateCard(g, W);   // 2.106.1
                 if (depthOpen && DateTime.Now < depthUntil && PHost != null) DrawBeeBar(g, W);   // 2.95.0
-                if (rifeOpen && DateTime.Now < rifeUntil) DrawRifeBar(g, W);   // 1.2.3
-                if (eblOpen && DateTime.Now < eblUntil) DrawEblBar(g, W);   // 1.15.0
+                if (dbleOpen && DateTime.Now < dbleUntil) DrawDbleBar(g, W);   // 2.101.0
+                if (eblOpen && DateTime.Now < eblUntil) DrawEblBar(g, W);   // 2.202.0
                 if (capturing && DateTime.Now < capUntil) DrawCapCard(g, W);
-                if (caEdit) DrawCaEdit(g, W);   // 1.5.0
+                if (caEdit) DrawCaEdit(g, W);   // 2.157.0
             }
             catch (Exception) { }
         }
@@ -7859,7 +9366,8 @@ namespace ClipGuard
                 sf.Alignment = StringAlignment.Center;
                 sf.Trimming = StringTrimming.EllipsisCharacter;
                 sf.FormatFlags = StringFormatFlags.NoWrap;
-                g.DrawString("Sound: " + AudioLabel() + "      Subtitles: " + SubLabel(), f, b, new RectangleF(bx + 200, by + 26, bw - 400, 32), sf);
+                string rx = "";
+                g.DrawString("Sound: " + AudioLabel() + "      Subtitles: " + SubLabel() + rx, f, b, new RectangleF(bx + 200, by + 26, bw - 400, 32), sf);
             }
             // The picture where a skip lands (Plex's preview thumbnails)
             if (PreviewOn())
@@ -7900,7 +9408,7 @@ namespace ClipGuard
             for (int r = 0; r < vis && first + r < n; r++)
             {
                 int i = first + r;
-                string name = menuTab == 0 ? (i < audioNames.Count ? audioNames[i] : AudioPanels[i - audioNames.Count]) : (i == 0 ? "Off" : SubName(i - 1));
+                string name = menuTab == 0 ? (i < audioNames.Count ? audioNames[i] : AudioPanels[i - audioNames.Count]) : (i == 0 ? "Off" : SubLabelAt(i - 1));
                 float ry = my + 110 + r * row;
                 RectangleF rr = new RectangleF(mx + 30, ry, mw - 60, row - 8);
                 bool sel = i == menuIdx && !menuOnTabs;
@@ -7963,7 +9471,7 @@ namespace ClipGuard
         {
             int v = PHost.DepthLevel();
             const float H = 150;
-            // 1.0.0: the panel and accent follow the theme (the ClipBee yellow stays)
+            // 2.120.0: the panel and accent follow the theme (the ClipBee yellow stays)
             using (SolidBrush b = new SolidBrush(Bg)) g.FillRectangle(b, 0, 0, W, H);
             using (SolidBrush b = new SolidBrush(Yellow)) g.FillRectangle(b, 0, H - 5, W, 5);
             float x = 56;
@@ -8001,6 +9509,60 @@ namespace ClipGuard
             Txt(g, "Down closes", 28, true, Color.White, x + 230, 52);
         }
 
+        // 2.101.0: the DBLE strength bar, in the ClipBee bar's look (half size, centred at the top).
+        void DrawDbleBar(Graphics g, float W)
+        {
+            const float BW = 1880, Scale = 0.5f;
+            GraphicsState st = g.Save();
+            try
+            {
+                g.TranslateTransform((W - BW * Scale) / 2, 0);
+                g.ScaleTransform(Scale, Scale);
+                DrawDbleBarFull(g, BW);
+            }
+            finally { g.Restore(st); }
+        }
+        // 2.102.0: drawn dim (nothing above about 20% signal), so the bar's own pixels don't
+        // count toward the Titan's DBLE and move the laser while it is being adjusted.
+        static readonly Color DimWhite = Color.FromArgb(52, 52, 52), DimYellow = Color.FromArgb(54, 44, 6);
+        void DrawDbleBarFull(Graphics g, float W)
+        {
+            int rows = DetRows();
+            if (detRow >= rows) detRow = 0;
+            float H = 250 + (rows - 2) * 86;   // 2.144.0
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(8, 8, 10))) g.FillRectangle(b, 0, 0, W, H);
+            using (SolidBrush b = new SolidBrush(DimYellow)) g.FillRectangle(b, 0, H - 5, W, 5);
+            Txt(g, ClipBitWhy().ToUpperInvariant(), 26, true, ClipBitState() != 0 ? DimYellow : DimWhite, 56, 16);
+            Txt(g, "◀ ▶  adjust     ▲ ▼  row     OK closes", 24, true, DimWhite, W - 620, 18);
+            for (int r = 0; r < rows; r++)
+            {
+                int v = r == 0 ? DetDetail() : r == 1 ? DetGrain() : RifePct();
+                bool sel = r == detRow;
+                float y = 70 + r * 86, x = 56;
+                Color ink = sel ? DimWhite : Color.FromArgb(34, 34, 36);
+                if (sel) using (SolidBrush b = new SolidBrush(DimYellow)) g.FillPolygon(b, new[] { new PointF(x, y + 24), new PointF(x + 14, y + 34), new PointF(x, y + 44) });
+                Txt(g, r == 0 ? "DETAIL" : r == 1 ? "GRAIN" : "RIFE", 30, true, sel ? DimYellow : ink, x + 24, y + 13);
+                x += 24 + 200;
+                RectangleF bd = new RectangleF(x, y, 120, 66);
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(24, 25, 30))) g.FillRectangle(b, bd);
+                using (Pen p = new Pen(ink, sel ? 4 : 2)) g.DrawRectangle(p, bd.X, bd.Y, bd.Width, bd.Height);
+                using (Font f = F(40, true)) using (SolidBrush b = new SolidBrush(ink)) using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    g.DrawString(v == 0 ? "Off" : v.ToString(CultureInfo.InvariantCulture) + (r == 2 ? "%" : ""), f, b, bd, sf);
+                x += 120 + 50;
+                float tw = W - x - 80, ty = y + 23, th = 20;
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(18, 18, 22))) g.FillRectangle(b, x, ty, tw, th);
+                using (SolidBrush b = new SolidBrush(sel ? DimYellow : Color.FromArgb(30, 26, 8))) g.FillRectangle(b, x, ty, tw * v / 100f, th);
+                using (Pen p = new Pen(ink, 3)) g.DrawRectangle(p, x, ty, tw, th);
+                if (sel)
+                {
+                    float kx = x + tw * v / 100f;
+                    using (SolidBrush b = new SolidBrush(DimWhite)) g.FillEllipse(b, kx - 18, ty + th / 2 - 18, 36, 36);
+                    using (SolidBrush b = new SolidBrush(BeeInk)) g.FillEllipse(b, kx - 11, ty + th / 2 - 11, 22, 22);
+                    using (SolidBrush b = new SolidBrush(DimWhite)) g.FillEllipse(b, kx - 8, ty + th / 2 - 8, 16, 16);
+                }
+            }
+        }
+
         void DrawMsg(Graphics g, float W)
         {
             using (Font f = F(30, false))
@@ -8009,8 +9571,8 @@ namespace ClipGuard
                 float w = Math.Min(W - 80, z.Width + 64), h = z.Height + 28;
                 float x = (W - w) / 2, y = 60;
                 using (SolidBrush b = new SolidBrush(Bg)) g.FillRectangle(b, x, y, w, h);
-                using (Pen p = new Pen(Color.FromArgb(150, 150, 150), 2)) g.DrawRectangle(p, x, y, w, h);
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(242, 242, 242))) using (StringFormat sf = new StringFormat())
+                using (Pen p = new Pen(laserGrey ? Color.FromArgb(45, 45, 45) : Color.FromArgb(150, 150, 150), 2)) g.DrawRectangle(p, x, y, w, h);
+                using (SolidBrush b = new SolidBrush(laserGrey ? Color.FromArgb(90, 90, 90) : Color.FromArgb(242, 242, 242))) using (StringFormat sf = new StringFormat())
                 {
                     sf.Alignment = StringAlignment.Center;
                     sf.LineAlignment = StringAlignment.Center;
@@ -8048,8 +9610,7 @@ namespace ClipGuard
             {
                 get { CreateParams cp = base.CreateParams; cp.ExStyle |= 0x08000000 | 0x80 | 0x20; return cp; }   // no activate, tool window, clicks pass through
             }
-            static Rectangle Picture(Form v) { return v.RectangleToScreen(v.ClientRectangle); }
-            // 1.5.0: the colour fringe panel takes mouse clicks; otherwise clicks pass through
+            // 2.157.2: the colour fringe panel takes mouse clicks; otherwise clicks pass through
             [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
             [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h, int i, int v);
             bool clickable;
@@ -8075,22 +9636,34 @@ namespace ClipGuard
                 base.OnMouseMove(e);
                 if (owner.caEdit) owner.CaHover(Layout(e.Location));
             }
+            static Rectangle Picture(Form v) { return v.RectangleToScreen(v.ClientRectangle); }
             public void Kick()
             {
                 Form v = owner.video;
                 SetClickable(owner.caEdit);
-                if (v == null || !v.Visible || !owner.OverlayWanted()) { if (Visible) Hide(); return; }
+                if (v == null || !v.Visible || !owner.OverlayWanted()) { if (Visible) BlankHide(); return; }
                 Rectangle vr = Picture(v);   // 1.4.0: the picture area (inside the frame when windowed)
                 if (Bounds != vr) Bounds = vr;
-                bool shown = false;
                 if (TopMost != v.TopMost) TopMost = v.TopMost;   // 1.4.0: windowed, it stays with its window only
+                bool shown = false;
                 if (!owned) { owned = true; Show(v); shown = true; } else if (!Visible) { Show(); shown = true; }
                 // 2.63.7: showing a TopMost form can still activate it, and the overlay never
                 // takes keys: the keyboard goes back to the video window.
                 if (shown && IsHandleCreated && GetForegroundWindow() == Handle) { SetForegroundWindow(v.Handle); v.Activate(); }
                 Invalidate();
+                if (shown) Update();   // 2.199.7: painted at once, not after the window is already up
             }
-            // 0.9.4: the 250 ms tick only keeps it shown or hidden; it repaints once a second
+            // 2.199.7: the window keeps its last picture while hidden, and showing it again put that up for a moment
+            // (the first volume press in Video Processor flashed the last card shown, e.g. Info or the source card,
+            // before the volume card): it is cleared to see-through before it hides
+            bool blanking;
+            public void BlankHide()
+            {
+                try { blanking = true; Invalidate(); Update(); } catch (Exception) { }
+                finally { blanking = false; }
+                Hide();
+            }
+            // 2.104.0: the 250 ms tick only keeps it shown or hidden; it repaints once a second
             // (the clock and position), and only the bottom bar's strip when that is all that
             // shows. Keys (Kick) still repaint at once. Before, the whole 4K window was cleared
             // and drawn four times a second.
@@ -8098,10 +9671,10 @@ namespace ClipGuard
             void Tick()
             {
                 Form v = owner.video;
-                if (v == null || !v.Visible || !owner.OverlayWanted()) { if (Visible) Hide(); return; }
+                if (v == null || !v.Visible || !owner.OverlayWanted()) { if (Visible) BlankHide(); return; }
                 if (!Visible || Bounds != Picture(v)) { Kick(); return; }
                 if (++tickN % 4 != 0) return;
-                if (owner.OverlayBarOnly() && owner.GeoPts() == null && owner.CaPts() == null)   // 2.108.0: bent (1.5.0: or fringe-corrected), it repaints whole
+                if (owner.OverlayBarOnly() && owner.GeoPts() == null && owner.CaPts() == null)   // 2.108.0: bent (2.157.4: or fringe-corrected), it repaints whole
                 {
                     float sc = ClientSize.Height / 1080f;
                     int top = (int)Math.Floor((1080 - 252) * sc);
@@ -8112,8 +9685,9 @@ namespace ClipGuard
             protected override void OnPaintBackground(PaintEventArgs e) { }
             protected override void OnPaint(PaintEventArgs e)
             {
+                if (blanking) { e.Graphics.Clear(KeyColor); return; }   // 2.199.7
                 int[] gp = owner.GeoPts();   // 2.108.0: bent like the film under it
-                int[] cp = owner.CaPts();   // 1.5.0: and the lens colour fringe
+                int[] cp = owner.CaPts();   // 2.157.4: and the lens colour fringe
                 if ((gp != null || cp != null) && ClientSize.Width > 16 && ClientSize.Height > 16)
                 {
                     try
@@ -8144,10 +9718,15 @@ namespace ClipGuard
         // 2.53.1: shutting down never hangs: the engine gets 3 seconds to stop, then the
         // process ends regardless.
         bool quitting;
+        // 2.196.0: each close step with its time (crash.log, and the marker for the next start if this one never ends)
+        static void CloseStep(string step)
+        {
+        }
         public void Quit()
         {
             if (quitting) return;
             quitting = true;
+            CloseStep("start");
 #if PLAYER
             // 2.70.0: why the player closed (Esc, the window closed, the source row...), in crash.log.
             try
@@ -8164,24 +9743,28 @@ namespace ClipGuard
             catch (Exception) { }
 #endif
 #if PLAYER
+            CloseStep("display mode back (frame rate matching)");
             try { FrmRestore(); } catch (Exception) { }
 #endif
+            CloseStep("hide the windows");
             try { if (video != null) video.Hide(); Hide(); } catch (Exception) { }
 #if PLAYER
             try { if (backdrop != null) backdrop.Hide(); } catch (Exception) { }
 #endif
-            Thread dog = new Thread(delegate() { Thread.Sleep(5000); Environment.Exit(0); });
+            Thread dog = new Thread(delegate() { Thread.Sleep(5000); CloseStep("5 s close watchdog: exit"); Environment.Exit(0); });
             dog.IsBackground = true;
             dog.Start();
             // 2.72.0: if even that cannot finish (a driver call that never returns), the process
             // is ended outright, so it never stays behind holding the capture card or the sound.
-            Thread dog2 = new Thread(delegate() { Thread.Sleep(9000); try { Process.GetCurrentProcess().Kill(); } catch (Exception) { } });
+            Thread dog2 = new Thread(delegate() { Thread.Sleep(9000); CloseStep("9 s close watchdog: the process is ended"); try { Process.GetCurrentProcess().Kill(); } catch (Exception) { } });
             dog2.IsBackground = true;
             dog2.Start();
 #if PLAYER
-            LaserOnAtExit();   // 1.8.0: the light back on, Auto's timing kept
+            CloseStep("the projector's laser back");
+            LaserOnAtExit();   // 2.244.7
 #endif
             // 2.55.0: tell Plex where you stopped (and watched at 90%).
+            CloseStep("tell Plex where the film stopped");
             Movie m = playing;
             if (m != null && !lipSync && lastPos >= 0)
             {
@@ -8194,9 +9777,20 @@ namespace ClipGuard
                 }
                 catch (Exception) { }
             }
+            CloseStep("stop the film's graph");
             try { if (player != null) Engine.Cmd("{\"a\":\"stopgraph\"}"); } catch (Exception) { }
+            CloseStep("engine shutdown");
             Engine.Shutdown();
+            CloseStep("save ClipGuard settings");
             try { host.MediaClosed(); } catch (Exception) { }   // 2.54.0: ClipGuard saves its settings
+            CloseStep("exit");
+            try
+            {
+                string me = Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture);
+                ProcessStartInfo si = new ProcessStartInfo("cmd.exe", "/c ping -n 5 127.0.0.1 >nul & taskkill /F /PID " + me + " >nul 2>&1") { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
+                Process.Start(si);
+            }
+            catch (Exception) { }
             Environment.Exit(0);
         }
 
@@ -8299,7 +9893,7 @@ namespace ClipGuard
             new R(3,0,"zion.personOverlay",0.0,0.0,0.0,false,0,0,null,0),
             new R(3,1,"zion.skinPreserve",0.0,1.0,0.0,false,0,0,null,0),
             new R(4,0,"out.useD3D11",0.0,0.0,0.0,true,0,0,null,0),
-            new R(4,2,"out.texFormat",0.0,0.0,0.0,false,2,3,new[]{8,10,16},0),   // 1.17.0: no Auto any more: missing or 0 (Auto) = 16-bit float
+            new R(4,2,"out.texFormat",0.0,0.0,0.0,false,2,3,new[]{8,10,16},0),   // 2.246.0: no Auto any more: missing or 0 (Auto, also copied from Unplugged) = 16-bit float
             new R(4,0,"out.vpNV12",0.0,0.0,0.0,true,0,0,null,0),
             new R(4,0,"out.vpP01x",0.0,0.0,0.0,true,0,0,null,0),
             new R(4,0,"out.vpYUY2",0.0,0.0,0.0,true,0,0,null,0),
@@ -8386,7 +9980,8 @@ namespace ClipGuard
             static bool IsSettingsKey(string ek)
             {
                 if (ek == "out.cubeLut" || ek == "out.cubeLutMode") return false;
-                return ek.StartsWith("hdr.") || ek.StartsWith("ml.") || ek.StartsWith("out.") || ek.StartsWith("geo.") || ek.StartsWith("postfx.") || ek.StartsWith("sub.");
+                if (ek.StartsWith("sub.")) return true;   // 1.17.2
+                return ek.StartsWith("hdr.") || ek.StartsWith("ml.") || ek.StartsWith("out.") || ek.StartsWith("geo.") || ek.StartsWith("postfx.");
             }
             static bool IniBool(string v)
             {
@@ -8460,30 +10055,38 @@ namespace ClipGuard
             {
                 public int Sec; public string Key, Label, Help; public string[] Names; public double Step; public string Unit; public bool Gt7Only;
                 public PRow(int sec, string key, string label, string[] names, double step, string unit, string help)
-                { Sec = sec; Key = key; Label = label; Names = names; Step = step; Unit = unit; Help = help; }
+                { Sec = sec; Key = key; Label = label; Names = names; Step = step; Unit = unit; Help = help;
+                }
                 public PRow Gt7() { Gt7Only = true; return this; }
                 public bool ExpertOnly;   // 2.190.0: shown only with Menu: Expert
             }
             public static readonly string[] Sections = { "HDR & Tone Mapping", "Curve Settings", "Zion ML Grade", "Enhancement", "Scaling",
-                "Geometry", "Non-Linear Stretch", "Calibration LUT", "Laser off on black", "DBLE (TITAN)", "EBL (Valerion)", "Motion & Frame Rate", "Output", "Tests & Info", "General", "Subtitles" };   // 2.172.0: Display & Output split into five; 1.17.2: + Subtitles
+                "Geometry", "Non-Linear Stretch", "Calibration LUT", "Laser off on black", "DBLE (TITAN)", "EBL (Valerion)",
+                "Game mode (TITAN)",   // 2.271.0
+                "Motion & Frame Rate", "Output", "Tests & Info", "General"   // 2.172.0: Display & Output split into five
+                , "Subtitles"   // 1.17.2
+                };
             static readonly string[] SectionHelp = {
                 "Convert to SDR, tone curve, display target, exposure, gamut.",
                 "The tone curve's own settings (GT7 Adapt has them; the Unplugged curve has none).",
                 "Unplugged's machine-learning grade: tone curve, chroma, micro contrast, sky and skin.",
                 "Sharpen and deband.",
-                "Upscaler (FSRCNNX), downscaler, chroma, deinterlacing, processing format, dither.",
+                "Upscaler (FSRCNNX, ArtCNN), SSimSuperRes, downscaler, chroma, deinterlacing, processing format, dither.",
                 "Fit mode, fixed aspect, zoom and pan.",
                 "Non-linear stretch: fills a 2.39 picture onto the screen, for your anamorphic setup.",
                 "Calibrate a projector, and the LUT the picture uses.",
-                "The projector connection, and the light off on black for the Media Player and the Video Processor.",
+                "The projector connection, and the light off on black for films and the Video Processor.",
                 "DBLE off at cuts, and DBLE only in dark scenes.",
-                "The Valerion's EBL: off at cuts, and only in dark scenes.",
-                "RIFE 48p and frame rate matching.",
-                "Output gamma and how frames are presented.",
-                "Chroma test and statistics.",
-                "What the player opens in; copy the settings from Unplugged again.",
-                "Size, colour, font and position for subtitles that have no style of their own (SRT)." };
-            const int S_HDR = 0, S_CURVE = 1, S_ZION = 2, S_ENH = 3, S_SCALE = 4, S_GEO = 5, S_NLS = 6, S_LUT = 7, S_LASER = 8, S_DBLE = 9, S_EBL = 10, S_MOTION = 11, S_OUT = 12, S_TEST = 13, S_GEN = 14, S_SUB = 15;   // 1.15.0: + EBL (Valerion)   // 2.172.0   // 1.17.2: + Subtitles
+                "The Valerion's EBL: off at cuts, only in dark scenes, and custom EBL values.",
+                "Full 4:4:4 chroma: your picture settings and Original frame rate in the TITAN's Game mode.",   // 2.271.0
+                "RIFE 48p, frame rate matching, the motion test.",
+                "Output gamma, 3D films, and how frames are presented.",
+                "Chroma test, statistics, the advanced banner.",
+                "What the player opens in; copy the settings from Unplugged again."
+                , "Size, colour, font and position for subtitles that have no style of their own (SRT)."
+                };
+            const int S_HDR = 0, S_CURVE = 1, S_ZION = 2, S_ENH = 3, S_SCALE = 4, S_GEO = 5, S_NLS = 6, S_LUT = 7, S_LASER = 8, S_DBLE = 9, S_EBL = 10, S_GAME = 11, S_MOTION = 12, S_OUT = 13, S_TEST = 14, S_GEN = 15;   // 2.271.0: + Game mode (TITAN)
+            const int S_SUB = 16;   // 1.17.2: + Subtitles
             public static readonly PRow[] PRows = {
                 new PRow(S_HDR, "hdr.convertToSdr", "Convert to SDR", null, 0, "", "On: HDR is tone mapped to SDR for the projector. Off: HDR is sent as HDR."),
                 new PRow(S_HDR, "hdr.toneMapCurve", "Tone curve", new[] { "Unplugged", "GT7 Adapt" }, 0, "", "The HDR to SDR curve. GT7 Adapt has its own settings under Curve Settings."),
@@ -8495,6 +10098,7 @@ namespace ClipGuard
                 new PRow(S_HDR, "hdr.gamutCap", "Gamut capacity (709)", null, 0.01, "", "How much of BT.709 the gamut mapping may use."),
                 new PRow(S_HDR, "hdr.hiDesat", "Highlight desat", null, 0.01, "", "Desaturates the brightest highlights."),
                 new PRow(S_HDR, "hdr.preferDoVi", "Prefer DV over PQ/HLG", null, 0, "", "On: Dolby Vision metadata is used when the file has it (P5, P8, P7 MEL)."),
+                new PRow(S_HDR, "!fel", "Dolby Vision FEL", null, 0, "", "Test: P7 FEL files are shown with the enhancement layer added to the base (the full Dolby Vision picture). Off: the HDR10 base."),
                 new PRow(S_HDR, "hdr.toggleDisplay", "Windows HDR", new[] { "Do not change", "On (fullscreen)", "On", "On/off (fullscreen)", "On/off" }, 0, "", "Whether Windows HDR is switched for HDR sources."),
                 new PRow(S_HDR, "hdr.maxNits", "Static nits (max)", null, 5, " nits", "The brightest the projector shows (tone mapping target)."),
                 // 2.70.0: for every curve (was GT7 Adapt only): capture never carries HDR metadata.
@@ -8512,7 +10116,7 @@ namespace ClipGuard
                 new PRow(S_CURVE, "hdr.gtAlpha", "GT7 shoulder reach", null, 0.01, "", "GT7's shoulder reach.").Gt7(),
                 new PRow(S_CURVE, "hdr.gtDesat", "GT7 desaturation", null, 0.01, "", "GT7's highlight desaturation.").Gt7(),
                 new PRow(S_ZION, "zion.enabled", "Enable ML grade", null, 0, "", "Unplugged's machine-learning grade for HDR."),
-                new PRow(S_ZION, "!mlgen", "Tone models", null, 0, "", "Which models set the tone curve's gamma, highlight and shadow in Tone mode Auto: Gen 1 (as before) or Gen 2, the newer tone models of Unplugged DTM by spedagadi (github.com/spedagadi/unplugged-dtm), which that project calls a shipping candidate. Works while a film plays."),   // 1.20.0
+                new PRow(S_ZION, "!mlgen", "Tone models", null, 0, "", "Which models set the tone curve's gamma, highlight and shadow in Tone mode Auto: Gen 1 (as before) or Gen 2 (Unplugged DTM's newer models, a candidate, not yet in Unplugged's own release). Works while a film plays. laser.log gets one line a second with the three numbers."),
                 new PRow(S_ZION, "zion.ctl", "Band controller", null, 0, "", "Tone curve: the band controller."),
                 new PRow(S_ZION, "zion.toneMode", "Tone mode", new[] { "Auto", "Manual", "Off" }, 0, "", "Tone curve: Auto, Manual (the rows below) or Off."),
                 new PRow(S_ZION, "zion.shadowToe", "Shadow", null, 0.01, "", "Tone curve: shadow toe."),
@@ -8537,7 +10141,7 @@ namespace ClipGuard
                 new PRow(S_ZION, "zion.personStrength", "Person skin strength", null, 0.01, "", "Person skin strength."),
                 new PRow(S_ZION, "zion.skinPreserve", "Skin tone preserve", null, 0.01, "", "Person skin: tone preserve."),
 #if PLAYER
-                new PRow(S_ENH, "!clipbit", "ClipBit", null, 0, "", "Brings back fine texture lost to a low bitrate: Detail raises the finest texture (no halos, flat areas left alone) and Grain adds fine film grain. 4K films only. On by itself for films under the limit; Always for every 4K film; Off never. The banner (F6) shows whether it is on."),
+                new PRow(S_ENH, "!clipbit", "ClipBit", null, 0, "", "Brings back fine texture lost to a low bitrate: Detail raises the finest texture (no halos, flat areas left alone) and Grain adds fine film grain. 4K films only. On by itself for films under the limit; Always for every 4K film; Off never. While watching: Up opens it and shows why it is on or off; changing a level there on a film above the limit turns it on for that film."),
                 new PRow(S_ENH, "!cbdetail", "ClipBit detail", null, 0, "", "How much finest texture ClipBit brings back (0-100, 80 recommended)."),
                 new PRow(S_ENH, "!cbgrain", "ClipBit grain", null, 0, "", "How much fine grain ClipBit adds (0-100, 50 recommended). Black and highlights stay clean."),
 #endif
@@ -8549,7 +10153,8 @@ namespace ClipGuard
                 new PRow(S_ENH, "postfx.debandRange", "Deband range", null, 1, "", "Deband: range."),
                 new PRow(S_ENH, "postfx.debandIter", "Deband iterations", null, 1, "", "Deband: iterations."),
                 new PRow(S_ENH, "postfx.debandGrain", "Deband grain", null, 1, "", "Deband: grain."),
-                new PRow(S_SCALE, "out.upscaling", "Upscaling", new[] { "Lanczos3", "Jinc2", "FSRCNNX" }, 0, "", "FSRCNNX is ClipGuard's neural upscaler for about 2x (1080p on 4K); other sizes use Jinc2. Also in F7."),
+                new PRow(S_SCALE, "out.upscaling", "Upscaling", new[] { "Lanczos3", "Jinc2", "FSRCNNX", "ArtCNN C4F32" }, 0, "", "FSRCNNX and ArtCNN C4F32 are neural upscalers for about 2x (1080p on 4K); other sizes use Jinc2. ArtCNN is sharper and heavier on the graphics card. Also in F7."),
+                new PRow(S_SCALE, "!ssr", "SSimSuperRes", null, 0, "", "After the picture is scaled to the screen, compares it with the source and corrects halos and softness. Works with any upscaler."),
                 new PRow(S_SCALE, "out.downscaling", "Downscaling", new[] { "Lanczos", "BicubicSharp", "SSimDownscaler" }, 0, "", "How the picture is downscaled. SSimDownscaler keeps the source's fine detail and contrast that a plain downscale softens."),
                 new PRow(S_SCALE, "!ravu", "RAVU-Zoom-AR", null, 0, "", "Upscales pictures that are not about 2x (where FSRCNNX runs), the lens's taller-only stretch included: sharper edges than Jinc2 or Lanczos, with no ringing. Off: the Upscaling setting."),
                 new PRow(S_SCALE, "out.chromaScaling", "Chroma upsampling", new[] { "CatmullRom", "KrigBilateral", "JointBilateral", "CfL" }, 0, "", "How the colour (chroma) is upscaled to the picture's full size. JointBilateral and CfL use the full-size brightness picture as a guide, for sharper colour edges with no ringing; CfL (chroma from luma) is the sharpest."),
@@ -8558,7 +10163,7 @@ namespace ClipGuard
                 new PRow(S_SCALE, "out.deinterlace", "Deinterlacing", new[] { "Disable", "Enable", "Hack future frames" }, 0, "", "For interlaced sources (1080i)."),
                 new PRow(S_SCALE, "out.deintDouble", "Double frame rate", null, 0, "", "Deinterlaces to the field rate (1080i60 to 60 frames)."),
                 new PRow(S_SCALE, "out.deintBlend", "Blend deint 4:2:0", null, 0, "", "Blend deinterlacing for 4:2:0."),
-                new PRow(S_SCALE, "out.texFormat", "Texture format", new[] { "8-bit", "10-bit", "16-bit float" }, 0, "", "The precision the picture is processed in. 16-bit float keeps the highlights above full with EBL+'s AI per area."),
+                new PRow(S_SCALE, "out.texFormat", "Texture format", new[] { "8-bit", "10-bit", "16-bit float" }, 0, "", "The precision the picture is processed in. 16-bit float keeps the highlights with DBLE+ / EBL+."),
                 new PRow(S_SCALE, "out.useDither", "Use dithering", null, 0, "", "Dithers the output to the display's bit depth."),
                 new PRow(S_GEO, "geo.mode", "Fit mode", new[] { "Source", "Fixed aspect", "Fill screen" }, 0, "", "How the picture is fitted to the screen."),
                 new PRow(S_GEO, "geo.aspect", "Fixed aspect", null, 0.01, "", "The aspect for Fit mode = Fixed aspect."),
@@ -8566,16 +10171,16 @@ namespace ClipGuard
                 new PRow(S_GEO, "geo.panX", "Pan X", null, 1, "", "Pan sideways."),
                 new PRow(S_GEO, "geo.panY", "Pan Y", null, 1, "", "Pan up and down."),
 #if PLAYER
-                new PRow(S_GEO, "!lens", "Anamorphic lens", null, 0, "", "The lens's factor, or Off. With a lens, a scope film (2.2 or wider) fills the screen with its letterbox cut off; any other film fills the screen's height at its own shape (a 2.00 or 2.10 letterbox is cut off too) with black at the sides, squeezed for the lens. Decided once per film. Leave Fit mode on Source."),
+                new PRow(S_GEO, "!lens", "Anamorphic lens", null, 0, "", "The lens's factor, or Off. With a lens, a scope film (2.2 or wider) fills the screen with its letterbox cut off; any other film fills the screen's height with black at the sides, squeezed for the lens. Decided once per film. Kept per projector, like its LUT. Leave Fit mode on Source."),
                 new PRow(S_GEO, "!scope", "Scope screen", null, 0, "", "The screen's shape: 2.35 or 2.40."),
                 new PRow(S_GEO, "!lensup", "Lens upscale", null, 0, "", "How a scope film is stretched to fill the screen's height for the lens. Lightweight: Lanczos3 (easiest on the GPU). Standard: RAVU-Zoom-AR (the Upscaling setting with RAVU off). Neural 2x first: the letterbox is cut off, the picture is doubled by FSRCNNX, then brought down to the exact size by SSimDownscaler. If frames keep being skipped, it switches itself off for that film. 4K films too. A powerful GPU is required; watch the dropped frames on the banner (F6)."),
                 new PRow(S_GEO, "!shape", "Film shape", null, 0, "", "Auto: read from the picture at the film's start (a scope letterbox in the first few seconds of picture makes it scope for the whole film; it never switches back). Scope or Not scope: always that."),
-                new PRow(S_GEO, "!geodef", "Define screen...", null, 0, "", "12-point screen geometry, all on the edges: 4 along the top, 4 along the bottom, 2 on each side. Arrows move the point, OK goes to the next one round the edge, Back saves, Stop undoes. Saved and loaded at every start."),
-                new PRow(S_GEO, "!geo", "Screen geometry", null, 0, "", "The defined screen geometry on or off."),
-                new PRow(S_GEO, "!georeset", "Reset geometry", null, 0, "", "Puts all 12 points back where they started."),
-                new PRow(S_GEO, "!cadef", "Colour fringe (lens)...", null, 0, "", "Corrects the lens's colour fringes (lateral chromatic aberration: red and blue edges beside white lines, more towards the sides). Plays a test pattern with a panel on screen: pick one of 15 zones (5 x 3), then RED or BLUE, and move it with the arrows until the white lines have no coloured edges. Play/Pause: red or blue, Stop: undo the zone, Back: save. Also works with a mouse. Done after the screen geometry, at the lens position you watch with."),   // 1.5.0
-                new PRow(S_GEO, "!ca", "Colour fringe correction", null, 0, "", "The colour fringe correction on or off."),   // 1.5.0
-                new PRow(S_GEO, "!careset", "Reset colour fringe", null, 0, "", "Puts red and blue back in every zone."),   // 1.5.0
+                new PRow(S_GEO, "!geodef", "Define screen...", null, 0, "", "12-point screen geometry, all on the edges: 4 along the top, 4 along the bottom, 2 on each side. Arrows move the point, OK goes to the next one round the edge, Back saves, Stop undoes. Saved for this projector and loaded with it."),
+                new PRow(S_GEO, "!geo", "Screen geometry", null, 0, "", "The defined screen geometry on or off (this projector's)."),
+                new PRow(S_GEO, "!georeset", "Reset geometry", null, 0, "", "Puts all 12 points back where they started (this projector's)."),
+                new PRow(S_GEO, "!cadef", "Colour fringe (lens)...", null, 0, "", "Corrects the lens's colour fringes (lateral chromatic aberration: red and blue edges beside white lines, more towards the sides). Plays a test pattern; in each of 15 zones (5 x 3) move red and blue until the white lines have no coloured edges. Arrows move, OK: next zone, Play/Pause: red or blue, Stop: undo all, Back: save. Done after the screen geometry, at the lens position you watch with."),   // 2.157.0
+                new PRow(S_GEO, "!ca", "Colour fringe correction", null, 0, "", "The colour fringe correction on or off (this projector's)."),   // 2.157.0
+                new PRow(S_GEO, "!careset", "Reset colour fringe", null, 0, "", "Puts red and blue back in every zone (this projector's)."),   // 2.157.0
 #endif
                 new PRow(S_NLS, "geo.nls", "Enable NLS", null, 0, "", "Non-linear stretch on or off."),
                 new PRow(S_NLS, "geo.nlsBars", "Bars removed", null, 1, " %", "How much of the letterbox the fill takes (100 fills the screen)."),
@@ -8591,49 +10196,72 @@ namespace ClipGuard
                 new PRow(S_NLS, "geo.nlsLock", "Lock band", null, 0, "", "Keeps the detected black band from moving."),
                 new PRow(S_LUT, "!calrun", "Calibrate a projector...", null, 0, "", "Measures the projector with the meter and builds a 3D LUT around your white, with a check and a PDF report. Enter starts: the projector's name, then a .ccss correction from the Calibration folder, or none."),
                 new PRow(S_LUT, "!lut", "LUT", null, 0, "", "The calibration LUT the picture uses: None, or a projector you calibrated. F5 while watching turns it off and on for comparing."),
-                new PRow(S_LUT, "!lutgamut", "Measured primaries", null, 0, "", "Where the chosen LUT's projector reaches: its red, green and blue as measured by the calibration (x, y and brightness), on a chart against BT.2020 and BT.709, with the coverage. Enter shows the chart."),   // 1.3.0
+                new PRow(S_LUT, "!lutgamut", "Measured primaries", null, 0, "", "Where the chosen LUT's projector reaches: its red, green and blue as measured by the calibration (x, y and brightness), on a chart against BT.2020 and BT.709, with the coverage. Enter shows the chart."),   // 2.154.0
+                new PRow(S_LUT, "!lutrebuild", "Make gamut-mapped LUT", null, 0, "", "From the chosen LUT's last calibration run (no measuring): the same LUT without its edge fade, saved as '<name> gamut-mapped'. With that LUT (BT.2020 output, Full 3D), colours the projector can't reach are pulled onto its measured primaries just before the LUT, keeping hue and brightness, instead of the LUT leaving the edge native."),   // 2.154.0
                 new PRow(S_LUT, "out.cubeLutMode", "LUT mode", new[] { "Off", "Gamma only", "Greyscale", "Full 3D" }, 0, "", "How the calibration LUT is applied (Full 3D for a calibration)."),
                 new PRow(S_LUT, "out.lutLevels", "Display levels", new[] { "From LUT", "Manual" }, 0, "", "From LUT: SDR display nits, Static nits and Display black are the white and black the calibration measured. Manual: your own values. Changing one of those rows switches to Manual."),
                 new PRow(S_LUT, "!caldir", "Calibration folder", null, 0, "", "Put .ccss corrections here (any name; the calibration lets you pick one). The LUTs and reports are saved here too."),
                 new PRow(S_OUT, "!gamma", "Output gamma", null, 0, "", "Set it to your projector's gamma. 2.2 is Unplugged's own; 2.4 and BT.1886 re-encode the picture at the very end. With a calibration LUT on, the LUT sets the gamma and this is not used."),
-                new PRow(S_MOTION, "!rife", "RIFE 48p (test)", null, 0, "", "23.976 films at 47.952 Hz get a new picture in between each pair of frames (RIFE v4.6 on the NVIDIA GPU with TensorRT), so 48 different pictures a second instead of each frame shown twice. Needs \"Set up RIFE.bat\" run once on this PC, Windows at a custom 3840 x 2160 47.952 Hz mode with Match frame rate off, Frame lock on and 10-bit output. 20-30% helps motion without the soap opera look; 100% is the smoothest. Also on the Up bar while a film plays. The sound is held back 63 ms to match (files); at a scene cut the earlier frame is shown again."),
-                new PRow(S_MOTION, "!rifemove", "RIFE when moving", null, 0, "", "Media Player: RIFE only where the picture moves; still and slow shots show each real frame twice (no made pictures, so nothing warps). The look-ahead's frames are measured as they come in, so it switches on a few frames before a pan and off a few after. Off: every frame. Low (the fewest made frames): at least 20% of the picture moving about 20 pixels a frame (at 3840 wide; a pan taking about 8 seconds across the screen), Medium about 10 (16 seconds), High (the most made frames) about 4 (40 seconds). Your RIFE strength is used as it is. Needs the Media Player look-ahead on (4 or 6 frames). Not used for Video Processor."),   // 1.7.0
-                new PRow(S_LASER, "!laserdev", "Laser projector", null, 0, "", "Which projector laser off on black switches: TITAN (XGIMI; network ADB on) or Valerion (VisionMaster Max; on the projector: Settings > Device Preferences > About, press OK on Build 7 times, then Developer options > USB debugging on). Changing it searches the network for that projector. Laser on early by and both Laser off timing rows are kept for each projector; the on/off switches and Shortest black are shared."),   // 1.10.0
-                new PRow(S_LASER, "!titanip", "Projector address", null, 0, "", "Laser off on black: the chosen projector's network address. Auto finds it on this PC's network (port 5555, network ADB on) and remembers it; Enter searches again. To fix it to one address, put TitanAdbIp=<address> in the [MediaPlayer] part of clipguard.ini."),   // 1.8.0
-                new PRow(S_LASER, "!laseradb", "Laser off (ADB test)", null, 0, "", "Enter: turns the TITAN's light off for 2 seconds and back on, over the network (adb). The first time, the projector asks to allow this PC: tick always allow and accept it on the projector, then press Enter again."),   // 1.8.0
-                new PRow(S_LASER, "!laserapp", "Laser app on the projector", null, 0, "", "TITAN: a small app on the projector that takes the player's TITAN commands over the home network in place of ADB: Laser off on black's light off / on and DBLE off / on. The player and the app keep their clocks in step, and each switch is sent ahead (about half a second) with the moment its frame is shown, so the app makes it then and a slow moment on the network doesn't make it late. The decisions and timings are the player's own, as over ADB. Right: install (or reinstall) it (needs the ADB connection once); Left: remove it. It only answers this PC; if it doesn't answer, ADB is used as before. Every step is in laser.log."),   // 1.15.0
-                new PRow(S_LASER, "!laser", "Laser off on black (Media Player)", null, 0, "", "Media Player: the TITAN's light goes off on black and comes back on just before the picture returns. Set Look-ahead (Media Player) to Ultra High Performance: the picture is held about 1 second (the sound follows automatically) so ClipGuard sees each black and each return of the picture coming and can tell the light early. The light always comes back on for pause, menus, seeking, stop and when the player closes. Needs network ADB on the projector. Every switch goes to laser.log."),   // 1.8.0 (1.9.0)
-                new PRow(S_LASER, "!laserlead", "Laser on early by (Media Player)", null, 0, "", "How many frames before the picture returns the light is told to come back on. Default 12 frames (about 0.5 s at 24p): the TITAN's light takes about half a second to come back. Raise it (Right) if the first moment of picture after a black is dark; lower it (Left) if the light comes back while the screen is still black."),   // 1.9.0
-                new PRow(S_LASER, "!lasermin", "Laser off timing (Media Player)", null, 0, "", "When the light is told to go off, in frames against the first black frame. Default 0: on the first black frame. Right = earlier, Left = later. Make it later if the end of a scene goes dark just before a black."),   // 1.9.0
-                new PRow(S_LASER, "!lasershort", "Shortest black to switch (Media Player)", null, 0, "", "Blacks shorter than this keep the light on. Default 0.3 s. Auto switches only blacks long enough for the light to be fully back for the picture."),   // 1.9.0
-                new PRow(S_DBLE, "!dblecut", "DBLE off at cuts (TITAN)", null, 0, "", "Test. For the XGIMI TITAN with DBLE on High. When a film cuts from a dark shot to a bright one, DBLE needs about a second to bring the laser up, and the bright shot's highlights clip until it has. With this on, the projector's DBLE is switched off just before such a cut and back on once the bright shot is running. Everywhere else DBLE stays on (dark scenes with small lights too). Needs: Projector Titan Noir Max DBLE High (Predictive), Laser projector TITAN with ADB over network on (the same connection as laser off on black), and Look-ahead (Media Player) at Ultra High Performance (24) for the full 22 frames. Media Player only, not the Video Processor. The DBLE level set in the projector (High) is not changed. DBLE is switched back on for pause, menus, seeking and stop, when the player closes, and once each time the player connects to the TITAN. The banner shows DBLE off (cut) while it is off."),   // 1.11.0
-                new PRow(S_DBLE, "!dblecutlead", "DBLE off early by", null, 0, "", "DBLE off at cuts: how many frames before the bright shot DBLE is told to switch off (0 to 22). Default 22, the most the 24-frame look-ahead allows; the TITAN takes about 0.6 s to answer the switch, so start here. Lower it only if the dark shot lifts before the cut. With a look-ahead shorter than Ultra High Performance (24) at most 10 are used."),
-                new PRow(S_DBLE, "!dblecutback", "DBLE back on after", null, 0, "", "DBLE off at cuts: how many frames into the bright shot DBLE is told to switch back on (0 to 72). Default 32 frames (1.3 s at 24p, the time DBLE itself takes to bring the laser up). Raise it if the picture dips when DBLE comes back."),
-                new PRow(S_DBLE, "!dbledark", "DBLE only in dark scenes (TITAN)", null, 0, "", "Test. For the XGIMI TITAN with DBLE on High. DBLE is kept on only in dark scenes and switched off everywhere else, where it has no business dimming the picture. A scene is dark while the banner's DBLE level (the level of the brightest 0.05% of the picture, the same thing DBLE itself goes by; smaller lights are ignored) stays under Dark scene below. The level has to stay at or over the line for 3 seconds before DBLE is switched off (so a dark scene passing a window keeps it on), and under it for about a second before it comes back on. While DBLE is off there is no clipping to fight, so ClipGuard is idle. Needs the same set-up as DBLE off at cuts: Projector Titan Noir Max DBLE High (Predictive), Laser projector TITAN with ADB over network on, Look-ahead (Media Player) on. Media Player only. DBLE is switched back on for pause, menus, seeking and stop and when the player closes. The banner shows DBLE on (dark) or DBLE off (not dark)."),   // 1.12.0
-                new PRow(S_DBLE, "!dbledarkbelow", "Dark scene below", null, 0, "", "DBLE only in dark scenes: the DBLE level under which a scene counts as dark (5 to 250 in steps of 5). Default 120, on the safe side (DBLE stays on in more scenes). To set it: play scenes you call really dark and scenes you do not, read DBLE level on the banner for each, and put this between them. Lower = DBLE on in fewer scenes."),   // 1.12.0
-                new PRow(S_DBLE, "!dbleignsubs", "Ignore subtitles", null, 0, "", "DBLE (TITAN): subtitles that are part of the picture (burned into the film, or put in by a source before ClipGuard gets it) can count as bright. On: the level DBLE off at cuts and DBLE only in dark scenes go by, and ClipGuard's estimate of DBLE's laser, leave out the black bars and the bottom 14% of the picture. Bright things there (a lamp at the bottom of the picture) don't count either. Laser off on black still counts them, so a subtitle on a black screen stays readable. The TITAN's own DBLE still measures the whole picture it receives, subtitles included. Subtitles ClipGuard draws itself (from Plex or a file) never counted. Default Off."),   // 1.19.0
-                new PRow(S_EBL, "!eblcut", "EBL off at cuts (Valerion)", null, 0, "", "Test. The same as DBLE off at cuts, for the Valerion's EBL: when a brighter shot is coming that needs more laser than the dimming will have ready, EBL is switched off just before it and back on once the shot is running. Decided the same way as for the TITAN (the TITAN's DBLE High model stands in), in any Projector mode; the picture itself is not changed. Uses the Valerion connection (Laser projector Valerion, ADB over network on). EBL off is the projector's own Off; back on is the EBL level the projector had when the player connected (Low, Medium or High). Its own values, taken from the DBLE rows the first time."),   // 1.15.0
+                // 2.271.0: the 2.269.0 / 2.270.0 row as a section of plain rows
+                new PRow(S_GAME, "!gmstate", "Game mode on the projector", null, 0, "", "TITAN (stock firmware V1.3.38 only). What the projector says right now: On or Off. Information only: Game mode is switched with the projector's own remote, in its menu; the player doesn't switch it. The TITAN gives full 4:4:4 chroma only in Game mode, and Game mode has its own picture values and 60 Hz; the rows below bring your own picture and Original frame rate into it."),
+                new PRow(S_GAME, "!gmcopy", "Use my picture settings in Game mode", null, 0, "", "Set the picture up with Game mode off as always; the player reads those values from the projector and keeps them. Then turn Game mode on with the projector's remote and press Enter here: every value that differs is written into the Game picture and all are read back (brightness, contrast, saturation, sharpness, hue, colour temperature, colour space, the three gains and three offsets, gamma, colour optimisation, noise reduction, dynamic contrast, AI contrast, super resolution). The projector stores them, so once is enough until you change your picture. Not copied: 11-point white balance and colour management. Every step is in laser.log."),
+                new PRow(S_GAME, "!gmback", "Put the Game picture back to stock", null, 0, "", "Enter, with Game mode on: writes the Game picture's own values back (the player kept them just before the first copy), reads them back, and stops sending Original frame rate. Switch Game mode off and on once afterwards and the projector is as it was, at its own 60 Hz."),
+                new PRow(S_GAME, "!gmfps", "Original frame rate in Game mode", null, 0, "", "Information only. While your picture settings are in use in Game mode, the player sends the projector its film timing by itself whenever Game mode is on and a film signal (24 or 48 Hz) comes in, within about 5 seconds; the projector doesn't keep it, so it is sent again each time Game mode comes on. After Put the Game picture back to stock nothing is sent."),
+                new PRow(S_MOTION, "!rife", "RIFE 48p (test)", null, 0, "", "Test: 23.976 films at 47.952 Hz get a new picture in between each pair of frames (RIFE v4.6 on the NVIDIA GPU with TensorRT), so 48 different pictures a second instead of each frame shown twice. Needs \"Set up RIFE.bat\" run once on this PC, Windows at the custom 3840 x 2160 47.952 Hz mode with Match frame rate off, Frame lock on and 10-bit output. The sound is held back 63 ms to match; at a scene cut the earlier frame is shown again. Lower settings (5% to 100%, in 5% steps) put the new picture closer to the earlier frame, so motion keeps more of the film look; 100% is the smoothest. Also on the Up bar while a film plays. The banner shows what it made."),
+                new PRow(S_MOTION, "!rifemove", "RIFE when moving", null, 0, "", "RIFE only where the picture moves; still and slow shots show each real frame twice (no made pictures, so nothing warps). The look-ahead's frames are measured as they come in, so it switches on a few frames before a pan and off a few after. Off: every frame, as before. Low (the fewest made frames): at least 20% of the picture moving about 20 pixels a frame (at 3840 wide; a pan taking about 8 seconds across the screen), Medium about 10 (16 seconds), High (the most made frames) about 4 (40 seconds). Your RIFE strength is used as it is. Media Player: needs its look-ahead on (2 or more frames; 6 gives it the most warning). Video Processor: works with no look-ahead too, but each frame is measured as it is shown, so RIFE switches on a frame or two after a pan starts and off a frame or two after it ends."),   // 2.159.0 (2.168.5: Video Processor)
+                new PRow(S_MOTION, "!rifeup", "RIFE upscale", null, 0, "", "How RIFE's made pictures (worked out at 1080p) are scaled up to the screen: Lanczos (light) or RAVU-Zoom-AR (sharper edges, more GPU). The real frame's fine detail is added either way. The log's frame lock line shows which ran (up=) and its GPU time (after=)."),   // 2.150.0
+                new PRow(S_LASER, "!laserdev", "Laser projector", null, 0, "", "Which projector laser off on black switches: TITAN (XGIMI, screen off DisplayManager 168; address TitanAdbIp in clipguard.ini) or Valerion (VisionMaster Max, Audio Only through its video service; address ValerionAdbIp; Settings > Device Preferences > About > Build 7 times, then Developer options > USB debugging on). Laser on early by and both Laser off timing rows are kept for each projector; the switches and Shortest black are shared."),   // 2.168.6
+                new PRow(S_LASER, "!pjip", "Projector address", null, 0, "", "Laser off on black: the chosen projector's network address. Auto finds it on this PC's network (port 5555, then its model: XGIMI for the TITAN, VALERION for the Valerion) and remembers it; at each start the remembered address is checked and searched again if it changed. Enter searches again. A fixed address in clipguard.ini (TitanAdbIp / ValerionAdbIp) is used instead when set."),   // 2.168.7
+                new PRow(S_LASER, "!laserapp", "Laser app on the projector", null, 0, "", "TITAN: a small app on the projector that takes the player's TITAN commands over the home network in place of ADB: Laser off on black's screen off / on, DBLE off / on and the iris. Each command reaches the app ahead and is carried out when it is due, so a slow moment on the network doesn't make it late; the decisions and timings are the player's own, as over ADB. Right: install (or reinstall) it (needs the ADB connection once); Left: remove it. It only answers this PC; if it doesn't answer, ADB is used as before. Every step is in laser.log."),   // 2.232.0
+                new PRow(S_LASER, "!laseradb", "Laser off (ADB test)", null, 0, "", "Test: turns the TITAN's laser off for 2 seconds and back on over the network, with the projector's own video mute (setVideoMute 1 0 / setVideoUnmute 1, through adb). Needs ADB over network on, on the projector; the first time the projector asks to allow this PC. The address is TitanAdbIp in clipguard.ini. Shows how long each step took; every step goes to laser.log (in the logs)."),   // 2.163.0
+                new PRow(S_LASER, "!laser", "Laser off on black", null, 0, "", "Films and the Video Processor: the TITAN's laser goes off on black and back on before the first frame with picture. Works best with Look-ahead (Media Player) at Ultra High Performance (24 frames): the picture is held so the light can be told early. Uses the TITAN's screen off (DisplayManager 168) over adb; needs ADB over network on, on the projector (the first time the projector asks to allow this PC); address TitanAdbIp in clipguard.ini. The laser is always back on for pause, menus, seeking and stop, and when the player closes. Every switch goes to laser.log (in the logs)."),   // 2.164.0 (2.168.4: Media Player only)
+                new PRow(S_LASER, "!laserlead", "Laser on early by", null, 0, "", "How many frames before the first frame with picture the light is told to come back on. Default 8 frames (about 0.33 s at 24p). Raise it if the first moment of picture after a black is dark; lower it if the light comes back before the picture. Needs that many frames of look-ahead."),   // 2.164.0 (2.168.4: frames)
+                new PRow(S_LASER, "!lasermin", "Laser off timing", null, 0, "", "When the light is told to go off, in whole frames against the first black frame (Right = earlier, Left = later). Default 1 frame early on the TITAN (its switch takes about 0.1 s), 0 (on the first black frame) on the Valerion. Make it later if the end of a shot goes dark just before a black; earlier if the black starts with the light still on."),   // 2.164.0 (2.168.4: Media Player)
+                new PRow(S_LASER, "!lasershort", "Shortest black to switch", null, 0, "", "Blacks shorter than this keep the light on (0.2 to 1.5 s). Default 0.3 s. Kept for each projector: a slower projector (Valerion) can skip short blacks between shots (about 1 s) while the TITAN still switches them. Auto switches only blacks long enough for the light to be back for the picture. Media Player only."),   // 2.168.2 (2.168.4)
+                new PRow(S_LASER, "!laservp", "Laser off on black (Video Processor)", null, 0, "", "Video Processor: the TITAN's light goes off on black and comes back on when the picture returns. Separate from the Media Player setting. The Video Processor shows each frame as it arrives (no look-ahead), so it can't tell the light early: the first half second or so after a black can be dark, and it switches on every black. The Video Processor needs an unencrypted HDMI signal."),   // 1.9.0
+                new PRow(S_LASER, "!laseroffvp", "Laser off timing (Video Processor)", null, 0, "", "When the light is told to go off for the Video Processor, in frames after the first black frame. Default and earliest: 1 frame late (each frame's black check is ready a frame after it is shown). Left = later."),   // 1.9.0
+                new PRow(S_DBLE, "!dblecut", "DBLE off at cuts (TITAN)", null, 0, "", "Test. With Projector Titan Noir Max DBLE High (Predictive): when a brighter shot is coming that needs more laser than DBLE will have ready, DBLE is switched off just before it and back on once the shot is running, so its start is not clipped while the laser climbs. Everywhere else DBLE stays on (dark scenes with small lights too). Films with Look-ahead on, and the Video Processor. Uses the same TITAN connection as laser off on black (Laser projector TITAN, ADB over network on); the DBLE level set in the projector (High) is not changed. DBLE is switched back on for pause, menus, seeking and stop, when the player closes, and once each time the player connects to the TITAN. The banner shows DBLE off (cut) while it is off; every switch goes to laser.log. While DBLE+ is on this is off; your setting comes back when DBLE+ is off."),   // 2.169.0
+                new PRow(S_DBLE, "!dblecutlead", "DBLE off early by", null, 0, "", "DBLE off at cuts: how many frames before the brighter shot DBLE is switched off (0 to 22). Default 14. Raise it if the start of the bright shot still clips; lower it if the black lifts before the cut. More than 10 needs Look-ahead (Media Player) at Ultra High Performance (24 frames): each frame is then checked as it enters the 24-frame hold. With a shorter look-ahead at most 10 are used."),   // 2.169.0 (2.170.0: up to 22)
+                new PRow(S_DBLE, "!dblecutback", "DBLE back on after", null, 0, "", "DBLE off at cuts: how many frames into the brighter shot DBLE is switched back on (0 to 72). Default 32 frames (1.3 s at 24p, the time DBLE itself takes to bring the laser up). Raise it if the picture dips when DBLE comes back."),   // 2.169.0
+                new PRow(S_DBLE, "!dbledark", "DBLE only in dark scenes (TITAN)", null, 0, "", "Test. With Projector Titan Noir Max DBLE High (Predictive): DBLE is kept on only in dark scenes and switched off everywhere else. A scene is dark while the banner's Average level (the whole picture's average, so a dark scene with a few lights stays dark) stays under Dark scene below. The level has to stay at or over the line for 3 seconds before DBLE is switched off (so a dark scene passing a window keeps it on), and under it for about a second before it comes back on; the switch itself takes the projector a bit over half a second. While DBLE is off there is no clipping to fight, so ClipGuard is idle and nothing is squeezed. Films with Look-ahead on, and the Video Processor. Uses the TITAN connection (Laser projector TITAN, ADB over network on). DBLE is switched back on for pause, menus, seeking and stop and when the player closes. The banner shows DBLE on (dark) or DBLE off (not dark). While DBLE+ is on this is off; your setting comes back when DBLE+ is off."),   // 2.171.0
+                new PRow(S_DBLE, "!dbledarkbelow", "Dark scene below", null, 0, "", "DBLE only in dark scenes: the average level under which a scene counts as dark (0.5% to 50% in steps of 0.5%). Default 10%. To set it: play scenes you call dark and scenes you do not, read Average level on the banner for each, and put this between them. Lower = DBLE on in fewer scenes. Needs Look-ahead over 12 frames (else ClipGuard's own average is used)."),   // 2.171.0
+                new PRow(S_DBLE, "!dblplus", "DBLE+", null, 0, "", "TITAN. On: the laser app takes the laser when the player opens and keeps it until it closes; DBLE is off for that time. Every frame gets its own laser level the way DBLE would give it (the bright area by its size, DBLE's fall speed), but it may go deeper (Deepest dimming below; DBLE stops at about 5x). From one frame to the next it changes by at most 10%; a bigger change is spread over the frames it needs (about a second at most), after a cut, and ending on the frame that needs it inside a shot. The picture is lifted to match and its highlights roll off toward the frame's brightest pixel instead of clipping. Every level has its own red, green and blue, metered to keep the colour of the full white, and is corrected for the laser's temperature with the projector's own formula. Paused: the frame keeps its level. Menus: full laser, within a second. DBLE+ goes by its own rule in every scene: DBLE off at cuts and DBLE only in dark scenes are off while it is on. Off: stock DBLE with ClipGuard; switching during a film can show for a few seconds. Needs laser app 2.9.1 (reinstall it) and Look-ahead over 12 frames. After changing the laser level, zoom or iris on the projector, close and open the player."),   // 2.244.0
+                new PRow(S_DBLE, "!dpdeep", "Deepest dimming", null, 0, "", "DBLE+: how far the laser may go down in dark scenes: 5x (as deep as stock DBLE), 8x, 10x, 12x, 16x or 20x. Default 8x. Deeper gives darker blacks, but the picture is lifted more to make up for it, small bright spots in a very dark scene get dimmer (nothing can be brighter than the laser), and the laser takes a little longer back up after a cut (20x to full: 32 frames, 12x: 27, 8x: 22). 16x and 20x need the deep dimming color correction (two rows below) run first. Only dark scenes get there; bright scenes stay about the same. A change shows within a few seconds."),   // 2.244.15   // 2.257.0: 16x, 20x
+                new PRow(S_DBLE, "!shiftcal", "Color shift correction", null, 0, "", "DBLE+ (TITAN): Corrects the colour shift of the lasers through the laser levels: reads the white and red, green and blue at 1.5x, 2x, 3x, 4x, 5x, 6x, 7x, 8x, 10x and 12x dimming with the meter and corrects each laser, so the dimmed white keeps the full-laser white's colour. Separate from the 3D LUT: no LUT is built or changed, only the correction is saved, in the player's settings. Uses the same correction file (.ccss), meter mode and patterns as the chosen LUT's calibration. Greyed out until a 3D LUT calibration has been run and that LUT is chosen. Enter starts: aim the meter, Enter again, about 10 minutes. Enough for Deepest dimming up to 12x; 16x and 20x need the Deep dimming color correction (the row below) as well. Both read 8x and 12x: the run made last decides those two."),   // 2.259.0
+                new PRow(S_DBLE, "!deepcal", "Deep dimming color correction", null, 0, "", "DBLE+ (TITAN): Reads the white and red, green and blue at 8x, 12x, 16x and 20x dimming with the meter and corrects each laser, so the dimmed white keeps the full-laser white's colour. No LUT is built or changed: only the correction is saved, in the player's settings. Uses the same correction file (.ccss), meter mode and patterns as the chosen LUT's calibration. Greyed out until a 3D LUT calibration has been run (Calibration LUT, Calibrate a projector) and that LUT is chosen. Enter starts: aim the meter, Enter again, about 10 minutes. Deepest dimming goes past 12x only after this has been run."),   // 2.258.0
+                new PRow(S_DBLE, "!dpstay", "Stay dark", null, 0, "", "DBLE+: how much small bright areas (a lamp, a window, a flash) may lift the laser. Off: as before, halfway between DBLE 2.0's area rule and the light the brightest 0.05% of the picture needs. Mild: the area rule alone. Strong: the area rule, and a bright area must be 3x bigger to lift the laser as much. Max: 10x bigger. Darker blacks, but small highlights are shown dimmer. Measured on all of Thunderbolts* with Deepest dimming 12x (laser in dark scenes / blacks darker / small highlights dimmer, worst 10% of dark frames): Off 49%; Mild 45% / 9% / 0.3 stop; Strong 37.5% / 23% / 1 stop; Max 27% / 44% / 2 stops. Default Off. It counts for the frames measured from then on."),   // 2.251.0
+                new PRow(S_DBLE, "!dpsmooth", "Smooth deep scenes", null, 0, "", "DBLE+: with Lift Per area or AI per area, the deeper the dimming, the more evenly the lift is spread: the dark areas get a share of the lift the bright ones get, so neighbouring areas differ less. Fewer halos and less flicker, a less processed look; the cost is some depth (dark areas sit a little brighter) and a little more visible grain in them. Nothing changes up to 2x dimming; the most at 12x. Off: as before. Mild: dark areas get up to half the lift. Strong: up to three quarters. Tested on 450 films at 8-12x (halos / contrast / grain against Off): Mild 18.9 -> 9.8 / -0.22 stop / +13%; Strong 18.9 -> 5.7 / -0.37 stop / +20%. Default Off."),   // 2.252.0
+                new PRow(S_DBLE, "!dpignsubs", "Ignore subtitles", null, 0, "", "DBLE+ and DBLE (TITAN): subtitles that are part of the picture (burned into the film, or put in by a source before ClipGuard gets it) can lift the laser. On: the measurements the dimming goes by leave out the black bars and the bottom 14% of the picture (the part DBLE+'s lift per area already left out): DBLE+'s laser level and roll-off, the level DBLE off at cuts and DBLE only in dark scenes go by, and ClipGuard's estimate of DBLE's laser. Bright things there (a lamp at the bottom of the picture) don't lift the laser either. Laser off on black still counts them, so a subtitle on a black screen stays readable. The TITAN's own DBLE (without DBLE+) still measures the whole picture it receives. Subtitles ClipGuard draws itself (from Plex or a file) never counted. Default Off."),   // 2.253.0
+                new PRow(S_DBLE, "!dplift", "Lift", null, 0, "", "How DBLE+ lifts the picture while the laser is down. Whole picture: everything gets the same lift. Per area: the scene's darkest real content gets no lift, everything from the scene's average light up gets all of it, and everything between rises evenly with how bright its area is. More depth, but dark and middle areas are darker than in the film. AI per area: as Per area, but faces get all of the lift (AI finds them, over the whole look-ahead), and the detail in the dark areas is made stronger to make up for what the eye loses there; the areas themselves stay dark. Every way pure black stays black, highlights roll off instead of clipping, and the laser does the same. Changing to Per area takes about 2 seconds of playing (the frames already held have no areas worked out); back is at once. Per area uses about 150 MB more video memory, AI per area about 30 MB on top."),   // 2.244.2
+                // 2.236.0: DBLE 2.0 taken out (its rows: DBLE 2.0, Deepest dimming, Roll-off knee)
+                new PRow(S_DBLE, "!irisdark", "Iris in dark scenes", null, 0, "", "Test. Closes the iris to F7.0 in really dark scenes and opens it again for a clearly brighter one. Two positions only: the iris as it is when the film starts, and F7.0; the laser is never touched. Darker picture: the whole scene gets darker (F7.0 lets through about 37% of the light at every level, measured). Deeper blacks: the picture is brightened to match, so only the blacks get darker. It closes when 20 frames in a row under Iris closes below are coming (40 with Look-ahead 48 frames), just before that scene starts, and never within 5 seconds of the last time it opened. Black frames (the ones laser off on black acts on) are no scene: a fade to black alone never closes it, and after a black the scene that follows is judged on its own; when that scene is dark the iris closes during the black. It opens only when half a second of picture at Iris opens at or more is coming, sent early so it is open when that scene shows; anything between the two lines leaves it where it is. Needs Projector Titan Noir Max DBLE High (Predictive), ClipGuard on, Look-ahead (Media Player) over 12, and the TITAN connection (Laser projector TITAN, ADB over network on). Films only. While paused the iris stays as it is; it opens again on stop, on a seek and when the player closes. The banner counts how often it closed and opened in this film."),   // 2.177.0 / 2.178.0
+                new PRow(S_DBLE, "!irisclose", "Iris closes below", null, 0, "", "Iris in dark scenes: the iris closes to F7.0 when the scene's DBLE level (on the banner; with Look-ahead over 12 it now reads the real level, also under 100) is under this. 2 to 60 in steps of 2, default 10. To set it: play scenes you call really dark and read DBLE level on the banner."),   // 2.178.0
+                new PRow(S_DBLE, "!irisopen", "Iris opens at", null, 0, "", "Iris in dark scenes: once closed, the iris opens again only when the DBLE level reaches this or more for half a second. 20 to 250 in steps of 5, default 60; always at least 10 over Iris closes below. Higher = steadier, and a medium-dark scene after a dark one stays dim for longer."),   // 2.178.0
+                new PRow(S_EBL, "!eblcut", "EBL off at cuts (Valerion)", null, 0, "", "Test. The same as DBLE off at cuts, for the Valerion's EBL: when a brighter shot is coming that needs more laser than the dimming will have ready, EBL is switched off just before it and back on once the shot is running. Decided the same way as for the TITAN (the TITAN's DBLE High model stands in), in any Projector mode; the picture itself is not changed. Uses the Valerion connection (Laser projector Valerion, ADB over network on). EBL off is the projector's own Off; back on is the EBL level the projector had when the player connected (Low, Medium or High). Its own values, taken from the DBLE rows the first time."),   // 2.201.0
                 new PRow(S_EBL, "!eblcutlead", "EBL off early by", null, 0, "", "EBL off at cuts: how many frames before the brighter shot EBL is switched off (0 to 22). Starts at your DBLE value."),
                 new PRow(S_EBL, "!eblcutback", "EBL back on after", null, 0, "", "EBL off at cuts: how many frames into the brighter shot EBL is switched back on (0 to 72). Starts at your DBLE value."),
                 new PRow(S_EBL, "!ebldark", "EBL only in dark scenes (Valerion)", null, 0, "", "Test. The same as DBLE only in dark scenes, for the Valerion's EBL: EBL is kept on only while the scene's level (the brightest 0.05% of the picture, the banner's DBLE level) stays under Dark scene below, and switched off everywhere else."),
                 new PRow(S_EBL, "!ebldarkbelow", "Dark scene below", null, 0, "", "EBL only in dark scenes: the level under which a scene counts as dark (5 to 250 in steps of 5). Starts at your DBLE value."),
-                new PRow(S_EBL, "!eblplus", "EBL+ (experimental)", null, 0, "", "EXPERIMENTAL. USE AT YOUR OWN RISK. For the Valerion VisionMaster Max. On: the player sets the laser for every frame itself, from when it opens until it closes; the projector's own EBL is off for that time and goes back to what it was. The look-ahead works out the laser each frame needs, down to Deepest dimming, and brings it up before a bright shot needs it; from one frame to the next it changes by at most 10%. The picture is lifted to match and its highlights roll off instead of clipping. Every level has its own red, green and blue so the colour of white stays the same, and they follow the laser's temperature. Nothing is installed on the projector: the player starts a small program there each time it connects, over USB debugging, which has to stay on. The laser goes back to the projector by itself if the player is gone for 5 seconds, or at 53 C. Measured on one VisionMaster Max, at laser level 10: on another one dark scenes can lean slightly to a colour. Calibrate a projector measures yours at its end. Other models are refused. Needs Laser projector Valerion and Look-ahead over 12 frames. While it is on, EBL off at cuts, EBL only in dark scenes and Custom EBL are off."),   // 1.16.0
-                new PRow(S_EBL, "!ebldeep", "Deepest dimming", null, 0, "", "EBL+: how far the laser may go down in dark scenes: 5x, 8x (default), 10x, 12x, 16x or 20x. 16x and 20x need the deep dimming color correction (two rows below) run first. Deeper gives darker blacks, but the picture is lifted more to make up for it, and the laser takes a little longer back up after a cut. A change shows within a few seconds."),
-                new PRow(S_EBL, "!eblshiftcal", "Color shift correction", null, 0, "", "EBL+ (Valerion): corrects the colour shift of the lasers through the laser levels. Reads the white and red, green and blue at 1.5x, 2x, 3x, 4x, 5x, 6x, 7x, 8x, 10x and 12x dimming with the meter and corrects each laser, so the dimmed white keeps the full-laser white's colour. Separate from the 3D LUT: no LUT is built or changed, only the correction is saved, in the player's settings. Uses the same correction file (.ccss) and meter mode as the chosen LUT's calibration. Greyed out until a 3D LUT calibration has been run with this version (Calibration LUT, Calibrate a projector) and that LUT is chosen. Enter starts: aim the meter, Enter again, about 10 minutes. Enough for Deepest dimming up to 12x; 16x and 20x need the Deep dimming color correction (the row below) as well. Both read 8x and 12x: the run made last decides those two."),   // 1.20.0
-                new PRow(S_EBL, "!ebldeepcal", "Deep dimming color correction", null, 0, "", "EBL+ (Valerion): needed for Deepest dimming 16x and 20x. Reads the white and red, green and blue at 8x, 12x, 16x and 20x dimming with the meter and corrects each laser, so the dimmed white keeps the full-laser white's colour. No LUT is built or changed: only the correction is saved, in the player's settings. Uses the same correction file (.ccss) and meter mode as the chosen LUT's calibration. Greyed out until a 3D LUT calibration has been run with this version and that LUT is chosen. Enter starts: aim the meter, Enter again, about 5 minutes."),   // 1.20.0
-                new PRow(S_EBL, "!eblstay", "Stay dark", null, 0, "", "EBL+: how much small bright areas (a lamp, a window, a flash) may lift the laser. Off (default): as before, halfway between the area rule and the light the brightest 0.05% of the picture needs. Mild: the area rule alone. Strong: and a bright area must be 3x bigger to lift the laser as much. Max: 10x bigger. Darker blacks, but small highlights are shown dimmer. Measured over a whole film (Thunderbolts*) on a TITAN with the same rules, deepest dimming 12x (laser in dark scenes / blacks darker / small highlights dimmer, worst 10% of dark frames): Off 49%; Mild 45% / 9% / 0.3 stop; Strong 37.5% / 23% / 1 stop; Max 27% / 44% / 2 stops. Not yet measured on a Valerion. It counts for the frames measured from then on."),   // 1.18.0
-                new PRow(S_EBL, "!eblsmooth", "Smooth deep scenes", null, 0, "", "EBL+: with Lift Per area or AI per area, the deeper the dimming, the more evenly the lift is spread: the dark areas get a share of the lift the bright ones get, so neighbouring areas differ less. Fewer halos and less flicker, a less processed look; the cost is some depth (dark areas sit a little brighter) and a little more visible grain in them. Nothing changes up to 2x dimming; the most at 12x. Off: as before. Mild: dark areas get up to half the lift. Strong: up to three quarters. Tested on 450 films at 8-12x with the TITAN's rules (halos / contrast / grain against Off): Mild 18.9 -> 9.8 / -0.22 stop / +13%; Strong 18.9 -> 5.7 / -0.37 stop / +20%. Not yet measured on a Valerion. Default Off."),   // 1.19.0
-                new PRow(S_EBL, "!eblignsubs", "Ignore subtitles", null, 0, "", "EBL / EBL+ (Valerion): subtitles that are part of the picture (burned into the film, or put in by a source before ClipGuard gets it) can lift the laser. On: the measurements the dimming goes by leave out the black bars and the bottom 14% of the picture (as EBL+'s lift per area already did): EBL+'s laser level and roll-off, and the level EBL off at cuts and EBL only in dark scenes go by. Bright things there (a lamp at the bottom of the picture) don't lift the laser either. Laser off on black still counts them, so a subtitle on a black screen stays readable. The Valerion's own EBL (without EBL+) still measures the whole picture it receives. Subtitles ClipGuard draws itself (from Plex or a file) never counted. Default Off."),   // 1.19.0
-                new PRow(S_EBL, "!ebllift", "Lift", null, 0, "", "How EBL+ lifts the picture while the laser is down. Whole picture (default): everything gets the same lift. Per area: the scene's darkest content gets no lift, everything from its average light up gets all of it, and what is between rises evenly. AI per area: as Per area, and faces it finds keep all of the lift, and the detail in dark areas is made stronger so it doesn't sink into the dimmed laser (it looks for faces on the processor). Either way pure black stays black and highlights roll off instead of clipping. Per area uses about 150 MB more video memory, AI per area about 30 MB on top."),
-                new PRow(S_EBL, "!eblcustom", "Custom EBL (experimental)", null, 0, "", "EXPERIMENTAL. USE AT YOUR OWN RISK. On: EBL is set to High and the player sends the values below to the Valerion's laser board instead of High's own, at start, on every change and again every 5 seconds (the projector puts its own back whenever it applies EBL itself). Off, or closing the player: EBL High again, which puts the projector's own values back. Not known: whether the values stay after the projector is powered off if the player could not put them back first (a crash, for example). While watching, E opens the EBL bar to change them live. Needs Laser projector Valerion and its connection."),
-                new PRow(S_EBL, "!eblv0", "ClipPixel", null, 0, "", "Custom EBL (experimental): ClipPixel (0 to 30000, steps of 500). Starts at 5000. High 10000, Low and Medium 2000."),
-                new PRow(S_EBL, "!eblv1", "Aperture 1", null, 0, "", "Custom EBL (experimental): the first Aperture number (0 to 254, steps of 4). Starts at 16. High and Low 32, Medium 64."),
-                new PRow(S_EBL, "!eblv3", "Aperture 3", null, 0, "", "Custom EBL (experimental): the third Aperture number (0 to 254, steps of 4). Starts at 126. 254 at every level."),
-                new PRow(S_EBL, "!eblv5", "Speed", null, 0, "", "Custom EBL (experimental): Speed (0 to 16). Starts at 16. High and Medium 4, Low 1."),
-                new PRow(S_LASER, "!laservp", "Laser off on black (Video Processor)", null, 0, "", "Video Processor: the TITAN's light goes off on black and comes back on when the picture returns. Separate from the Media Player setting. The Video Processor shows each frame as it arrives (no look-ahead), so it can't tell the light early: the first half second or so after a black can be dark, and it switches on every black. The Video Processor needs an unencrypted HDMI signal."),   // 1.9.0
-                new PRow(S_LASER, "!laseroffvp", "Laser off timing (Video Processor)", null, 0, "", "When the light is told to go off for the Video Processor, in frames after the first black frame. Default and earliest: 1 frame late (each frame's black check is ready a frame after it is shown). Left = later."),   // 1.9.0
-                new PRow(S_MOTION, "!rifeup", "RIFE upscale", null, 0, "", "How RIFE's made pictures (worked out at 1080p) are scaled up to the screen: Lanczos (light) or RAVU-Zoom-AR (sharper edges, more GPU). The real frame's fine detail is added either way. The log's frame lock line shows which ran (up=) and its GPU time (after=)."),   // 1.3.0
-                new PRow(S_TEST, "!chroma", "Chroma test (4:4:4)", null, 0, "", "Test patterns drawn pixel for pixel (not through the video renderer), to check that colour reaches the screen at full resolution (4:4:4) and isn't cut to 4:2:2 or 4:2:0 on the way (Windows' output format, the cable, a processor, the projector). Enter shows them; Left / Right change the pattern; Back or OK closes. Each pattern has a reference beside it showing what 4:2:2 / 4:2:0 would look like. Projectors that shift pixels for 4K can soften 1-pixel lines themselves: then the text pattern is the better guide."),   // 1.3.0
+                new PRow(S_EBL, "!eblplus", "EBL+", null, 0, "", "The Valerion's own DBLE+: the same as DBLE+ on the TITAN. On: a small program of ours takes the laser when the player opens and keeps it until it closes; the projector's own EBL is off for that time and goes back to what it was. Every frame gets its own laser level by the same rule as DBLE+, down to Deepest dimming; from one frame to the next it changes by at most 10%. The picture is lifted to match and its highlights roll off instead of clipping. Every level has its own red, green and blue, metered on the Valerion to keep the colour of the full white, and follows the laser's temperature (the projector itself doesn't). Nothing is installed: the player starts the program each time it connects, over the projector's USB debugging, which has to stay on. At 53 C the laser is given back, before the projector's own heat protection at 55 C. While it is on, EBL off at cuts, EBL only in dark scenes and Custom EBL are off; your settings come back with it off. The banner shows the level and the currents, or why it doesn't hold. Needs Laser projector Valerion and Look-ahead over 12 frames."),   // 2.244.17
+                new PRow(S_EBL, "!ebldeep", "Deepest dimming", null, 0, "", "EBL+: how far the laser may go down in dark scenes: 5x, 8x, 10x, 12x, 16x or 20x, as for DBLE+. 16x and 20x need the deep dimming color correction (two rows below) run first. Starts at your DBLE+ value. The projector's own menu levels only go down to about 3x. A change shows within a few seconds."),
+                new PRow(S_EBL, "!eblshiftcal", "Color shift correction", null, 0, "", "EBL+ (Valerion): Corrects the colour shift of the lasers through the laser levels: reads the white and red, green and blue at 1.5x, 2x, 3x, 4x, 5x, 6x, 7x, 8x, 10x and 12x dimming with the meter and corrects each laser, so the dimmed white keeps the full-laser white's colour. Separate from the 3D LUT: no LUT is built or changed, only the correction is saved, in the player's settings. Uses the same correction file (.ccss), meter mode and patterns as the chosen LUT's calibration. Greyed out until a 3D LUT calibration has been run and that LUT is chosen. Enter starts: aim the meter, Enter again, about 10 minutes. Enough for Deepest dimming up to 12x; 16x and 20x need the Deep dimming color correction (the row below) as well. Both read 8x and 12x: the run made last decides those two."),   // 2.259.0
+                new PRow(S_EBL, "!ebldeepcal", "Deep dimming color correction", null, 0, "", "EBL+ (Valerion): Reads the white and red, green and blue at 8x, 12x, 16x and 20x dimming with the meter and corrects each laser, so the dimmed white keeps the full-laser white's colour. No LUT is built or changed: only the correction is saved, in the player's settings. Uses the same correction file (.ccss), meter mode and patterns as the chosen LUT's calibration. Greyed out until a 3D LUT calibration has been run (Calibration LUT, Calibrate a projector) and that LUT is chosen. Enter starts: aim the meter, Enter again, about 10 minutes. Deepest dimming goes past 12x only after this has been run."),   // 2.258.0
+                new PRow(S_EBL, "!eblstay", "Stay dark", null, 0, "", "EBL+: how much small bright areas (a lamp, a window, a flash) may lift the laser: Off, Mild, Strong or Max, as for DBLE+. Off: as before. Mild: DBLE 2.0's area rule alone, without the brightest 0.05% half. Strong: and a bright area must be 3x bigger to lift the laser as much. Max: 10x bigger. Darker blacks, but small highlights are shown dimmer. Its own setting, default Off. Its numbers were measured on the TITAN's DBLE+, not on a Valerion. It counts for the frames measured from then on."),   // 2.251.0
+                new PRow(S_EBL, "!eblsmooth", "Smooth deep scenes", null, 0, "", "EBL+: with Lift Per area or AI per area, the deeper the dimming, the more evenly the lift is spread, as for DBLE+: fewer halos and less flicker, some depth and a little more grain in dark areas the cost. Nothing changes up to 2x dimming; the most at the deepest. Off: as before. Mild: dark areas get up to half the lift. Strong: up to three quarters. Its own setting, default Off. Its numbers were measured with the TITAN's rules, not on a Valerion."),   // 2.252.0
+                new PRow(S_EBL, "!eblignsubs", "Ignore subtitles", null, 0, "", "EBL+ and EBL (Valerion): as Ignore subtitles for DBLE+, its own setting: the measurements the dimming goes by leave out the black bars and the bottom 14% of the picture; laser off on black still counts subtitles. The Valerion's own EBL (without EBL+) still measures the whole picture it receives. Default Off."),   // 2.253.0
+                new PRow(S_EBL, "!ebllift", "Lift", null, 0, "", "How EBL+ lifts the picture while the laser is down, as DBLE+'s Lift: Whole picture, Per area or AI per area (faces keep their light, the dark areas' detail is made stronger). Starts at your DBLE+ value."),
+                new PRow(S_EBL, "!eblinfoh", "High values", null, 0, "", "The Valerion's own EBL High values (its DLP_SSI.ini, confirmed in its log): CP ClipPixel, AP Aperture (4 numbers), SP Speed."),   // 2.202.1
+                new PRow(S_EBL, "!eblinfom", "Medium values", null, 0, "", "The Valerion's own EBL Medium values: CP ClipPixel, AP Aperture (4 numbers), SP Speed."),
+                new PRow(S_EBL, "!eblinfol", "Low values", null, 0, "", "The Valerion's own EBL Low values: CP ClipPixel, AP Aperture (4 numbers), SP Speed."),
+                new PRow(S_EBL, "!eblcustom", "Custom EBL", null, 0, "", "Test. On: EBL is set to High and the player sends the values below to the Valerion's laser board instead of High's own, at start, on every change and again every 5 seconds (the projector puts its own back whenever it applies EBL itself). Off: the projector's own values again. What each value does is not known yet; that is what this is for. Needs Laser projector Valerion and its connection."),
+                new PRow(S_EBL, "!eblv0", "ClipPixel", null, 0, "", "Custom EBL: ClipPixel (0 to 30000, steps of 500). Starts at 5000. High 10000, Low and Medium 2000."),
+                new PRow(S_EBL, "!eblv1", "Aperture 1", null, 0, "", "Custom EBL: the first Aperture number (0 to 254, steps of 4). Starts at 16. High and Low 32, Medium 64."),
+                new PRow(S_EBL, "!eblv3", "Aperture 3", null, 0, "", "Custom EBL: the third Aperture number (0 to 254, steps of 4). Starts at 126. 254 at every level."),
+                new PRow(S_EBL, "!eblv5", "Speed", null, 0, "", "Custom EBL: Speed (0 to 16). Starts at 16. High and Medium 4, Low 1."),
+                new PRow(S_EBL, "!eblreset", "Reset to High", null, 0, "", "Custom EBL: Enter puts all six values back to High's."),
+                new PRow(S_TEST, "!chroma", "Chroma test (4:4:4)", null, 0, "", "Test patterns drawn pixel for pixel (not through the video renderer), to check that colour reaches the screen at full resolution (4:4:4) and isn't cut to 4:2:2 or 4:2:0 on the way (Windows' output format, the cable, a processor, the projector). Enter shows them; Left / Right change the pattern; Back or OK closes. Each pattern has a reference beside it showing what 4:2:2 / 4:2:0 would look like. Projectors that shift pixels for 4K can soften 1-pixel lines themselves: then the text pattern is the better guide."),   // 2.151.0
+                new PRow(S_MOTION, "!motion", "Motion test", null, 0, "", "Plays a test clip at the chosen frame rate (Left / Right: 23.976 to 60) through the normal playback path: 24 squares, one lit per frame. Photograph the screen with a 1-2 second exposure: all squares equally bright = every frame shown for the same time; uneven squares = a cadence problem (frame rate not matched, dropped or repeated frames). Tests frame rate matching, frame lock and RIFE 48p."),   // 2.156.0
+                new PRow(S_OUT, "!s3d", "3D films", null, 0, "", "Plays 3D films in 2D: one eye, stretched back to the film's shape. Auto finds side-by-side and top-and-bottom films from the picture in about 2 seconds (films only, not the Video Processor). Off shows the frame as it is."),
                 new PRow(S_MOTION, "!frm", "Match frame rate", null, 0, "", "Switches the graphics card's refresh rate to the film's or the capture source's (23.976, 24, 50, 59.94, 60) and back in the library."),
                 new PRow(S_MOTION, "out.interpolate50", "Interpolate at 50%", null, 0, "", "Frame interpolation at 50 %."),
                 new PRow(S_OUT, "out.swapEffect", "Swap effect", new[] { "Discard", "Flip" }, 0, "", "How frames are handed to Windows."),
@@ -8642,6 +10270,7 @@ namespace ClipGuard
                 new PRow(S_OUT, "out.adjustPresent", "Adjust present time", null, 0, "", "Adjusts when frames are presented."),
                 new PRow(S_OUT, "out.reinitDisplay", "Reinit on display change", null, 0, "", "Rebuilds the output when the display changes."),
                 new PRow(S_TEST, "out.showStats", "Show statistics", null, 0, "", "The renderer's statistics on the picture."),
+                new PRow(S_TEST, "!advbanner", "Advanced banner", null, 0, "", "Adds a row under the info banner (the Home button / F6): the tone curve of the scene playing (measured from the tone mapping, source nits against the nits sent to the projector, with the display white and the film's MaxCLL), and the LUT's measured primaries on the xy chart against BT.2020 and BT.709, with the coverage and whether gamut mapping is on."),   // 2.154.2
                 new PRow(S_GEN, "!expert", "Menu", null, 0, "", "Standard (default) hides the expert rows: HDR exposure, shadow detail, contrast, highlight desat, Prefer DV, Windows HDR; Zion tone mode, shadow, dehaze, gamma, gamma top-up, mid-tone target, highlight, highlight shoulder, chroma normal / fire; Deband and its four rows; RTX Video HDR, deinterlacing, double frame rate, blend deint 4:2:0, texture format, dithering; Pan X / Y; all of Non-Linear Stretch; Wait for VBlank, Adjust present time, Reinit on display change. Expert shows everything. Hidden rows keep their settings."),   // 2.190.0
                 new PRow(S_GEN, "!startin", "Start in", null, 0, "", "What the player opens in: the library, or the capture card's picture (the library is then Back / F4 away)."),
                 new PRow(S_GEN, "!copy", "Copy from Unplugged", null, 0, "", "Replaces these settings with Unplugged's current ones (they were copied once, when the player first started)."),
@@ -8970,12 +10599,12 @@ namespace ClipGuard
         }
 
 #if PLAYER
-        // 1.3.0: chroma test patterns, drawn pixel for pixel full screen on the player's screen.
+        // 2.151.0: chroma test patterns, drawn pixel for pixel full screen on the player's screen.
         // 1: 1-pixel coloured columns (4:2:2 halves colour across: they blur), 2: rows (4:2:0
         // halves it down too), 3: coloured text. Beside each, what 4:2:2 / 4:2:0 would show
         // (BT.709 colour averaged over 2 x 1 / 2 x 2 pixels), and black / white lines for the
         // 1:1 check (grey there: the picture is being scaled, not a chroma problem).
-        // 1.3.0: the chosen LUT's measured primaries on the xy chart (against BT.2020 and BT.709),
+        // 2.154.0: the chosen LUT's measured primaries on the xy chart (against BT.2020 and BT.709),
         // listed, with the coverage. Red = the projector, blue = BT.2020, yellow = BT.709, each
         // with a white outline. Any key closes.
         sealed class GamutView : Form
@@ -9209,8 +10838,6 @@ namespace ClipGuard
                 Host = new Panel();
                 Host.BackColor = Color.Black;
                 Host.Bounds = new Rectangle(0, 0, Math.Max(16, bounds.Width), Math.Max(16, bounds.Height));
-                Host.Dock = DockStyle.Fill;   // 1.4.0: follows the window when it is resized
-                Host.Resize += delegate { if (Engine.Attached) Engine.Cmd("{\"a\":\"resize\"}"); };
                 Controls.Add(Host);
             }
             protected override void OnFormClosing(FormClosingEventArgs e)
@@ -9275,13 +10902,15 @@ namespace ClipGuard
             }
 
             // pos / dur in 100 ns units (-1 when not known).
+            public static string LastStats = "";
             public static string State(out int gen, out long pos, out long dur)
             {
                 gen = -1; pos = -1; dur = -1;
                 byte[] buf = new byte[16384];
                 int n = s3_stats(buf, buf.Length);
                 if (n <= 0) return "";
-                string j = Encoding.UTF8.GetString(buf, 0, n);
+                string j = Encoding.UTF8.GetString(buf, 0, Math.Min(n, buf.Length));   // 2.261.0: never past the buffer, as Stats() above
+                LastStats = j;   // 2.153.0: for the reconnect log line
                 Match g = Regex.Match(j, "\"gen\":(\\d+)");
                 if (g.Success) int.TryParse(g.Groups[1].Value, out gen);
                 Match pm = Regex.Match(j, "\"pos\":(-?\\d+)");
@@ -9349,16 +10978,21 @@ namespace ClipGuard
             Movie m = playing;
             bool lip = lipSync;
             bool fel = false;
+            bool grey = laserGrey;   // 2.244.8
+            laserGrey = false;
             player = null;
             playing = null;
             lipSync = false;
             if (!Visible) { Show(); Activate(); }
-            if (lip || fel)
+#if PLAYER
+            if (grey) PublishView();
+#endif
+            if (lip || fel || grey)
             {
                 scr = SetScreen; tab = TabSettings; navFocus = false;
 #if PLAYER
                 setIdx = fel ? 12 : 1;   // Lip sync test (2.71.0: one row higher); 2.87.1: FEL test clips
-                PicGoRow(fel ? "Test clips" : "Lip sync test");   // 2.183.0: its row on the Settings page
+                PicGoRow(grey ? "Grey laser test" : fel ? "Test clips" : "Lip sync test");   // 2.183.0: its row on the Settings page
 #else
                 setIdx = 2;
 #endif
@@ -9389,7 +11023,7 @@ namespace ClipGuard
                 m.Offset = done ? 0 : pos;
                 if (done) m.ViewCount = Math.Max(1, m.ViewCount);
             }, delegate { RefreshContinue(); Invalidate(); });
-            libNextCheck = DateTime.Now.AddSeconds(5);   // 1.3.0: anything added while the film played
+            libNextCheck = DateTime.Now.AddSeconds(5);   // 2.152.0: anything added while the film played
         }
 
 #if !PLAYER
@@ -9461,21 +11095,23 @@ namespace ClipGuard
         Point lastMouse = new Point(-1, -1);
         DateTime mouseQuietUntil = DateTime.MinValue;
 
+        float hitDy;
         void Hit(RectangleF r, Action select)
         {
             if (DialogOpen()) return;   // a dialog over the page has the mouse
+            r.Y -= hitDy;   // 2.99.0: the details screen scrolls
             hits.Add(new HitZone { R = r, Select = select });
         }
 
         bool DialogOpen()
         {
 #if PLAYER
-            if (calState != 0 || aboutOn || geoEdit) return true;
+            if (calState != 0 || aboutOn || greetOn || geoEdit) return true;
 #endif
             return learning;
         }
 
-        // 0.9.5: with an anamorphic lens the player's own screens are drawn squeezed sideways
+        // 2.105.1: with an anamorphic lens the player's own screens are drawn squeezed sideways
         // by its factor (centred), so through the lens they come out the right shape.
         float LensSqueeze()
         {
@@ -9514,7 +11150,7 @@ namespace ClipGuard
         {
             base.OnMouseClick(e);
 #if PLAYER
-            if (SsInput()) return;   // 1.18.0: this click only ends the screensaver
+            if (SsInput()) return;   // 2.249.0: this click only ends the screensaver
 #endif
             if (e.Button == MouseButtons.Right) { OnKey(Keys.Escape); Invalidate(); return; }
             if (e.Button != MouseButtons.Left) return;
@@ -9546,7 +11182,7 @@ namespace ClipGuard
         {
             base.OnMouseWheel(e);
 #if PLAYER
-            if (SsInput()) return;   // 1.18.0
+            if (SsInput()) return;   // 2.249.0
 #endif
             int n = Math.Max(1, Math.Abs(e.Delta) / 120);
             Keys k = e.Delta > 0 ? Keys.Up : Keys.Down;
@@ -9598,7 +11234,7 @@ namespace ClipGuard
                 mouseMoved = DateTime.Now;
 #if PLAYER
                 ssOurInput = DateTime.Now;
-                if (ssOn) SsWake();   // 1.18.0: a mouse move ends the screensaver
+                if (ssOn) SsWake();   // 2.249.0: a mouse move ends the screensaver
 #endif
                 if (cursorHidden) { Cursor.Show(); cursorHidden = false; }
 #if PLAYER
@@ -9614,12 +11250,12 @@ namespace ClipGuard
                 if (r && !mouseR) PlayerKey(Keys.Escape, false, false);
             }
             mouseL = l; mouseR = r;
-            SsTick();   // 1.18.0
+            SsTick();
 #endif
         }
 
 #if PLAYER
-        // ---- 1.18.0: screensaver ------------------------------------------------------------
+        // ---- 2.249.0: screensaver ------------------------------------------------------------
         // After 3 minutes with no key, remote button or mouse input, on the menus only (never
         // while a film plays, the capture card runs, or a test / dialog is up), a random film's
         // backdrop from the Plex library fills the screen, a new one every 30 s. Any key, click
@@ -9646,9 +11282,6 @@ namespace ClipGuard
         {
             if (closing || learning || capturing || player != null || playing != null) return false;
             if (calState != 0 || geoEdit) return false;
-#if TEST && !PUBLIC
-            if (t48State != 0 || tcState != 0) return false;
-#endif
             if (scr == Screen2.Busy || scr == Screen2.SignIn || scr == Screen2.Starting) return false;
             return OursInFront();
         }
@@ -9746,7 +11379,7 @@ namespace ClipGuard
 #if PLAYER
             // 2.108.0: with screen geometry on, drawn whole off screen, then bent to the screen
             int[] gp = GeoPts();
-            int[] cp = CaPts();   // 1.5.0
+            int[] cp = CaPts();   // 2.157.4
             if ((gp != null || cp != null) && ClientSize.Width > 16 && ClientSize.Height > 16)
             {
                 try
@@ -9777,12 +11410,12 @@ namespace ClipGuard
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;   // 2.174.0: smooth, not snapped to the pixel grid (was AntiAliasGridFit)
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             float sx = ClientSize.Width / 1920f, sy = ClientSize.Height / 1080f, sc = Math.Min(sx, sy);
-            float scx = sc / LensSqueeze();   // 0.9.5
+            float scx = sc / LensSqueeze();   // 2.105.1
             g.TranslateTransform((ClientSize.Width - 1920 * scx) / 2, (ClientSize.Height - 1080 * sc) / 2);
             g.ScaleTransform(scx, sc);
             hits.Clear();   // 0.9.2: the mouse targets, as drawn
 #if PLAYER
-            if (ssOn && ssCur != null) { try { DrawFit(g, ssCur, new RectangleF(0, 0, 1920, 1080)); } catch (Exception) { } return; }   // 1.18.0: screensaver
+            if (ssOn && ssCur != null) { try { DrawFit(g, ssCur, new RectangleF(0, 0, 1920, 1080)); } catch (Exception) { } return; }   // 2.249.0: screensaver
 #endif
             try
             {
@@ -9814,7 +11447,8 @@ namespace ClipGuard
 #if PLAYER
                 if (calState != 0) DrawCalDlg(g);
                 if (aboutOn) DrawAbout(g);   // 2.89.1
-                if (geoEdit) DrawGeoEdit(g);   // 0.9.5
+                if (greetOn) DrawGreet(g);   // 2.100.0
+                if (geoEdit) DrawGeoEdit(g);   // 2.105.0
 #endif
             }
             catch (Exception) { }
@@ -9878,7 +11512,7 @@ namespace ClipGuard
             using (Matrix mt = g.Transform) { s = Math.Abs(mt.Elements[0]); sy = Math.Abs(mt.Elements[3]); }
             if (s <= 0) s = 1;
             if (sy <= 0) sy = s;
-            int w = Math.Max(1, (int)Math.Round(r.Width * s)), h = Math.Max(1, (int)Math.Round(r.Height * sy));   // 0.9.5: x and y apart (the lens squeeze)
+            int w = Math.Max(1, (int)Math.Round(r.Width * s)), h = Math.Max(1, (int)Math.Round(r.Height * sy));   // 2.105.1: x and y apart (the lens squeeze)
             Bitmap b;
             try { b = Scaled(src, w, h, dim, dimC); }
             catch (Exception) { g.DrawImage(src, r); return; }   // e.g. out of memory: draw it the old way
@@ -9979,6 +11613,125 @@ namespace ClipGuard
             using (GraphicsPath p = RoundRect(new RectangleF(r.X - 3, r.Y - 3, r.Width + 6, r.Height + 6), 12)) using (Pen y = new Pen(Yellow, 4)) g.DrawPath(y, p);
         }
 
+#if PLAYER
+        static readonly Color NavBlue = Color.FromArgb(92, 155, 255), NavCyan = Color.FromArgb(56, 214, 224), NavIdle = Color.FromArgb(143, 152, 170);
+        static void NavShield(Graphics g, float x, float y, float size)
+        {
+            float k = size / 48f;
+            Func<float, float, PointF> P = (px, py) => new PointF(x + px * k, y + py * k);
+            using (GraphicsPath sh = new GraphicsPath())
+            {
+                sh.AddLine(P(24, 3), P(42, 9)); sh.AddLine(P(42, 9), P(42, 23));
+                sh.AddBezier(P(42, 23), P(42, 34), P(34, 41), P(24, 45));
+                sh.AddBezier(P(24, 45), P(14, 41), P(6, 34), P(6, 23));
+                sh.AddLine(P(6, 23), P(6, 9)); sh.CloseFigure();
+                using (LinearGradientBrush lb = new LinearGradientBrush(P(0, 0), P(48, 48), NavBlue, NavCyan)) g.FillPath(lb, sh);
+            }
+            using (Pen ln = new Pen(Color.FromArgb(11, 16, 32), 3.2f * k) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+                g.DrawLines(ln, new PointF[] { P(11, 31), P(17, 22), P(21, 27), P(26, 14), P(30, 14), P(33, 22), P(37, 18) });
+            using (Pen cl = new Pen(Color.White, 3.2f * k) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(cl, P(24.2f, 14), P(31.8f, 14));
+        }
+        static void NavIcon(Graphics g, string name, float x, float y, float size, Color c)
+        {
+            float k = size / 24f;
+            Func<float, float, PointF> P = (px, py) => new PointF(x + px * k, y + py * k);
+            using (Pen p = new Pen(c, 2.1f * k) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+            {
+                if (name == "Home")
+                {
+                    g.DrawLines(p, new PointF[] { P(3, 11), P(12, 4), P(21, 11) });
+                    g.DrawLines(p, new PointF[] { P(5, 10), P(5, 20), P(10, 20), P(10, 14), P(14, 14), P(14, 20), P(19, 20), P(19, 10) });
+                }
+                else if (name == "Movies")
+                {
+                    using (GraphicsPath r = RoundRect(new RectangleF(x + 3 * k, y + 4 * k, 18 * k, 16 * k), 2 * k)) g.DrawPath(p, r);
+                    g.DrawLine(p, P(7, 4), P(7, 20)); g.DrawLine(p, P(17, 4), P(17, 20));
+                    foreach (float yy in new float[] { 8, 12, 16 }) { g.DrawLine(p, P(3, yy), P(7, yy)); g.DrawLine(p, P(17, yy), P(21, yy)); }
+                }
+                else if (name == "TV Shows")
+                {
+                    using (GraphicsPath r = RoundRect(new RectangleF(x + 3 * k, y + 6 * k, 18 * k, 12 * k), 2 * k)) g.DrawPath(p, r);
+                    g.DrawLine(p, P(8, 21), P(16, 21)); g.DrawLine(p, P(12, 18), P(12, 21));
+                    g.DrawLines(p, new PointF[] { P(9, 2), P(12, 6), P(15, 2) });
+                }
+                else if (name == "Settings")
+                {
+                    g.DrawEllipse(p, x + 9 * k, y + 9 * k, 6 * k, 6 * k);
+                    g.DrawEllipse(p, x + 5.5f * k, y + 5.5f * k, 13 * k, 13 * k);
+                    using (Pen t = new Pen(c, 3.2f * k) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                        for (int i = 0; i < 8; i++)
+                        {
+                            double a = i * Math.PI / 4;
+                            float cx = (float)Math.Cos(a), sy = (float)Math.Sin(a);
+                            g.DrawLine(t, P(12 + 6.6f * cx, 12 + 6.6f * sy), P(12 + 9.4f * cx, 12 + 9.4f * sy));
+                        }
+                }
+                else if (name == "Video Processor")
+                {
+                    using (GraphicsPath r = RoundRect(new RectangleF(x + 3 * k, y + 5 * k, 18 * k, 13 * k), 2 * k)) g.DrawPath(p, r);
+                    g.DrawLine(p, P(8, 21), P(16, 21));
+                    g.DrawLine(p, P(7, 11.5f), P(15, 11.5f));
+                    g.DrawLines(p, new PointF[] { P(12, 8.5f), P(15, 11.5f), P(12, 14.5f) });
+                }
+                else if (name == "Power")
+                {
+                    g.DrawLine(p, P(12, 3), P(12, 12));
+                    g.DrawArc(p, x + 4 * k, y + 5 * k, 16 * k, 16 * k, -50, 280);
+                }
+            }
+        }
+        void DrawNav(Graphics g)
+        {
+            SmoothingMode sm0 = g.SmoothingMode; TextRenderingHint th0 = g.TextRenderingHint;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            const float barH = 112;
+            using (LinearGradientBrush bb = new LinearGradientBrush(new RectangleF(0, 0, 1920, barH + 1), Color.FromArgb(21, 26, 38), Color.FromArgb(14, 17, 25), LinearGradientMode.Vertical))
+                g.FillRectangle(bb, 0, 0, 1920, barH);
+            using (SolidBrush lb = new SolidBrush(Color.FromArgb(45, 95, 184))) g.FillRectangle(lb, 0, barH - 2, 1920, 2);
+            // the logo and the name
+            NavShield(g, 96, 24, 62);
+            string word = AppName.EndsWith(" Media Player") ? AppName.Substring(0, AppName.Length - 13) : AppName;
+            Font wf = FontC(42, true);
+            SizeF ws = g.MeasureString(word, wf);
+            using (LinearGradientBrush gb = new LinearGradientBrush(new RectangleF(170, 18, ws.Width, 50), Color.FromArgb(127, 176, 255), NavCyan, LinearGradientMode.Horizontal))
+                g.DrawString(word, wf, gb, 170, 16);
+            float mx = 174, mw = 0;
+            using (Font mf = F(17, false)) using (SolidBrush mb = new SolidBrush(Color.FromArgb(155, 164, 180)))
+                foreach (char ch in "MEDIA PLAYER")
+                {
+                    string cs = ch.ToString();
+                    g.DrawString(cs, mf, mb, mx, 68);
+                    mx += (ch == ' ' ? 6 : g.MeasureString(cs, mf, 100, StringFormat.GenericTypographic).Width) + 6.5f;
+                }
+            mw = Math.Max(ws.Width, mx - 170);
+            // the tabs
+            float x = 170 + mw + 60;
+            using (Font f = F(22, true))
+            using (StringFormat cf = new StringFormat { Alignment = StringAlignment.Center })
+                for (int i = 0; i < TabNames.Length; i++)
+                {
+                    float lw = g.MeasureString(TabNames[i], f).Width;
+                    float w = Math.Max(lw, 36) + 52;
+                    bool on = i == tab;
+                    Color c = on ? Color.White : NavIdle;
+                    NavIcon(g, TabNames[i], x + w / 2 - 17, 20, 34, c);
+                    using (SolidBrush b = new SolidBrush(c)) g.DrawString(TabNames[i], f, b, new RectangleF(x, 58, w, 32), cf);
+                    if (on) NavUnderline(g, x + 18, w - 36, barH);
+                    { int ii = i; Hit(new RectangleF(x, 12, w, 88), delegate { navFocus = true; if (tab != ii) { tab = ii; scr = TabScreen(tab); } }); }
+                    if (navFocus && on) Focus(g, new RectangleF(x + 4, 14, w - 8, 80));
+                    x += w;
+                }
+            g.SmoothingMode = sm0; g.TextRenderingHint = th0;
+            Txt(g, "Arrows: move    Enter: open    Esc: back    F4: Video Processor", 18, false, Grey, 96, 1036);
+        }
+        static void NavUnderline(Graphics g, float x, float w, float barH)
+        {
+            for (int j = 4; j >= 1; j--)   // the glow
+                using (SolidBrush gb = new SolidBrush(Color.FromArgb(22, NavBlue)))
+                using (GraphicsPath gp = RoundRect(new RectangleF(x - j * 3, barH - 12 - j * 3, w + j * 6, 4 + j * 6), 2 + j * 3)) g.FillPath(gb, gp);
+            using (SolidBrush ub = new SolidBrush(NavBlue)) using (GraphicsPath up = RoundRect(new RectangleF(x, barH - 12, w, 4), 2)) g.FillPath(ub, up);
+        }
+#else
         void DrawNav(Graphics g)
         {
             Txt(g, AppName, 30, true, Color.White, 96, 40);
@@ -9996,11 +11749,12 @@ namespace ClipGuard
                 }
             Txt(g, "Arrows: move    Enter: open    Esc: back    F4: Video Processor", 18, false, Grey, 96, 1036);
         }
+#endif
 
-        // 1.2.0: depth on the covers: a soft shadow under each; the chosen one comes forward (6%
-        // bigger, growing upwards so its title stays clear, with a deeper shadow and a soft glow);
-        // the others step back a little (dimmed) while one in the same row or grid is chosen;
-        // rounded corners and a faint light along the top edge, as if lit from above.
+        // 2.131.0: depth on the covers: a soft shadow under each; the chosen one comes forward
+        // (6% bigger, growing upwards so its title stays clear, with a deeper shadow and a soft
+        // glow); the others step back a little (dimmed) while one in the same row or grid is
+        // chosen; rounded corners and a faint light along the top edge, as if lit from above.
         void Poster(Graphics g, Movie m, int idx, float x, float y, float w, float h, bool sel, bool dimmed = false)
         {
             if (sel) { x -= w * 0.03f; y -= h * 0.06f; w *= 1.06f; h *= 1.06f; }
@@ -10023,7 +11777,7 @@ namespace ClipGuard
                 using (SolidBrush b = new SolidBrush(Dim)) g.FillRectangle(b, x, y + h - 6, w, 6);
                 using (SolidBrush b = new SolidBrush(Yellow)) g.FillRectangle(b, x, y + h - 6, w * Math.Min(1f, (float)m.Offset / m.Duration), 6);
             }
-            if (w < 330) { float yb = ResBadge(g, m.Res, x + w - 7, y + 7); HdrTag(g, m, x + w - 7, yb + 4); }   // 2.88.0; 2.89.0: and the HDR tag
+            if (w < 330) { float yb = ResBadge(g, m.Res, x + w - 7, y + 7); yb = HdrTag(g, m, x + w - 7, yb + 4); if (IsHfr(m)) GoldTag(g, "HFR", FpsText(m.Fps), x + w - 7, yb + 4); }   // 2.139.0: and HFR   // 2.88.0; 2.89.0: and the HDR tag
             using (LinearGradientBrush lb = new LinearGradientBrush(new RectangleF(x, y, w, h * 0.22f + 1), Color.FromArgb(46, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), LinearGradientMode.Vertical))
                 g.FillRectangle(lb, x, y, w, h * 0.22f);
             if (dimmed) using (SolidBrush b = new SolidBrush(Color.FromArgb(70, 0, 0, 0))) g.FillRectangle(b, r);
@@ -10042,8 +11796,8 @@ namespace ClipGuard
             g.SmoothingMode = sm;
         }
 
-        // 1.2.0: a soft shadow (or glow) around a cover: rounded rectangles growing outwards, each
-        // faint, so the middle builds up and the edge fades.
+        // 2.131.0: a soft shadow (or glow) around a cover: rounded rectangles growing outwards,
+        // each faint, so the middle builds up and the edge fades.
         static void SoftShadow(Graphics g, RectangleF r, int layers, float step, int alpha, float dropY, Color c)
         {
             SmoothingMode sm = g.SmoothingMode;
@@ -10051,10 +11805,10 @@ namespace ClipGuard
             using (SolidBrush b = new SolidBrush(Color.FromArgb(alpha, c)))
                 for (int i = layers; i >= 1; i--)
                 {
-                    RectangleF sr = r;
-                    sr.Offset(0, dropY);
-                    sr.Inflate(i * step, i * step);
-                    using (GraphicsPath p = RoundRect(sr, Math.Max(6f, r.Width * 0.035f) + i * step)) g.FillPath(b, p);
+                    RectangleF s = r;
+                    s.Offset(0, dropY);
+                    s.Inflate(i * step, i * step);
+                    using (GraphicsPath p = RoundRect(s, Math.Max(6f, r.Width * 0.035f) + i * step)) g.FillPath(b, p);
                 }
             g.SmoothingMode = sm;
         }
@@ -10110,6 +11864,7 @@ namespace ClipGuard
                     Movie h;
                     if (m == null || m.Srv == null || m.Hdr.Length > 0 || !have.TryGetValue(m.Srv.Id + ":" + m.Key, out h)) continue;
                     m.Hdr = h.Hdr; m.Dovi = h.Dovi;
+                    if (m.Fps <= 0) m.Fps = h.Fps;   // 2.139.0
                     if (m.Res.Length == 0) m.Res = h.Res;
                     if (m.Audio.Length == 0) m.Audio = h.Audio;
                 }
@@ -10214,17 +11969,32 @@ namespace ClipGuard
 
         // The tag under the resolution badge: DV with its profile (and FEL / MEL once known),
         // HDR10, HLG; nothing for SDR. Public: HDR for Dolby Vision and HDR10.
-        static void HdrTag(Graphics g, Movie m, float right, float top)
+        static float HdrTag(Graphics g, Movie m, float right, float top)
         {
             string t = "", chip = "";
             if (m.Hdr == "Dolby Vision")
             {
-                t = "HDR";
+                t = "DV";
+                string prof = m.Dovi.Length > 0 ? m.Dovi.Split('.')[0] : "";
+                chip = prof.Length > 0 ? "P" + prof : "";
+                string el = prof == "7" ? DvElOf(m) : "";
+                if (el.Length > 0) chip += " " + el;
             }
             else if (m.Hdr == "HDR10") t =
                 "HDR";
             else if (m.Hdr == "HLG") t = "HLG";
-            if (t.Length == 0) return;
+            if (t.Length == 0) return top - 4;
+            return GoldTag(g, t, chip, right, top);
+        }
+
+        // 2.139.0: high frame rate: above 30 frames a second (48, 60, 120)
+        static bool IsHfr(Movie m) { return m.Fps > 30.5; }
+        static string FpsText(double fps) { return Math.Round(fps).ToString(CultureInfo.InvariantCulture); }
+
+        // The gold tag (2.89.0's HDR tag): gold name on black in a white outline, an optional gold chip;
+        // returns its bottom edge.
+        static float GoldTag(Graphics g, string t, string chip, float right, float top)
+        {
             SmoothingMode sm = g.SmoothingMode;
             TextRenderingHint th = g.TextRenderingHint;
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -10270,6 +12040,7 @@ namespace ClipGuard
             }
             g.SmoothingMode = sm;
             g.TextRenderingHint = th;
+            return top + 18;
         }
 
         // 2.88.9: a small gold badge: gold frame, gold numerals on a black panel, the name
@@ -10347,7 +12118,7 @@ namespace ClipGuard
             int col = Math.Min(homeCol[row], Math.Max(0, l.Count - 1));
             if (col < homeScroll[row]) homeScroll[row] = col;
             if (col >= homeScroll[row] + vis) homeScroll[row] = col - vis + 1;
-            bool chosen = active && !navFocus;   // 1.2.0: a cover in this row is chosen: the others step back, it is drawn last (on top)
+            bool chosen = active && !navFocus;   // 2.131.0: a cover in this row is chosen: the others step back, it is drawn last (on top)
             float selX = 0;
             for (int i = homeScroll[row], k = 0; i < l.Count && k < vis; i++, k++)
             {
@@ -10549,7 +12320,7 @@ namespace ClipGuard
             if (r < gridScroll) gridScroll = r;
             if (r >= gridScroll + rows) gridScroll = r - rows + 1;
             if (movies.Count == 0) { Txt(g, scr == Screen2.Shows ? "No TV shows found." : "No movies found.", 24, false, Grey, 96, top); return; }
-            bool chosen = !navFocus && !azFocus;   // 1.2.0: the others step back; the chosen cover is drawn last (on top)
+            bool chosen = !navFocus && !azFocus;   // 2.131.0: the others step back; the chosen cover is drawn last (on top)
             float selX = -1, selY = 0;
             for (int i = gridScroll * Cols; i < movies.Count && i < (gridScroll + rows + 1) * Cols; i++)
             {
@@ -10571,23 +12342,203 @@ namespace ClipGuard
             Txt(g, string.Format(CultureInfo.InvariantCulture, "{0}   \u00b7   {1} of {2}   (OK on the tab: sort)", SortLabel(), gridIdx + 1, movies.Count), 18, false, Grey, 1240, 1036);   // 2.86.1
         }
 
+        // 2.98.0: ratings as small badges (colour-blind friendly: red / blue / yellow, white outlines).
+        static readonly Color ScRed = Color.FromArgb(220, 40, 40), ScBlue = Color.FromArgb(40, 110, 230), ScYellow = Color.FromArgb(240, 200, 30);
+        void DrawScores(Graphics g, Movie m, float x, float y)
+        {
+            using (Font f = F(20, true)) using (Font sf = F(15, true))
+            using (Pen w = new Pen(Color.White, 2))
+            using (SolidBrush wb = new SolidBrush(Color.White))
+                foreach (Score s in m.Scores)
+                {
+                    float iw = 30;
+                    if (s.Kind == "rt" || s.Kind == "rta")
+                    {
+                        // critics: a round mark, red when fresh, blue when rotten; audience: a tub, yellow when upright, blue when spilled
+                        Color c = s.Kind == "rt" ? (s.Good ? ScRed : ScBlue) : (s.Good ? ScYellow : ScBlue);
+                        using (SolidBrush cb = new SolidBrush(c))
+                        {
+                            if (s.Kind == "rt") { g.FillEllipse(cb, x, y + 4, 28, 28); g.DrawEllipse(w, x, y + 4, 28, 28); }
+                            else
+                            {
+                                PointF[] tub = { new PointF(x + 2, y + 6), new PointF(x + 26, y + 6), new PointF(x + 21, y + 33), new PointF(x + 7, y + 33) };
+                                g.FillPolygon(cb, tub); g.DrawPolygon(w, tub);
+                            }
+                        }
+                        string lab = s.Kind == "rt" ? "Critics" : "Audience";
+                        g.DrawString(lab, sf, wb, x + iw + 6, y - 4);
+                        g.DrawString(s.Text, f, wb, x + iw + 6, y + 12);
+                        x += iw + 6 + Math.Max(g.MeasureString(lab, sf).Width, g.MeasureString(s.Text, f).Width) + 26;
+                    }
+                    else
+                    {
+                        string tag = s.Kind == "imdb" ? "IMDb" : "TMDB";
+                        SizeF ts = g.MeasureString(tag, sf);
+                        RectangleF r = new RectangleF(x, y + 6, ts.Width + 12, 26);
+                        using (SolidBrush cb = new SolidBrush(s.Kind == "imdb" ? ScYellow : ScBlue)) g.FillRectangle(cb, r);
+                        g.DrawRectangle(w, r.X, r.Y, r.Width, r.Height);
+                        using (SolidBrush tb = new SolidBrush(s.Kind == "imdb" ? Color.Black : Color.White)) g.DrawString(tag, sf, tb, x + 6, y + 9);
+                        g.DrawString(s.Text, f, wb, r.Right + 8, y + 4);
+                        x = r.Right + 8 + g.MeasureString(s.Text, f).Width + 26;
+                    }
+                }
+        }
+
+        // 2.98.0: director / writers, then the version's sound and subtitles.
+        void DrawCredits(Graphics g, Movie m, float x)
+        {
+            List<string> c = new List<string>();
+            if (m.Directors.Length > 0) c.Add("Directed by " + m.Directors);
+            if (m.Writers.Length > 0) c.Add("Written by " + m.Writers);
+            float y = 474;
+            if (c.Count > 0) { TextBox(g, string.Join("    ·    ", c.ToArray()), 21, false, Color.White, new RectangleF(x, y, 1300, 30)); y += 34; }
+            Ver v = m.Versions.Count > 0 ? m.Versions[Math.Min(m.VerIdx, m.Versions.Count - 1)] : null;
+            if (v == null) return;
+            if (v.Audios.Count > 0)
+            {
+                PStream a = v.Audios.Find(delegate(PStream p) { return p.Selected; }) ?? v.Audios[0];
+                string s = a.Name + (v.Audios.Count > 1 ? "    +" + (v.Audios.Count - 1).ToString(CultureInfo.InvariantCulture) + " more" : "");
+                Txt(g, "Audio", 21, true, Grey, x, y);
+                TextBox(g, s, 21, false, Color.White, new RectangleF(x + 130, y, 1170, 30));
+                y += 32;
+            }
+        }
+
+        // 2.99.0: the version's bitrate and file size, as a badge
+        static string FileBadge(Movie m)
+        {
+            Ver v = m.Versions.Count > 0 ? m.Versions[Math.Min(m.VerIdx, m.Versions.Count - 1)] : null;
+            if (v == null) return "";
+            List<string> p = new List<string>();
+            if (v.Bitrate > 0) p.Add((v.Bitrate / 1000.0).ToString("0", CultureInfo.InvariantCulture) + " Mbps");
+            if (v.Size > 0) p.Add((v.Size / 1073741824.0).ToString("0.0", CultureInfo.InvariantCulture) + " GB");
+            return string.Join("  \u00b7  ", p.ToArray());
+        }
+
+        static int RowStart(int sel, int count, int visible) { return Math.Max(0, Math.Min(sel - visible / 2, count - visible)); }
+
+        // 2.99.0: chapter thumbnails; Enter plays from that chapter.
+        void DrawChapters(Graphics g, Movie m, float y)
+        {
+            if (m.Chapters.Count == 0) return;
+            Txt(g, "Chapters", 26, true, Color.White, 96, y);
+            const float W = 300, H = 169, step = 346;
+            int vis = 5, first = RowStart(detChap, m.Chapters.Count, vis);
+            for (int i = first; i < m.Chapters.Count && i < first + vis; i++)
+            {
+                Chap c = m.Chapters[i];
+                RectangleF r = new RectangleF(96 + (i - first) * step, y + 42, W, H);
+                Image im = c.Thumb.Length > 0 ? Img(m, c.Thumb, 600, 338) : null;
+                if (im != null) DrawFit(g, im, r);
+                else using (SolidBrush b = new SolidBrush(Dim)) g.FillRectangle(b, r);
+                string t = (i + 1).ToString(CultureInfo.InvariantCulture) + "  " + (c.Title.Length > 0 && !c.Title.StartsWith("Chapter", StringComparison.OrdinalIgnoreCase) ? c.Title : Clock(c.Start));
+                TextBox(g, t, 18, true, Color.White, new RectangleF(r.X, r.Bottom + 8, W, 26));
+                { int ii = i; Hit(r, delegate { detOnVersion = false; detLow = 2; detChap = ii; }); }
+                if (detLow == 2 && i == detChap) Focus(g, r);
+            }
+        }
+
+        // 2.99.0: More like this: posters; Enter opens that film.
+        void DrawSimilar(Graphics g, Movie m, float y)
+        {
+            if (m.Similar == null || m.Similar.Count == 0) return;
+            Txt(g, "More like this", 26, true, Color.White, 96, y);
+            const float W = 180, H = 270, step = 214;
+            int vis = 8, first = RowStart(detSim, m.Similar.Count, vis);
+            bool chosen = detLow == 3;   // 2.131.0
+            for (int i = first; i < m.Similar.Count && i < first + vis; i++)
+            {
+                float px = 96 + (i - first) * step;
+                if (!(chosen && i == detSim)) Poster(g, m.Similar[i], i, px, y + 42, W, H, false, chosen);
+                { int ii = i; Hit(new RectangleF(px, y + 42, W, H), delegate { detOnVersion = false; detLow = 3; detSim = ii; }); }
+            }
+            if (chosen && detSim >= first && detSim < first + vis && detSim < m.Similar.Count)
+                Poster(g, m.Similar[detSim], detSim, 96 + (detSim - first) * step, y + 42, W, H, true);
+        }
+
+        // 2.98.0: up to eight cast members: round photo, name, character.
+        void DrawCast(Graphics g, Movie m, float x, float y)
+        {
+            if (m.Cast.Count == 0) return;
+            const float D = 100, step = 162;
+            using (StringFormat cf = new StringFormat())
+            using (Pen w = new Pen(Color.White, 2))
+            {
+                cf.Alignment = StringAlignment.Center;
+                cf.Trimming = StringTrimming.EllipsisCharacter;
+                cf.FormatFlags = StringFormatFlags.NoWrap;
+                for (int i = 0; i < m.Cast.Count && i < 8; i++)
+                {
+                    CastM c = m.Cast[i];
+                    float cx = x + i * step + (step - D) / 2;
+                    RectangleF r = new RectangleF(cx, y, D, D);
+                    Image im = c.Thumb.Length > 0 ? Img(m, c.Thumb, 200, 200) : null;
+                    if (im != null)
+                    {
+                        using (GraphicsPath gp = new GraphicsPath())
+                        {
+                            gp.AddEllipse(r);
+                            GraphicsState st = g.Save();
+                            g.SetClip(gp);
+                            float s = Math.Max(D / im.Width, D / im.Height);
+                            DrawFit(g, im, new RectangleF(cx + (D - im.Width * s) / 2, y + (D - im.Height * s) / 4, im.Width * s, im.Height * s));
+                            g.Restore(st);
+                        }
+                    }
+                    else
+                    {
+                        using (SolidBrush b = new SolidBrush(Dim)) g.FillEllipse(b, r);
+                        string ini = "";
+                        foreach (string p in c.Name.Split(' ')) if (p.Length > 0 && ini.Length < 2) ini += char.ToUpperInvariant(p[0]);
+                        using (Font f = F(30, true)) using (SolidBrush b = new SolidBrush(Grey))
+                        using (StringFormat mf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                            g.DrawString(ini, f, b, r, mf);
+                    }
+                    g.DrawEllipse(w, r);
+                    RectangleF nr = new RectangleF(x + i * step + 4, y + D + 8, step - 8, 26);
+                    using (Font f = F(18, true)) using (SolidBrush b = new SolidBrush(Color.White)) g.DrawString(c.Name, f, b, nr, cf);
+                    if (c.Role.Length > 0)
+                        using (Font f = F(16, false)) using (SolidBrush b = new SolidBrush(Grey))
+                            g.DrawString(c.Role, f, b, new RectangleF(nr.X, nr.Y + 26, nr.Width, 24), cf);
+                }
+            }
+        }
+
         void DrawDetails(Graphics g)
         {
             Movie m = det;
             Image art = Img(m, m.Art, 1920, 1080);
-            if (art != null) DrawFit(g, art, new RectangleF(0, 0, 1920, 1080), 200, Bg);   // 0.9.4
+            if (art != null) DrawFit(g, art, new RectangleF(0, 0, 1920, 1080), 200, Bg);   // 2.104.0
+            // 2.99.0: rows below the cast scroll into view
+            float castY = m.Versions.Count > 1 ? 846 : 760;
+            float chapY = (m.Cast.Count > 0 ? castY + 160 : castY - 20) + 34;
+            float simY = chapY + (m.Chapters.Count > 0 ? 286 : 0);
+            float want = detLow == 2 ? chapY + 280 - 1010 : (detLow == 3 ? simY + 340 - 1010 : 0);
+            detScroll = Math.Max(0, want);
+            g.TranslateTransform(0, -detScroll);
+            hitDy = detScroll;
             Poster(g, m, 0, 96, 140, 360, 540, false);
             float x = 520;
-            TextBox(g, m.Title, 56, true, Color.White, new RectangleF(x, 140, 1300, 80));
+            // 2.98.0: the film's own title logo when Plex has one
+            Image logo = m.Logo.Length > 0 ? Img(m, m.Logo, 1400, 320) : null;
+            if (logo != null && logo.Width > 0 && logo.Height > 0)
+            {
+                float sc = Math.Min(700f / logo.Width, 110f / logo.Height);
+                float lw = logo.Width * sc, lh = logo.Height * sc;
+                DrawFit(g, logo, new RectangleF(x, 216 - lh, lw, lh));
+            }
+            else TextBox(g, m.Title, 56, true, Color.White, new RectangleF(x, 140, 1300, 80));
             List<string> meta = new List<string>();
             if (m.Type == "episode") meta.Add(m.ShowTitle + "  " + m.Code);   // 2.68.0
             if (m.Year > 0 && m.Type != "episode") meta.Add(m.Year.ToString(CultureInfo.InvariantCulture));
             if (m.Duration > 0) meta.Add(DurText(m.Duration));
             if (m.Rating.Length > 0) meta.Add(m.Rating);
-            Txt(g, string.Join("  ·  ", meta.ToArray()), 24, false, Grey, x, 228);
+            if (m.Genres.Length > 0) meta.Add(m.Genres);   // 2.99.0
+            if (m.Studio.Length > 0) meta.Add(m.Studio);
+            TextBox(g, string.Join("  ·  ", meta.ToArray()), 24, false, Grey, new RectangleF(x, 228, 1300, 34));
             float bx = x;
             using (Font f = F(18, true))
-                foreach (string b in new[] { m.Res, m.Hdr, m.Audio })
+                foreach (string b in new[] { m.Res, m.Hdr, IsHfr(m) ? "HFR " + FpsText(m.Fps) : null, m.Audio, FileBadge(m) })   // 2.139.0: HFR
                 {
                     if (string.IsNullOrEmpty(b)) continue;
                     SizeF sz = g.MeasureString(b, f);
@@ -10595,7 +12546,9 @@ namespace ClipGuard
                     using (SolidBrush br = new SolidBrush(Color.White)) g.DrawString(b, f, br, bx + 12, 282);
                     bx += sz.Width + 40;
                 }
-            TextBox(g, m.Summary, 24, false, Color.FromArgb(213, 216, 222), new RectangleF(x, 340, 1300, 230));
+            if (m.Scores.Count > 0) DrawScores(g, m, bx + (bx > x ? 12 : 0), 276);
+            TextBox(g, m.Summary, 24, false, Color.FromArgb(213, 216, 222), new RectangleF(x, 336, 1300, 128));
+            DrawCredits(g, m, x);
             List<string> btns = DetailButtons();
             float px = x;
             using (Font f = F(26, true))
@@ -10626,8 +12579,15 @@ namespace ClipGuard
                 Hit(r, delegate { detOnVersion = true; });
                 if (detOnVersion) Focus(g, r);
             }
-            Txt(g, m.Versions.Count > 1 ? "Left / Right: choose    Down: version    Enter: select    Backspace: back"
-                                        : "Left / Right: choose    Enter: select    Backspace: back", 18, false, Grey, 96, 1036);
+#if PLAYER
+            if (!(nextAt != DateTime.MaxValue && det == nextEp))
+#endif
+                DrawCast(g, m, x, castY);
+            DrawChapters(g, m, chapY);
+            DrawSimilar(g, m, simY);
+            g.TranslateTransform(0, detScroll);   // 2.244.7: only the scroll undone (was everything: what is drawn after this was half size, top left, at 4K)
+            hitDy = 0;
+            // 2.100.0: no key-hint line here
 #if PLAYER
             if (nextAt != DateTime.MaxValue && det == nextEp)
             {
@@ -10677,16 +12637,18 @@ namespace ClipGuard
 #endif
         }
 
-        // 1.2.0: the help line under the long setting pages sits at kHelpY (was y 924, where its
-        // lower half could fall off the visible picture), with one row fewer above it.
+        // 2.135.0: the help line under the long setting pages sat at y 924, below the part of
+        // the picture visible on his screen (its lower half was cut off). It now sits at
+        // kHelpY, with one row fewer above it on the Picture, ClipGuard and
+        // Settings pages.
         const float kHelpY = 866;
 
-        int setTop;   // 1.2.0: the first settings row shown
+        int setTop;   // 2.130.1: the first settings row shown
         void DrawSettings(Graphics g)
         {
             string[] rows = SettingsRows();
-            // 1.2.0: at most 14 rows show; more rows scroll with the focus.
-            const int kShow = 14;
+            // 2.130.1: at most 15 rows show (50 apart, above the help line); more rows scroll with the focus.
+            const int kShow = 14;   // 2.135.0: was 15 (kHelpY)
             if (rows.Length <= kShow) setTop = 0;
             else
             {
@@ -10699,7 +12661,7 @@ namespace ClipGuard
             for (int i = setTop; i < rows.Length && i < setTop + kShow; i++)
             {
                 string[] p = rows[i].Split('\t');
-                float y = 136 + (i - setTop) * (rows.Length > 13 ? 50 : 54);   // 2.87.1: fourteen rows (2.86.0: 58 apart, 2.75.0: 64); 2.89.1: fifteen, 50 apart
+                float y = 136 + (i - setTop) * (rows.Length > 13 ? 50 : 54);   // 2.135.0: 50 apart from 14 rows   // 2.87.1: fourteen rows (2.86.0: 58 apart, 2.75.0: 64); 2.89.1: fifteen, 50 apart
                 RectangleF r = new RectangleF(96, y, 1728, 48);
                 FillCard(g, r);
                 Txt(g, p[0], 24, true, Color.White, 126, y + 9);
@@ -10714,18 +12676,19 @@ namespace ClipGuard
         // 2.183.0: the help of the Settings row setIdx (also shown on the Settings page's sections)
         string SettingsHelp()
         {
-            return
-#if PLAYER
-                IsRowNamed("Windowed") ? "The player in a normal window that can be moved, resized and maximised (the close button closes the player), instead of full screen. Its place and size are kept. Frame rate matching and 48 Hz for films work the same as full screen. Off: full screen again. Works at once." :
+#if PLAYER && PUBLIC
+            if (IsFrameLockRow()) return "Films from the library are timed to the display's refreshes: each frame is aimed at its own refresh instead of landing on whichever comes first, so motion stays even. The picture is about 11 ms later. Off: the old timing. Works at once.";
+            if (IsFilms48Row()) return "23.976 films and the Video Processor at 23.976 play at 47.952 Hz, each frame shown twice, so a late frame slips half a frame instead of a whole one. Needs an NVIDIA graphics card and a display that accepts 48 Hz. Enter tries it for 15 s: OK keeps it. Left / Right turns it off.";
+            if (IsLowLatencyRow()) return "Video Processor shows each captured frame as soon as it is ready instead of on a schedule set when the capture starts, so the picture is less behind the sound (about 35 ms in the PC instead of about 150). No frame is dropped. The banner's Latency line shows the time. Off: as before. Works at once (the picture may pause for a moment when it changes).";
+            if (IsWindowedRow()) return "The player in a normal window that can be moved, resized and maximised (the close button closes the player), instead of full screen. Its place and size are kept. Frame rate matching and 48 Hz for films work the same as full screen. Off: full screen again. Works at once.";
+            if (IsCapSoundRow()) return CapFiles()
+                ? "This PC: your source goes straight into the capture card and sends 7.1 or 5.1 PCM (multichannel PCM, not bitstream). This PC plays the capture card's sound, held back exactly as long as the picture spends in the PC, so the Video Processor works like files: the full 24-frame look-ahead (Ultra High Performance), laser off on black, DBLE off at cuts and DBLE only in dark scenes, with the files' settings, and one lip sync for both. Leave your receiver on the PC's input. Capture cards cannot take Dolby or DTS bitstream, so your source decodes the sound: Atmos height channels are given up for the full look-ahead."
+                : "Receiver: the capture card is after your receiver, which plays the sound (bitstream and Atmos included). The Video Processor keeps its own look-ahead (at most 12 frames, as your receiver's lip-sync delay has to cover it) and its own laser off on black switch. Choose This PC when your source goes straight into the capture card and sends PCM.";
 #endif
-                IsFrameLockRow() ? "Films from the library are timed to the display's refreshes: each frame is aimed at its own refresh instead of landing on whichever comes first, so motion stays even. The picture is about 11 ms later. Off: the old timing. Works at once."
-                : IsFilms48Row() ? "23.976 films and the Video Processor at 23.976 play at 47.952 Hz, each frame shown twice, so a late frame slips half a frame instead of a whole one. Needs an NVIDIA graphics card and a display that accepts 48 Hz. Enter tries it for 15 s: OK keeps it. Left / Right turns it off."
-#if PLAYER
-                : IsRowNamed("Capture sound") ? (CapFiles()
-                    ? "This PC: your source goes straight into the capture card and sends 7.1 or 5.1 PCM (multichannel PCM, not bitstream). This PC plays the capture card's sound, held back exactly as long as the picture spends in the PC, so the Video Processor works like files: the full 24-frame look-ahead (Ultra High Performance), laser off on black, DBLE off at cuts and DBLE only in dark scenes, with the files' settings, and one lip sync for both. Leave your receiver on the PC's input. Capture cards cannot take Dolby or DTS bitstream, so your source decodes the sound: Atmos height channels are given up for the full look-ahead."
-                    : "Receiver: the capture card is after your receiver, which plays the sound (bitstream and Atmos included). The Video Processor keeps its own look-ahead (at most 12 frames, as your receiver's lip-sync delay has to cover it) and its own laser off on black switch. Choose This PC when your source goes straight into the capture card and sends PCM.")
-#endif
-                : IsLowLatencyRow() ? "Video Processor shows each captured frame as soon as it is ready instead of on a schedule set when the capture starts, so the picture is less behind the sound (about 35 ms in the PC instead of about 150). No frame is dropped. The banner's Latency line shows the time. Off: as before. Works at once (the picture may pause for a moment when it changes)."
+            return IsFrameLockRow() ? "Test: films from the library are timed to the display's refreshes: each frame is aimed at its own refresh (two apart at 47.952 Hz) instead of landing on whichever comes first, so they no longer flip between two. When the film's clock and the display drift a refresh apart, one frame stays up a refresh longer, once. Off: the old timing. The banner shows the holds. Works at once."
+                : IsFilms48Row() ? "Test: 23.976 films and the Video Processor at 23.976 play at 47.952 Hz, each frame shown twice, so a late frame slips half a frame instead of a whole one. Enter tries it for 15 s: OK keeps it."
+                : IsLowLatencyRow() ? "Test: Video Processor shows each frame as soon as it is ready instead of on a schedule set at the start, so the picture is less behind the sound. No frame is dropped. The banner's Latency line shows the time in this PC. Works at once (the picture may pause for a moment when it changes)."
+                : IsDvTunnelRow() ? "Test: Video Processor takes TV-led Dolby Vision (the HDMI RGB tunnel) from a source that sends it, and the renderer applies it. Needs an EDID offering standard Dolby Vision. Off leaves capture as before. Takes effect when the signal changes or Video Processor starts."
                 : RemoteClearRow() ? "Clears every button Learn remote stored, so the remote is back to not learned. Press Enter, then Enter again to confirm. To clear only some, run Learn remote and press Delete on the keyboard at those buttons." : IsAboutRow() ? "The player's version and build, this PC and its connections. Enter shows them; Copy puts them on the clipboard for a GitHub issue." : SetRow() == 0 ? HelpDelay() : SetRow() == 2
                 ? "Plays a flash with a beep. Left / Right moves the sound 10 ms; Enter keeps it, Esc cancels. Do it once with look-ahead Off (F7 menu)."
                 : (SetRow() == 3 ? "All servers shows the movies of every server together; or choose one."
@@ -10777,7 +12740,7 @@ namespace ClipGuard
             Txt(g, "Enter: OK", 22, true, Yellow, r.X + 40, r.Bottom - 60);
         }
     }
-    // 1.3.0: the projector's measured primaries (from a calibration's .ti3), written into
+    // 2.154.0: the projector's measured primaries (from a calibration's .ti3), written into
     // the LUT's .txt, and the gamut mapping the renderer does with them before a LUT built
     // without its own edge fade. Shared by the player and ClipGuard Meter.
     static class LutGamut
@@ -10786,9 +12749,10 @@ namespace ClipGuard
         {
             public double[][] P = new double[3][];   // R, G, B: x, y, Y (Y relative to white)
             public double[] White;                    // measured white x, y
-            public double[][] L;                      // 1.3.0: R, G, B x, y measured through the gamut mapping and the LUT (the check), or null
+            public double[][] L;                      // 2.155.2: R, G, B x, y measured through the gamut mapping and the LUT (the check), or null
             public bool Space2020 = true, EdgeByMap;
             public double Gamma = 2.4;
+            public string Note;                       // 2.273.0: the .txt's first line (name, space, gamma, the check's dE, the day), or null
         }
         public static readonly double[][] B2020 = { new double[] { 0.708, 0.292 }, new double[] { 0.170, 0.797 }, new double[] { 0.131, 0.046 } };
         public static readonly double[][] B709 = { new double[] { 0.64, 0.33 }, new double[] { 0.30, 0.60 }, new double[] { 0.15, 0.06 } };
@@ -10830,7 +12794,7 @@ namespace ClipGuard
             return p;
         }
 
-        // laser_temp= (the Valerion's laser, C) x100
+        // 2.244.20: laser_temp= (the Valerion's laser, C) x100
         public const int NoTemp = 4100;
         public static int LaserTemp(string txt)
         {
@@ -10873,7 +12837,7 @@ namespace ClipGuard
                 {
                     string line = raw.Trim();
                     int eq = line.IndexOf('=');
-                    if (eq <= 0) continue;
+                    if (eq <= 0) { if (p.Note == null && line.Length > 0) p.Note = line; continue; }   // 2.273.0
                     string k = line.Substring(0, eq).Trim().ToLowerInvariant(), v = line.Substring(eq + 1).Trim();
                     double[] d = Nums(v);
                     if (k == "space") p.Space2020 = v != "709";
@@ -10978,7 +12942,7 @@ namespace ClipGuard
             double sy = p.P[0][2] + p.P[1][2] + p.P[2][2];
             double[,] P = FromXy(p.P, new double[] { p.P[0][2] / sy, p.P[1][2] / sy, p.P[2][2] / sy });
             double[] wP = Mul(P, new double[] { 1, 1, 1 });
-            // the LUT's target space (BT.2020, or 1.3.0 BT.709) to XYZ (D65), white Y = 1
+            // the LUT's target space (BT.2020, or 2.155.0 BT.709) to XYZ (D65), white Y = 1
             double[][] S = p.Space2020 ? B2020 : B709;
             double[,] Q0 = FromXy(S, new double[] { 1, 1, 1 });
             double[] sc = Mul(Inv(Q0), new double[] { 0.3127 / 0.3290, 1, (1 - 0.3127 - 0.3290) / 0.3290 });
@@ -10992,7 +12956,7 @@ namespace ClipGuard
             gy = new double[] { P[1, 0], P[1, 1], P[1, 2] };
         }
 
-        // 1.3.0: the renderer's gamut mapping (ps_final_pass.hlsl GamutMap) on the PC, for the
+        // 2.155.0: the renderer's gamut mapping (ps_final_pass.hlsl GamutMap) on the PC, for the
         // calibration's check: rgb is the signal (0..1, encoded with gamma), as the LUT reads it.
         static double Reach(double[] g, double[] d)
         {
@@ -11004,7 +12968,7 @@ namespace ClipGuard
             }
             return Math.Max(s, 0);
         }
-        // 1.6.0: near the edge the saturation is kept (as ps_final_pass.hlsl GamutMap): a colour
+        // 2.158.0: near the edge the saturation is kept (as ps_final_pass.hlsl GamutMap): a colour
         // too bright for the primaries is dimmed by up to 15% first; a colour only slightly
         // outside goes to the nearest edge, blending into the roll-off towards grey further out.
         static double Smooth(double a, double b, double x) { double t = Math.Max(0, Math.Min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); }
@@ -11081,7 +13045,14 @@ namespace ClipGuard
                     }
             File.WriteAllText(dst, sb.ToString());
         }
-
+        static double[] Corner(string cube)
+        {
+            string last = null;
+            foreach (string raw in File.ReadAllLines(cube)) { string s = raw.Trim(); if (s.Length > 0 && (char.IsDigit(s[0]) || s[0] == '-' || s[0] == '.')) last = s; }
+            if (last == null) return null;
+            double[] d = Nums(last.Replace(' ', ',').Replace('\t', ','));
+            return d.Length == 3 ? d : null;
+        }
         // the chart and the list (the player's Measured primaries and the calibration's check)
         public static void Draw(Graphics gr, Prims g, string name, float W, float H, string foot, bool lutNote)
         {
@@ -11098,7 +13069,7 @@ namespace ClipGuard
                 gr.DrawString("Measured primaries" + (name.Length > 0 ? "   " + name : ""), big, bt, 60 * u, 40 * u);
                 if (g == null)
                 {
-                    gr.DrawString("This LUT's file has no measured primaries. Run the calibration again (1.3.0 or later) to save them.", mid, bs, 60 * u, 110 * u);
+                    gr.DrawString("This LUT's file has no measured primaries. Calibrations from 2.154.0 save them; for an older run use 'Make gamut-mapped LUT'.", mid, bs, 60 * u, 110 * u);
                     gr.DrawString(foot, small, bs, 60 * u, H - 60 * u);
                     return;
                 }
@@ -11120,7 +13091,7 @@ namespace ClipGuard
                 tri(LutGamut.B709, GmY, 3 * u);
                 if (g.L != null)
                 {
-                    // 1.3.0: raw (what the projector reaches) thin and dashed; through the LUT solid
+                    // 2.155.2: raw (what the projector reaches) thin and dashed; through the LUT solid
                     PointF[] raw = { P(g.P[0][0], g.P[0][1]), P(g.P[1][0], g.P[1][1]), P(g.P[2][0], g.P[2][1]) };
                     using (Pen o = new Pen(Color.White, 4 * u)) { o.DashStyle = DashStyle.Dash; gr.DrawPolygon(o, raw); }
                     using (Pen c2 = new Pen(GmR, 2 * u)) { c2.DashStyle = DashStyle.Dash; gr.DrawPolygon(c2, raw); }
@@ -11158,25 +13129,170 @@ namespace ClipGuard
                 gr.DrawString("BT.2020  " + F(LutGamut.Coverage(g, LutGamut.B2020) * 100, "0.0") + "%", mid, bt, lx, ty); ty += 34 * u;
                 gr.DrawString("DCI-P3   " + F(LutGamut.Coverage(g, LutGamut.DciP3) * 100, "0.0") + "%", mid, bt, lx, ty); ty += 34 * u;
                 gr.DrawString("BT.709   " + F(LutGamut.Coverage(g, LutGamut.B709) * 100, "0.0") + "%", mid, bt, lx, ty); ty += 56 * u;
-                if (lutNote) gr.DrawString(g.EdgeByMap ? "This LUT is gamut-mapped: colours outside the red triangle are mapped to its edge before the LUT: dimmed a little or to the nearest edge, and only colours well outside pulled towards grey (BT.2020 output, Full 3D)."
-                    : "This LUT keeps the edge native (made before 1.3.0). A new calibration makes a gamut-mapped one.", small, bs, new RectangleF(lx, ty, W - lx - 60 * u, 120 * u));
+                if (lutNote) gr.DrawString(g.EdgeByMap ? "This LUT is gamut-mapped: colours outside the red triangle are pulled onto its edge before the LUT (BT.2020 output, Full 3D)."
+                    : "This LUT keeps the edge native. 'Make gamut-mapped LUT' makes one that maps to these primaries.", small, bs, new RectangleF(lx, ty, W - lx - 60 * u, 120 * u));
                 gr.DrawString("Readings: full red, green and blue less black, before the LUT.   " + foot, small, bs, 60 * u, H - 50 * u);
             }
         }
         static readonly Color GmR = Color.FromArgb(220, 40, 40), GmB = Color.FromArgb(40, 110, 230), GmY = Color.FromArgb(240, 200, 30);
+
+        public const string NoEdgeSuffix = " gamut-mapped";
+        static bool HasKey(string txt, string key) { try { foreach (string l in File.ReadAllLines(txt)) if (l.StartsWith(key)) return true; } catch (Exception) { } return false; }
+
+        // Rebuild: the newest work folder for this LUT (<meter folder>\cal\<file>_<stamp>).
+        // Returns the new .cube's path; message says what happened.
+        public static string Rebuild(string calRoot, string cube, out string message)
+        {
+            message = "";
+            string file = Path.GetFileNameWithoutExtension(cube);
+            if (file.EndsWith(NoEdgeSuffix)) file = file.Substring(0, file.Length - NoEdgeSuffix.Length);
+            string work = null;
+            try
+            {
+                foreach (string d in Directory.GetDirectories(calRoot, file + "_*"))
+                {
+                    string rest = Path.GetFileName(d).Substring(file.Length + 1);
+                    if (rest.Length != 17 || !File.Exists(Path.Combine(d, "link.cube")) || !File.Exists(Path.Combine(d, "display.ti3"))) continue;
+                    if (work == null || string.CompareOrdinal(Path.GetFileName(d), Path.GetFileName(work)) > 0) work = d;
+                }
+            }
+            catch (Exception) { }
+            if (work == null) { message = "No saved calibration run for " + file + " (in " + calRoot + ")."; return null; }
+            Prims p = FromTi3(File.ReadAllText(Path.Combine(work, "display.ti3")));
+            if (p == null) { message = "The saved run has no full red, green and blue reading."; return null; }
+            // the white the LUT set: white.cube's corner against the plain LUT's corner
+            double[] k = null;
+            string wc = Path.Combine(work, "white.cube"), fc = Path.Combine(work, "final.cube");
+            if (File.Exists(wc) && File.Exists(fc))
+            {
+                double[] a = Corner(wc), b = Corner(fc);
+                if (a == null || b == null) { message = "The saved run's white.cube can't be read."; return null; }
+                k = new double[3];
+                for (int c = 0; c < 3; c++) k[c] = b[c] > 0 ? a[c] / b[c] : 1;
+            }
+            string dir = Path.GetDirectoryName(cube);
+            string outCube = Path.Combine(dir, file + NoEdgeSuffix + ".cube");
+            BlendNoEdge(Path.Combine(work, "link.cube"), outCube, 0.02, 0.25, k, "ClipGuard: ArgyllCMS LUT, no edge fade (the edge is gamut-mapped by the player), black and near-black left native");
+            // the .txt: the original's description and levels, then the primaries
+            string desc = file, levels = "", space = "2020", gamma = "2.4";
+            string t0 = Path.Combine(dir, file + ".txt");
+            if (File.Exists(t0))
+            {
+                string[] tl = File.ReadAllLines(t0);
+                if (tl.Length > 0) desc = tl[0];
+                foreach (string l in tl)
+                {
+                    if (l.StartsWith("white_nits=") || l.StartsWith("black_nits=") || l.StartsWith("laser_temp=")) levels += l.Trim() + "\n";
+                    else if (l.StartsWith("space=")) space = l.Substring(6).Trim();
+                    else if (l.StartsWith("gamma=")) gamma = l.Substring(6).Trim();
+                }
+            }
+            // older .txt files have no space= / gamma= lines: the description says them ("<name>, BT.2020 2.4, dE ...")
+            if (!HasKey(t0, "space=") && desc.Contains("BT.709 ")) space = "709";
+            if (!HasKey(t0, "gamma=") && desc.Contains(" 2.2, ")) gamma = "2.2";
+            double gm; if (!double.TryParse(gamma, NumberStyles.Float, CultureInfo.InvariantCulture, out gm)) gm = 2.4;
+            File.WriteAllText(Path.ChangeExtension(outCube, ".txt"), desc + ", gamut-mapped (rebuilt " + DateTime.Now.ToString("d MMM", CultureInfo.InvariantCulture) + ")\n" + levels + Lines(p, space != "709", gm, true));
+            message = "Built " + Path.GetFileName(outCube) + " from the run " + Path.GetFileName(work) + (k != null ? " (white set by the LUT)" : "") + ". No measuring.";
+            return outCube;
+        }
     }
-    // 1.15.0: the ClipGuard Laser app on the TITAN (companion folder, port 5599): the player's TITAN calls (light off /
-    // on 168, DBLE off / on 172) go to it over the home network in place of ADB. Clocks are kept in step (the quickest of
-    // 5 round trips, again each minute); switches are sent ahead with their moment (LaserQueue), anything else is made the
-    // moment it arrives. Anything wrong: null, and the caller uses ADB.
+
+    static class IrisWhite
+    {
+        public static string Why = "";
+        static readonly int[] Irises = { 20, 30, 40, 55, 70 }, Steps = { 34, 14, 8, 4, 0 };
+        static Dictionary<int, int[][]> tab;   // zoom * 100 + iris -> 99 whites
+        static readonly double[] Lo = { 225, 90, 130 }, Hi = { 1020, 585, 725 };
+        static readonly double[][] Tc = {   // as LaserService.TC (the projector's whitebalance.ini)
+            new[] { -1.067690719e-9, -0.000017558276022788, -0.000557154876172596, -5.06089544494e-7, 0.00220167462134757, -0.10797762711364188 },
+            new[] { -8.43043103e-10, -9.05599663347e-7, -0.000950739435634817, -3.71933461807e-7, 0.001444435216144124, 0.008703605468646347 },
+            new[] { -8.96991039e-10, -8.59231752118e-7, -0.00094623239474576, -3.71933461807e-7, 0.001444435216144124, 0.008703605468646347 } };
+        static double F(int c, double n, double t) { double[] k = Tc[c]; return (k[0] * n * n + k[1] * n + k[2]) * t + k[3] * n * n + k[4] * n + k[5]; }
+        public static double At(int c, double cur, double t)   // LaserService.tempCorrect from 49 C
+        {
+            double span = Hi[c] - Lo[c], want = F(c, 1000.0 * (cur - Lo[c]) / span - 1.0, 49.0), a = 0, b = 1000;
+            for (int i = 0; i < 50; i++) { double m = (a + b) / 2; if (F(c, m, t) < want) a = m; else b = m; }
+            return Math.Min(Hi[c], Lo[c] + ((a + b) / 2 + 1.0) / 1000.0 * span);
+        }
+        public static bool Load(string root)
+        {
+            if (tab != null) return tab.Count > 0;
+            Dictionary<int, int[][]> d = new Dictionary<int, int[][]>();
+            try
+            {
+                string[] dirs = Directory.GetDirectories(root, "titan-white-tables-*");
+                Array.Sort(dirs, StringComparer.Ordinal);
+                if (dirs.Length == 0) { Why = "the projector's tables aren't in the player folder"; tab = d; return false; }
+                System.Text.RegularExpressions.Regex nm = new System.Text.RegularExpressions.Regex(@"wbElecsEN_LENS_THREE_SEG_iris0LvL(\d+)_iris1LvL(\d+)_iris2LvL\d+\.json$");
+                System.Text.RegularExpressions.Regex rw = new System.Text.RegularExpressions.Regex("\"s16R\"\\s*:\\s*(\\d+)\\s*,\\s*\"s16G\"\\s*:\\s*(\\d+)\\s*,\\s*\"s16B\"\\s*:\\s*(\\d+)");
+                foreach (string f in Directory.GetFiles(Path.Combine(dirs[dirs.Length - 1], "unit_whitebalance"), "wbElecs*.json"))
+                {
+                    System.Text.RegularExpressions.Match m = nm.Match(f);
+                    if (!m.Success) continue;
+                    int k = Array.IndexOf(Steps, int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture));
+                    if (k < 0) continue;
+                    List<int[]> l = new List<int[]>();
+                    foreach (System.Text.RegularExpressions.Match r in rw.Matches(File.ReadAllText(f))) l.Add(new[] { int.Parse(r.Groups[1].Value, CultureInfo.InvariantCulture), int.Parse(r.Groups[2].Value, CultureInfo.InvariantCulture), int.Parse(r.Groups[3].Value, CultureInfo.InvariantCulture) });
+                    if (l.Count == 99) d[int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) * 100 + Irises[k]] = l.ToArray();
+                }
+                if (d.Count != 25) { Why = d.Count + " of 25 tables read"; d.Clear(); }
+            }
+            catch (Exception ex) { Why = ex.Message; d.Clear(); }
+            tab = d;
+            return d.Count > 0;
+        }
+        // The table (zoom, list, level) whose white at that temperature is the one read, within 2 on green and blue, 6 on red (2.250.3); false: none, or two that fit as
+        // well and would give another white at another iris
+        public static bool Find(int iris, int r, int g, int b, double t, out int zoom, out int list, out int row)
+        {
+            zoom = list = row = -1;
+            if (!Load(AppDomain.CurrentDomain.BaseDirectory)) return false;
+            double best = 1e9; List<int[]> fit = new List<int[]>(); List<double> off = new List<double>();
+            foreach (KeyValuePair<int, int[][]> e in tab)
+            {
+                if (e.Key % 100 != iris) continue;
+                for (int i = 0; i < 99; i++)
+                {
+                    int[] w = e.Value[i];
+                    if (Math.Abs(w[1] - g) > 160) continue;
+                    double x = Math.Abs(At(0, w[0], t) - r), y = Math.Abs(At(1, w[1], t) - g), z = Math.Abs(At(2, w[2], t) - b);
+                    // 2.250.3: red within 6 (was 2): at 40-41 C the temperature correction gives red 4-5 under the projector's white
+                    // (24 Dec: table 639/482/554, read 644/483/555 at 41.20 C; 33 C was off by 1). Green and blue stay within 2.
+                    if (x > 6 || y > 2 || z > 2) continue;
+                    fit.Add(new[] { e.Key / 100, i / 11, i % 11 }); off.Add(x + y + z);
+                    if (x + y + z < best) { best = x + y + z; zoom = e.Key / 100; list = i / 11; row = i % 11; }
+                }
+            }
+            if (zoom < 0) return false;
+            for (int i = 0; i < fit.Count; i++)
+            {
+                if (off[i] > best + 1.5 || fit[i][2] != row) { if (off[i] > best + 1.5) continue; zoom = -1; Why = "more than one fits"; return false; }
+                foreach (int v in Irises)
+                {
+                    int[] p = tab[zoom * 100 + v][list * 11 + row], o = tab[fit[i][0] * 100 + v][fit[i][1] * 11 + row];
+                    for (int c = 0; c < 3; c++) if (Math.Abs(p[c] - o[c]) > 4) { zoom = -1; Why = "more than one fits"; return false; }
+                }
+            }
+            return true;
+        }
+        public static int[] Get(int zoom, int list, int iris, int menu)
+        {
+            int[][] t;
+            int row = iris >= 55 ? 10 : menu;
+            if (tab == null || row < 1 || row > 10 || list < 0 || list > 8 || !tab.TryGetValue(zoom * 100 + iris, out t)) return null;
+            return (int[])t[list * 11 + row].Clone();
+        }
+    }
+
     static class LaserApp
     {
         public static volatile bool On;   // installed by the player (clipguard.ini LaserApp=1)
         public static string Key = "";
         public const int Port = 5599;
+        public const int Bundled = 31;   // 2.261.0: 31, the app says its own number again (29 and 30 answered "28": the player and the meter took them for too old) and its hold loop survives an error; 2.260.0: 30, twelve levels (5x and 7x added); 2.259.0: 29, p 7 with thirty factors (ten levels, Color shift correction); 2.257.0: down to 20x, p 7 with twelve factors (2.255.0: 27, p 7 in memory only, nothing saved on the projector; 2.254.3: 26, p 7 Deep dimming color correction; 2.250.2: 25, 2.250.1: 24, before: 23): 2.246.0: the version of ClipGuardLaser.apk in the player folder (AndroidManifest versionCode and the app's own answer): change all three together
         public static volatile int Path_;   // 0 not used yet, 1 the app, 2 not answering (ADB)
         public static double LastMs;
-        public static volatile int Version;   // the app's version (10 = laser app 2.4)
+        public static volatile int Version;   // 2.233.0: the app's version (9 = the queue, 2.238.0; 10 = 2.4, 2.239.0; 11 = 2.5, DBLE+, 2.240.0; 12 = 2.6, 2.240.2; 13 = 2.7, 2.240.3; 14 = 2.8, 2.241.0)
         static System.Net.Sockets.TcpClient c;
         static StreamReader rd;
         static StreamWriter wr;
@@ -11210,7 +13326,7 @@ namespace ClipGuard
                 if (hello == null || !hello.StartsWith("OK ClipGuardLaser")) { try { t.Close(); } catch (Exception) { } throw new Exception("refused (" + (hello ?? "closed: wrong key?") + ")"); }
                 int v; string[] hp = hello.Split(' ');
                 if (hp.Length < 3 || !int.TryParse(hp[2], out v) || v < 6) { try { t.Close(); } catch (Exception) { } throw new Exception("the app is an older version (" + hello + "): reinstall it from the menu (Laser app)"); }
-                Version = v;
+                Version = v;   // 2.233.0: 7 = currents and DBLE table reads (DBLE 2.0)
                 c = t; rd = r; wr = w;
                 TitanLaser.Log("Laser app: connected to " + ip + ":" + Port + " (" + hello + ")");
                 lastWhy = "";
@@ -11252,18 +13368,17 @@ namespace ClipGuard
             catch (Exception ex) { synced = false; TitanLaser.Log("Laser app: clock sync failed: " + ex.Message); Close(); nextTry = DateTime.Now.AddSeconds(10); Path_ = 2; return false; }
         }
 
-        // One call through the app: svc 'd' IDisplayManager (168 light off / on, 172 DBLE off / on), made the moment it
-        // arrives. The app's answer ("OK ms-late us ints...") when made (reply: the reply's ints),
+        // One call through the app: svc 'd' IDisplayManager, 'g' IGmTvManager. Made the moment it arrives, or at dueApp. The app's answer ("OK ms-late us ints...") when made (reply: the reply's ints),
         // null when the app isn't used (ADB then). ms: the round trip.
         public static string Call(char svc, int code, int[] args, out double ms, out int[] reply, double dueApp = -1.0)
         {
             ms = 0; reply = null;
-            if (!On) return null;
+            if (!On) return null;   // 2.244.17: the Valerion too (On there only with EBL+)
             lock (gate)
             {
                 if (Connect() != null) return null;
                 if ((!synced || DateTime.Now >= nextSync) && !Sync()) return null;
-                long due = (long)Math.Round(dueApp >= 0 ? dueApp : clock.Elapsed.TotalMilliseconds + offset);   // or a moment given (app clock)
+                long due = (long)Math.Round(dueApp >= 0 ? dueApp : clock.Elapsed.TotalMilliseconds + offset);   // 2.238.0: made the moment it arrives (2.232.0 held every call 70 ms)   // 2.234.3: or a moment given (app clock)
                 StringBuilder cmd = new StringBuilder("X " + due.ToString(CultureInfo.InvariantCulture) + " " + svc + " " + code.ToString(CultureInfo.InvariantCulture));
                 foreach (int a in args) cmd.Append(' ').Append(a.ToString(CultureInfo.InvariantCulture));
                 Stopwatch sw = Stopwatch.StartNew();
@@ -11295,7 +13410,7 @@ namespace ClipGuard
             }
         }
 
-        // The app's clock now (synced as for the calls); false when the app isn't used
+        // 2.234.3: the app's clock now (synced as for the calls); false when the app isn't used or is older than 2.1
         public static bool AppNow(out double ms)
         {
             ms = 0;
@@ -11309,7 +13424,7 @@ namespace ClipGuard
             }
         }
 
-        // a line that says the player is still there (the queue's connection is the usual one: LaserQueue.Beat)
+        // 2.244.7: a line that says the player is still there (the queue's connection is the usual one: LaserQueue.Beat)
         public static void Beat()
         {
             lock (gate)
@@ -11339,17 +13454,7 @@ namespace ClipGuard
             }
         }
 
-        // 1.16.0: one line to the program on the Valerion, its answer (null: none)
-        public static string Line(string line)
-        {
-            lock (gate)
-            {
-                if (Connect() != null) return null;
-                try { c.ReceiveTimeout = 12000; wr.WriteLine(line); string a = rd.ReadLine(); c.ReceiveTimeout = 3000; return a; }
-                catch (Exception) { Close(); return null; }
-            }
-        }
-        // ends our program on the Valerion (the laser was given back before)
+        // 2.244.17: ends our program on the Valerion (the laser was given back before)
         public static void Quit()
         {
             lock (gate) { try { PullLog("at the end"); if (wr != null) { wr.WriteLine("QUIT"); rd.ReadLine(); } } catch (Exception) { } Close(); }
@@ -11370,10 +13475,53 @@ namespace ClipGuard
         }
     }
 
-    // 1.15.0: the TITAN's switches sent ahead (the laser app): the renderer works out laser off on black and DBLE
-    // for the shown frame and the 12 after it; each switch goes to the app as soon as it is known, with the
+
+    // 2.238.0: the TITAN's switches sent ahead (laser app 2.3, version 9): the renderer works out laser off on black, DBLE
+    // and the iris for the shown frame and the 12 after it; each switch goes to the app as soon as it is known, with the
     // moment its frame is shown (the app's clock), and the app makes the call then (one call at a time). A switch the plan
     // no longer has, or everything on pause, seek and stop, is cancelled. One connection: Q <id> <due> ..., C <id>.
+
+    // 2.250.8: every DBLE+ / EBL+
+    // level sent to the laser app and the app's answer, the last 30 s, saved beside each F11 log as <date>.dp.csv and sent with it. Only written down.
+    static class DpTrace
+    {
+        struct Rec { public double At; public char Ev; public int Frame, Shown, Share; public double Ahead, Late, SetMs; }
+        static readonly Rec[] ring = new Rec[8192];
+        static int head, count;
+        static readonly object gate = new object();
+        static double Now() { return Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency; }
+        // ev: S sent, A answered and set, N not set, C cancelled. ahead: due less the app's time when sent (ms); late: the app started it this
+        // long after due (ms); setMs: how long setting it took (ms). NaN: not known for that event
+        public static void Add(char ev, int frame, int shown, int share, double ahead, double late, double setMs)
+        {
+            lock (gate)
+            {
+                ring[head] = new Rec { At = Now(), Ev = ev, Frame = frame, Shown = shown, Share = share, Ahead = ahead, Late = late, SetMs = setMs };
+                head = (head + 1) % ring.Length;
+                if (count < ring.Length) count++;
+            }
+        }
+        static string F(double v) { return double.IsNaN(v) ? "" : v.ToString("0.0", CultureInfo.InvariantCulture); }
+        public static byte[] Csv()
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.Append("# DBLE+ / EBL+ levels sent to the laser app, last 30 s (2.250.8). t_s: seconds before the log was saved (PC clock)\n");
+            sb.Append("# ev: S sent, A the app set it, N not set, C cancelled. frame: the film frame the level is for; shown: the frame on screen when it was sent\n");
+            sb.Append("# share: laser %; ahead_ms: due less the app's time when sent; late_ms: the app started it this long after due; set_ms: how long setting took\n");
+            sb.Append("t_s,ev,frame,shown,share,ahead_ms,late_ms,set_ms\n");
+            double now = Now();
+            lock (gate)
+                for (int i = 0; i < count; i++)
+                {
+                    Rec r = ring[(head - count + i + ring.Length) % ring.Length];
+                    double ago = (now - r.At) / 1000.0;
+                    if (ago > 30.0) continue;
+                    sb.AppendFormat(CultureInfo.InvariantCulture, "{0:0.000},{1},{2},{3},{4:0.00},{5},{6},{7}\n", -ago, r.Ev, r.Frame, r.Shown < 0 ? "" : r.Shown.ToString(CultureInfo.InvariantCulture), r.Share / 655.35, F(r.Ahead), F(r.Late), F(r.SetMs));
+                }
+            return Encoding.UTF8.GetBytes(sb.ToString());
+        }
+    }
+
     static class LaserQueue
     {
         public sealed class Item { public long Id; public int Kind; public int Frame; public bool State; public double Due; public long Sent; public int Share; public bool Cancelled, Done, Ok; public string Answer = ""; }
@@ -11388,7 +13536,7 @@ namespace ClipGuard
         public static double QpcNow() { return Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency; }
         public static bool Usable { get { lock (gate) return LaserApp.On && !TitanLaser.Valerion && DateTime.Now >= offUntil && (c != null || DateTime.Now >= nextTry); } }
         static void Drop() { try { if (c != null) c.Close(); } catch (Exception) { } c = null; w = null; }
-        public static List<Item> TakeResults() { lock (gate) { List<Item> r = new List<Item>(results); results.Clear(); foreach (Item i in r) Pending.Remove(i); return r; } }
+        public static List<Item> TakeResults() { lock (gate) { List<Item> r = new List<Item>(results); results.Clear(); foreach (Item i in r) Pending.Remove(i); return r; } }   // 2.243.6: a made switch leaves Pending only here, when its result is read
         public static List<Item> Snapshot() { lock (gate) return new List<Item>(Pending); }
         static bool Open()
         {
@@ -11407,7 +13555,7 @@ namespace ClipGuard
                 t.ReceiveTimeout = 3000;
                 string hello = r.ReadLine();
                 int v; string[] hp = (hello ?? "").Split(' ');
-                if (hp.Length < 3 || !hp[0].Equals("OK") || !int.TryParse(hp[2], out v) || v < 9) { try { t.Close(); } catch (Exception) { } throw new Exception("answered " + (hello ?? "nothing") + " (an older laser app: reinstall it from the menu)"); }
+                if (hp.Length < 3 || !hp[0].Equals("OK") || !int.TryParse(hp[2], out v) || v < 9) { try { t.Close(); } catch (Exception) { } throw new Exception("answered " + (hello ?? "nothing") + " (laser app 2.3 needed: reinstall it)"); }
                 t.ReceiveTimeout = 0;
                 c = t; w = wr;
                 System.Net.Sockets.TcpClient mine = t;
@@ -11425,7 +13573,7 @@ namespace ClipGuard
                 return false;
             }
         }
-        // not answered: counted as not made (the loop's state stays as it was)
+        // not answered: counted as not made (the loop's state stays as it was)   // 2.243.6: made ones already have their result
         static void FailPending() { foreach (Item it in Pending) { if (it.Done) continue; it.Done = true; it.Ok = false; it.Answer = "connection closed"; results.Add(it); } Pending.Clear(); }
         static Item Find(string id) { long n; if (!long.TryParse(id, out n)) return null; foreach (Item i in Pending) if (i.Id == n) return i; return null; }
         static void Reader(StreamReader r, System.Net.Sockets.TcpClient mine)
@@ -11442,7 +13590,7 @@ namespace ClipGuard
                         Item it = Find(q[1]);
                         if (it == null) continue;
                         if (q[0] == "R") NetMs = (Stopwatch.GetTimestamp() - it.Sent) * 1000.0 / Stopwatch.Frequency;
-                        else if (q[0] == "Q") { if (it.Done) continue; it.Done = true; it.Ok = q.Length > 2 && q[2] == "OK"; it.Answer = string.Join(" ", q, 2, q.Length - 2); results.Add(it); if (!it.Ok && it.Kind < 3) offUntil = DateTime.Now.AddSeconds(10); }
+                        else if (q[0] == "Q") { if (it.Done) continue; it.Done = true; it.Ok = q.Length > 2 && q[2] == "OK"; it.Answer = string.Join(" ", q, 2, q.Length - 2); results.Add(it); if (!it.Ok && it.Kind < 3) offUntil = DateTime.Now.AddSeconds(10); }   // 2.244.0: DBLE+'s own answers (3-5) are the loop's business   // 2.243.6: kept in Pending until TakeResults (was removed here: in between, the plan saw neither the switch nor its result and sent a second DBLE+ take over, 19:11:40)
                         else if (q[0] == "C" && q.Length > 2 && q[2] == "1") Pending.Remove(it);   // cancelled before it was made
                     }
                 }
@@ -11452,7 +13600,7 @@ namespace ClipGuard
             {
                 if (c == mine)
                 {
-                    c = null; w = null; nextTry = DateTime.MinValue;
+                    c = null; w = null; nextTry = DateTime.MinValue;   // 2.244.0: opened again at once (a try that fails waits 10 s)
                     FailPending();
                     TitanLaser.Log("Laser app: the connection for switches sent ahead closed");
                 }
@@ -11463,13 +13611,13 @@ namespace ClipGuard
         {
             lock (gate)
             {
-                if (!LaserApp.On || (TitanLaser.Valerion && kind < 3) || (kind < 3 && DateTime.Now < offUntil) || !Open()) return null;
+                if (!LaserApp.On || (TitanLaser.Valerion && kind < 3) || (kind < 3 && DateTime.Now < offUntil) || !Open()) return null;   // 2.244.0: a failed switch doesn't stop DBLE+
                 Item it = new Item { Id = nextId++, Kind = kind, Frame = frame, State = state, Share = share, Due = dueApp, Sent = Stopwatch.GetTimestamp() };
                 StringBuilder cmd = new StringBuilder("Q " + it.Id.ToString(CultureInfo.InvariantCulture) + " " + ((long)Math.Round(dueApp)).ToString(CultureInfo.InvariantCulture) + " " + svc + " " + code.ToString(CultureInfo.InvariantCulture));
                 foreach (int a in args) cmd.Append(' ').Append(a.ToString(CultureInfo.InvariantCulture));
-                if (kind == 0) TitanLaser.LightUsed = true;
+                if (kind == 0) TitanLaser.LightUsed = true;   // 2.244.7
                 try { Pending.Add(it); w.WriteLine(cmd.ToString()); return it; }
-                catch (Exception ex) { Pending.Remove(it); TitanLaser.Log("Laser app: a switch couldn't be sent ahead: " + ex.Message); Drop(); FailPending(); nextTry = DateTime.Now.AddSeconds(10); return null; }
+                catch (Exception ex) { Pending.Remove(it); TitanLaser.Log("Laser app: a switch couldn't be sent ahead: " + ex.Message); Drop(); FailPending(); nextTry = DateTime.Now.AddSeconds(10); return null; }   // 2.244.0: the ones under way count as not made here too
             }
         }
         public static void Cancel(Item it, string why)
@@ -11478,23 +13626,28 @@ namespace ClipGuard
             {
                 if (it.Cancelled || it.Done) return;
                 it.Cancelled = true;
+                if (it.Kind == 4) DpTrace.Add('C', it.Frame, -1, it.Share, double.NaN, double.NaN, double.NaN);   // 2.250.8
                 try { if (w != null) w.WriteLine("C " + it.Id.ToString(CultureInfo.InvariantCulture)); } catch (Exception) { }
             }
             if (why != null) TitanLaser.Log("switch " + it.Id + " (" + KindName(it.Kind, it.State) + " for frame " + it.Frame + ") cancelled: " + why);
         }
-        // the switches; levels: EBL+'s levels too (its take and its state are never cancelled)
+        // the switches; levels: DBLE+'s levels too (its take and its state are never cancelled)
         public static void CancelAll(string why, bool levels = false) { foreach (Item it in Snapshot()) if (it.Kind < 3) { if (why != null) Cancel(it, why); } else if (it.Kind == 4 && levels) Cancel(it, null); }
-        // the app's answer ("OK", no number) is passed over by Reader
+        // 2.244.7: the app's answer ("OK", no number) is passed over by Reader
         public static bool Beat() { lock (gate) { if (w == null) return false; try { w.WriteLine("PING"); return true; } catch (Exception) { return false; } } }
-        public static void CloseNow() { lock (gate) { try { if (c != null) c.Close(); } catch (Exception) { } } }
-        public static string KindName(int kind, bool state) { return kind == 0 ? (state ? "laser OFF" : "laser ON") : kind == 1 ? (state ? "DBLE OFF" : "DBLE on") : kind == 3 ? "EBL+: taking the laser" : kind == 4 ? "EBL+: a laser level" : "EBL+: the program's state"; }
+        public static void CloseNow() { lock (gate) { try { if (c != null) c.Close(); } catch (Exception) { } } }   // 2.244.0: the reader then clears up
+        public static string KindName(int kind, bool state) { return kind == 0 ? (state ? "laser OFF" : "laser ON") : kind == 1 ? (state ? "DBLE OFF" : "DBLE on") : kind == 2 ? (state ? "iris F7.0" : "iris open") : kind == 3 ? "DBLE+: taking the laser" : kind == 4 ? "DBLE+: a laser level" : kind == 6 ? "DBLE+: the white for the iris" : "DBLE+: the app's state"; }
     }
 
-    // 1.20.0: EBL+'s laser colour corrections kept in clipguard.ini, put together for the program on the Valerion (version 105: p 7 with
-    // thirty-six factors). Twelve levels (X, x-times dimming), red / green / blue each. color: Color shift correction's 30 (1.5x 2x 3x 4x
-    // 5x 6x 7x 8x 10x 12x) or null; deep: Deep dimming color correction's 12 (8x, 12x, 16x, 20x) or null. 8x and 12x: color's when it
-    // exists (ClipGuard Meter keeps the two the same there: the run made last decides). A level nobody read: 1.5x-7x on the log blend
-    // between full laser (1) and 8x, 10x between 8x and 12x, 16x / 20x = 12x's. Used by the player and by ClipGuard Meter.
+    // 2.259.0:
+    // the laser colour corrections kept in clipguard.ini, put together for the programs on the projectors (TITAN app 29, Valerion 107: p 7
+    // with thirty factors). Ten levels (X, x-times dimming), red / green / blue each. color: Color shift correction's 24 (1.5x to 12x) or
+    // null; deep: Deep dimming color correction's 12 (8x, 12x, 16x, 20x) or 6 (8x, 12x) or null. 8x and 12x: color's when it exists (ClipGuard
+    // Meter keeps the two keys the same there: the last run decides). A level nobody read is what the programs made of it before: 1.5x-6x on
+    // the log blend between full laser (1) and 8x, 10x between 8x and 12x, 16x / 20x = 12x's. Used by the player and by ClipGuard Meter.
+    // 2.260.0: twelve levels, thirty-six
+    // factors (TITAN app 30, Valerion 108). color: Color shift correction's 30 (1.5x 2x 3x 4x 5x 6x 7x 8x 10x 12x; ParseColor also takes
+    // 2.259.0's 24 without 5x and 7x, which are then on the log blend between their neighbours, as that version gave).
     static class ShiftFix
     {
         public static readonly double[] X = { 1.5, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16, 20 };
@@ -11504,7 +13657,7 @@ namespace ClipGuard
             if (q.Length != n) return null;
             double[] k = new double[n];
             for (int i = 0; i < n; i++)
-                if (!double.TryParse(q[i].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out k[i]) || k[i] < 0.5 || k[i] > 2.0) return null;
+                if (!double.TryParse(q[i].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out k[i]) || !(k[i] >= 0.5 && k[i] <= 2.0)) return null;   // 2.261.0: written so "not a number" is refused too
             return k;
         }
         static double Lb(double a, double b, double xa, double xb, double x) { return a + (b - a) * (Math.Log(x) - Math.Log(xa)) / (Math.Log(xb) - Math.Log(xa)); }
@@ -11512,7 +13665,7 @@ namespace ClipGuard
         {
             double[] k = Parse(t, 30);
             if (k != null) return k;
-            double[] o = Parse(t, 24);   // an older form without 5x and 7x: 1.5 2 3 4 6 8 10 12
+            double[] o = Parse(t, 24);   // 2.259.0: 1.5 2 3 4 6 8 10 12
             if (o == null) return null;
             k = new double[30];
             for (int c = 0; c < 3; c++)
@@ -11542,23 +13695,21 @@ namespace ClipGuard
             return d;
         }
     }
-
     static class TitanLaser
     {
-        const string Dm = "xgimi.hardware.gmpf.IDisplayManager/default";   // DisplayManager 168 setScreenOnOffWithAction(bool, 1): the screen off
+        const string Svc = "xgimi.hardware.gmpf.IGmTvManager/default";
         static Process sh;
         static readonly System.Collections.Concurrent.BlockingCollection<string> lines = new System.Collections.Concurrent.BlockingCollection<string>();
         static string dev = "";
-        public static string Ip = "";   // 1.15.0: the projector's address (the laser app)
-        static string adbPath = "";
-        public static string AdbRun(string args, int ms) { return adbPath.Length == 0 || dev.Length == 0 ? "" : Run(adbPath, "-s " + dev + " " + args, ms); }   // 1.15.0: installs the laser app
-        // 1.10.1: the Valerion (VisionMaster Max): its direct laser switch through its video service, setItem
-        // {"video_item_value":{"id":86,"value":0/1}} = HisLaserCtrl::SetLaserScreenEnabler (5-8 ms in the projector;
-        // 1.10.0's Audio Only took ~220 ms off with its own 200 ms wait and ~550 ms on, and switched VRR, motion
-        // clearness and game mode). It skips a command while the laser is still switching, so Set() sends it once
-        // more 300 ms later (a repeat in the same state is skipped harmlessly).
+        // 2.168.6: the Valerion (VisionMaster Max): its video service's setItem {"audio_only":0/1} (0 = screen off,
+        // 1 = on), the same SetBacklightOnOff its Audio Only menu uses; adb may call it (tested 5 Dec 2026: off and
+        // on 3 of 3; call times off ~220 ms incl. the projector's own 200 ms wait, on ~550 ms)
         public static bool Valerion;
         const string Vs = "vendor.vt.hs_av_service.IHisSystemApiAidl/default";
+        // 2.168.9: the Valerion's direct laser switch: setItem {"video_item_value":{"id":86,"value":0/1}} =
+        // HisLaserCtrl::SetLaserScreenEnabler (5-8 ms in the projector, no 200 ms wait, no VRR / game mode
+        // switching; tested 5 Dec). It skips the command while the laser is still switching ("ongoing"),
+        // so Set() sends it once more 300 ms later (a repeat in the same state is skipped harmlessly).
         public static string OffCmd { get { return Valerion ? "service call " + Vs + " 2 s16 '{\"video_item_value\":{\"id\":86,\"value\":0}}'" : "service call " + Dm + " 168 i32 0 i32 1"; } }
         public static string OnCmd { get { return Valerion ? "service call " + Vs + " 2 s16 '{\"video_item_value\":{\"id\":86,\"value\":1}}'" : "service call " + Dm + " 168 i32 1 i32 1"; } }
         static int setSeq;
@@ -11566,16 +13717,17 @@ namespace ClipGuard
 
         public static readonly string LogPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipGuard", "MediaPlayer", "laser.log");
         static readonly object logGate = new object(), execGate = new object();
-        // 1.20.0: the line is only handed over here and written by a thread of its own (before: the caller, the laser loop mostly,
-        // opened the file, wrote and closed it for every line, and waited for the disk). The lines keep their order and the time they
-        // were handed over; a normal close writes out what is still waiting (up to 2 s). At 1 MB the file becomes laser.old.log (the one
+        // 2.255.0: 1. the line is only handed over here and written by a thread of its own
+        // (before: the caller, the laser loop mostly, checked the file's size, opened it, wrote and closed it for every line, and
+        // waited for the disk). The lines keep their order and the time they were handed over. A normal close writes out what is
+        // still waiting (up to 2 s); after a crash the last few may be missing. 2. at 1 MB the file becomes laser.old.log (the one
         // before is replaced) and a new one starts (before: the whole log was deleted).
         static readonly System.Collections.Concurrent.BlockingCollection<string> logQ = new System.Collections.Concurrent.BlockingCollection<string>();
         static Thread logThread;
         static int logWaiting;   // lines handed over and not in the file yet
         public static void Log(string line)
         {
-            line = Regex.Replace(line, @"--es key \S+", "--es key (hidden)");
+            line = Regex.Replace(line, @"--es key \S+", "--es key (hidden)");   // 2.244.7: the laser app's key stays out of the log
             try
             {
                 string full = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture) + "  " + line.Replace("\r", " ").Replace("\n", " | ") + "\r\n";
@@ -11645,19 +13797,40 @@ namespace ClipGuard
         }
 
         static bool Alive() { try { return sh != null && !sh.HasExited; } catch (Exception) { return false; } }
+        // 2.232.0: the TITAN's address (for the laser app) and a separate adb run (installing the app)
+        public static string Ip = "";
+        static string adbPath = "";
+        // 2.268.0: the TITAN's power key for the tablet app, on its own adb run (the laser's shell is left alone; works
+        // whichever projector is chosen). Only when the device at the address is the XGIMI.
+        public static string PowerKey(string adb, string ip)
+        {
+            if (!File.Exists(adb)) return "TITAN: adb.exe is missing";
+            string d = ip + ":5555";
+            string c = Run(adb, "connect " + d, 6000);
+            if (c.IndexOf("connected", StringComparison.OrdinalIgnoreCase) < 0) return "TITAN: no answer at " + ip;
+            string model = Run(adb, "-s " + d + " shell getprop ro.product.model", 5000);
+            if (model.IndexOf("XGIMI", StringComparison.OrdinalIgnoreCase) < 0) return "TITAN: the device at " + ip + " is not the TITAN";
+            Run(adb, "-s " + d + " shell input keyevent 26", 8000);
+            GmOnSeen();   // 2.275.0: the film picture's values go into the Game picture again after the power key
+            return "TITAN: power sent";
+        }
+        public static string AdbRun(string args, int ms) { return adbPath.Length == 0 || dev.Length == 0 ? "" : Run(adbPath, "-s " + dev + " " + args, ms); }
 
         // Connects (once) and opens the shell. Null when ready, else why not.
-        public static string Open(string adb, string ip, bool valerion)
+        public static string Open(string adb, string ip, bool valerion = false)
         {
-            if (!File.Exists(adb)) return "adb.exe is missing";
-            adbPath = adb;
+            // public 2.0.0: adb is not shipped: fetched here the first time a projector is tried (the search at start, the meter)
+            if (!File.Exists(adb)) { string dw = MediaPlayer.AdbDownload(delegate { }); if (dw != null) return dw; adb = MediaPlayer.AdbPath(); }
+            if (!File.Exists(adb)) return "adb.exe is missing from the player's adb folder";
             string d = ip + ":5555";
+            if (Ip != ip) { LaserApp.Retry(); LaserQueue.CloseNow(); Ip = ip; }   // 2.232.0: the laser app is at the projector's address   // 2.244.17: either one's
+            adbPath = adb;
             if (Alive() && dev == d && Valerion == valerion) return null;
             Valerion = valerion;
             try { if (sh != null) { sh.Kill(); sh.Dispose(); } } catch (Exception) { }
             sh = null;
             string c = Run(adb, "connect " + d, 6000);
-            if (c.IndexOf("connected", StringComparison.OrdinalIgnoreCase) < 0) return "no adb at " + d + (valerion ? " (USB debugging on?)" : " (ADB over network on?)");
+            if (c.IndexOf("connected", StringComparison.OrdinalIgnoreCase) < 0) return "no adb at " + d + " (ADB over network / USB debugging on? the address is " + (valerion ? "ValerionAdbIp" : "TitanAdbIp") + " in clipguard.ini)";
             string st = Run(adb, "-s " + d + " get-state", 4000);
             if (st.IndexOf("unauthorized", StringComparison.OrdinalIgnoreCase) >= 0) return "allow this PC on the projector (Allow debugging), then Enter again";
             ProcessStartInfo psi = new ProcessStartInfo(adb, "-s " + d + " shell");
@@ -11667,11 +13840,11 @@ namespace ClipGuard
             sh.OutputDataReceived += (o, e) => { if (e.Data != null) lines.Add(e.Data); };
             sh.ErrorDataReceived += (o, e) => { if (e.Data != null) lines.Add(e.Data); };
             sh.BeginOutputReadLine(); sh.BeginErrorReadLine();
-            dev = d; if (Ip != ip) { LaserApp.Retry(); LaserQueue.CloseNow(); } Ip = ip;
+            dev = d;
             double ms;
             string ok = Exec("echo ready", 5000, out ms);
             if (ok == null || !ok.Contains("ready")) return "the adb shell did not answer";
-            // only an XGIMI projector: anything else is closed again
+            // 2.164.0: only the TITAN (its address can change): anything else is closed again
             string model = Exec("getprop ro.product.model; getprop ro.product.brand", 3000, out ms) ?? "";
             Log("model: " + model);
             bool okDev = valerion ? (model.IndexOf("VALERION", StringComparison.OrdinalIgnoreCase) >= 0 || model.IndexOf("VisionMaster", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -11680,20 +13853,15 @@ namespace ClipGuard
             {
                 try { sh.Kill(); } catch (Exception) { }
                 sh = null; dev = "";
-                return "the device at " + d + " is not " + (valerion ? "a Valerion" : "an XGIMI projector") + " (" + model + ")";
+                return "the device at " + d + " is not the " + Name + " (" + model + "); set " + (valerion ? "ValerionAdbIp" : "TitanAdbIp") + " in clipguard.ini";
             }
-            IsTitan = !valerion && model.IndexOf("TITAN", StringComparison.OrdinalIgnoreCase) >= 0;   // 1.18.0: dynamic contrast is only touched on a TITAN
-            // 1.18.0: our Valerion program's two files, if one was ever copied to this projector by mistake, are removed (nothing else)
-            if (!valerion) { string rm = Exec("rm -f /data/local/tmp/clipguard-valerion.jar /data/local/tmp/clipguard-valerion.state 2>&1; echo done", 3000, out ms); if (rm != null && rm.Contains("done")) Log("XGIMI: no Valerion program files left on it"); }
-            if (IsTitan) DynContrastOffNow("the TITAN connected");   // 1.18.0: so at every start of the player
+            // 2.250.5: the Valerion program copied to the TITAN on 24 Dec 06:41 by mistake: our own two files there are removed (nothing else)
+            if (!valerion) { string rm = Exec("rm -f /data/local/tmp/clipguard-valerion.jar /data/local/tmp/clipguard-valerion.state 2>&1; echo done", 3000, out ms); if (rm != null && rm.Contains("done")) Log("TITAN: no Valerion program files left on it"); }
+            IsTitan = !valerion && model.IndexOf("TITAN", StringComparison.OrdinalIgnoreCase) >= 0;   // public 1.18.0: dynamic contrast is only touched on a TITAN
+            if (IsTitan) DynContrastOffNow("the TITAN connected");   // 2.250.5: so at every start of the player
             return null;
         }
 
-        // 1.18.0: the TITAN's dynamic contrast is switched off, and kept off: at every connection, film start, capture start and
-        // calibration, and read every 5 s while connected. Its switch can read off while the picture acts as if it were on, and on then
-        // off again clears it: so off is sent and read back, and only when it still reads on does on-then-off follow. IGmTvManager 113
-        // setTvDynamicContrastEnable(window 0, on) / 114 getTvDynamicContrastEnable(window 0) (as found on a TITAN Noir Max). Nothing is
-        // sent unless the read answers plainly on or off. In game mode the projector may refuse it: then it is logged and left.
         public static volatile bool IsTitan;
         public static void DynContrastOff(string when) { if (Ready && !Valerion && IsTitan) DynContrastOffNow(when); }
         static readonly object dcGate = new object();
@@ -11706,7 +13874,7 @@ namespace ClipGuard
             {
                 double ms;
                 int was = ParcelWord(Exec(DcTv + "114 i32 0", 3000, out ms));
-                if (was != 0 && was != 1) { Log("dynamic contrast (" + when + "): couldn't be read on this projector, left alone"); return; }
+                if (was != 0 && was != 1) { Log("dynamic contrast (" + when + "): couldn't be read on this projector, left alone"); return; }   // public 1.18.0
                 string off = Exec(DcTv + "113 i32 0 i32 0", 3000, out ms);
                 Thread.Sleep(200);
                 int now = ParcelWord(Exec(DcTv + "114 i32 0", 3000, out ms));
@@ -11723,7 +13891,7 @@ namespace ClipGuard
                 Log("dynamic contrast (" + when + "): was " + DcText(was) + ", off sent (answer " + ParcelWord(off) + ")" + extra + ", now " + DcText(now) + (now == 1 ? "  <- STILL ON" : ""));
             }
         }
-        // every 5 s while the TITAN is connected (the player's loop, on a worker thread): read only; when it reads on, off again
+        // 2.250.13: every 5 s while the TITAN is connected (the player's loop, on a worker thread): read only; when it reads on, off again
         static int dcBusy;
         public static void DynContrastKeep()
         {
@@ -11740,6 +13908,272 @@ namespace ClipGuard
                 finally { Interlocked.Exchange(ref dcBusy, 0); }
             });
         }
+        // 2.269.0:
+        // the TITAN's Game mode is its only way to full 4:4:4 chroma, but it brings its own picture values and
+        // 60 Hz. Tested 31 Dec on stock V1.3.38 (NOTES-TITAN-444-without-game-mode-2026-12-31.md): 1. the picture values written with
+        // the ordinary setters while Game mode is on are stored in the Game picture (still there after Game mode off and on);
+        // 2. the debug commands "setsoctiming 11" + "vrr 1" (what the projector itself does for Original frame rate: "Enter RealCinema
+        // mode: set timing to REAL_CINEMA, enable VRR") bring 24p back in Game mode and are NOT stored.
+        // Only on the firmware these call numbers were read from (both services' hash below); on any other nothing is sent.
+        const string GmHash = "dda0c216eced6e8f14cbda50c8d2156a5de168f5";
+        static readonly string[][] GmItems = {
+            new[] { "Brightness", "g", "8 i32 0", "7 i32 0 i32 " }, new[] { "Contrast", "g", "6 i32 0", "5 i32 0 i32 " },
+            new[] { "Saturation", "g", "10 i32 0", "9 i32 0 i32 " }, new[] { "Sharpness", "g", "12 i32 0", "11 i32 0 i32 " },
+            new[] { "Hue", "g", "14 i32 0", "13 i32 0 i32 " },
+            new[] { "Colour temperature", "d", "5", "4 i32 " }, new[] { "Colour space", "d", "103 i32 0 i32 0", "102 i32 " },
+            new[] { "Red gain", "g", "18 i32 0", "17 i32 0 i32 " }, new[] { "Green gain", "g", "20 i32 0", "19 i32 0 i32 " }, new[] { "Blue gain", "g", "22 i32 0", "21 i32 0 i32 " },
+            new[] { "Red offset", "g", "24 i32 0", "23 i32 0 i32 " }, new[] { "Green offset", "g", "26 i32 0", "25 i32 0 i32 " }, new[] { "Blue offset", "g", "28 i32 0", "27 i32 0 i32 " },
+            new[] { "Gamma", "g", "116 i32 0", "115 i32 0 i32 " }, new[] { "Colour optimisation", "g", "112 i32 0", "119 i32 0 i32 " },
+            new[] { "Noise reduction", "g", "30 i32 0", "29 i32 0 i32 " }, new[] { "Dynamic contrast", "g", "114 i32 0", "113 i32 0 i32 " },
+            new[] { "AI contrast", "g", "157 i32 0", "156 i32 0 i32 " }, new[] { "AI contrast level", "g", "159 i32 0", "158 i32 0 i32 " },
+            new[] { "Super resolution level", "g", "108", "107 i32 " }, new[] { "Super resolution type", "g", "121", "120 i32 " },
+        };
+        public static volatile string GmFilm = "";       // the film picture's values as last read with Game mode off ("Name=value;...")
+        public static Action<string> GmFilmSave;         // the player keeps them in clipguard.ini
+        // 2.270.0:
+        // GmStock: the Game picture's own values, read just before the first copy changed anything. GmOn: the copy is the current state
+        // (only then the timing commands are sent; after "put back" they are not). Both kept in clipguard.ini by the player.
+        public static volatile string GmStock = ""; public static volatile bool GmOn; public static Action<string> GmStockSave; public static Action<bool> GmOnSave;
+        static int gmFw, gmBusy, gmWas = -1;             // gmFw: 0 not asked, 1 the tested firmware, -1 another; gmWas: Game mode as last read (1 on, 0 off)
+        static bool gmSent;                              // the two timing commands were sent for this Game mode + film rate
+        static DateTime gmFilmNext = DateTime.MinValue;
+        // 2.271.0: what the four rows of the Game mode section show
+        static string GameNo { get { return Valerion ? "Needs Laser projector TITAN" : !Ready ? "TITAN not connected" : gmFw == -1 ? "Not for this TITAN firmware (tested: V1.3.38): nothing is sent" : null; } }
+        const string GameFirst = "Turn Game mode on with the projector's remote first";
+        public static string GameStateText { get { return GameNo ?? (gmWas == 1 ? "On" : gmWas == 0 ? "Off" : "Not read yet"); } }
+        public static string GameCopyText { get { return GameNo ?? (gmWas != 1 ? GameFirst : GmFilm.Length == 0 ? "No picture settings read yet: Game mode off for a minute first" : GmOn ? "In use   (Enter: copy again)" : "Enter: copy"); } }
+        public static string GameBackText { get { return GameNo ?? (GmStock.Length == 0 ? "Nothing to put back (no copy made)" : gmWas != 1 ? GameFirst : GmOn ? "Enter: put back" : "Stock   (Enter: write it again)"); } }
+        public static string GameFpsText { get { return GameNo ?? (!GmOn ? "Not sending (your picture settings aren't in use)" : gmWas != 1 ? "Waiting for Game mode" : gmSent ? "Sent" : "Waiting for a film signal (24 or 48 Hz)"); } }
+        // the answer's text column ('g.e.t. .f.r.e.q.' ...) without the dots
+        static string ParcelText(string r)
+        {
+            if (r == null) return "";
+            StringBuilder b = new StringBuilder();
+            foreach (Match m in Regex.Matches(r, "'([^']*)'")) b.Append(m.Groups[1].Value);
+            return b.ToString().Replace(".", "");
+        }
+        static bool GmFwOk()
+        {
+            if (gmFw == 0)
+            {
+                double ms;
+                string a = ParcelText(Exec("service call " + Svc + " 16777214", 4000, out ms)), b = ParcelText(Exec("service call " + Dm + " 16777214", 4000, out ms));
+                if (a.Length < 40 || b.Length < 40) return false;
+                gmFw = a.Contains(GmHash) && b.Contains(GmHash) ? 1 : -1;
+                Log("Game mode: the projector's services " + (gmFw == 1 ? "are the tested ones (V1.3.38)" : "are NOT the tested ones: nothing is sent  [" + a + " / " + b + "]"));
+            }
+            return gmFw == 1;
+        }
+        // 1 on, 0 off, -1 not read: IDisplayManager 148, its 5th word (0 with Game mode on, 1 off: read both ways 29 and 31 Dec)
+        static int GmGame()
+        {
+            double ms; string r = Exec("service call " + Dm + " 148", 3000, out ms);
+            if (r == null) return -1;
+            MatchCollection w = Regex.Matches(Regex.Replace(r, "'[^']*'", ""), @"(?<![0-9a-fx])([0-9a-f]{8})(?![0-9a-f:])");
+            if (w.Count < 5 || w[0].Value != "00000000") return -1;
+            return w[4].Value == "00000000" ? 1 : w[4].Value == "00000001" ? 0 : -1;
+        }
+        // every value in one shell line; null when an answer is missing
+        static int[] GmRead()
+        {
+            StringBuilder c = new StringBuilder();
+            foreach (string[] it in GmItems) c.Append(c.Length > 0 ? "; " : "").Append("service call ").Append(it[1] == "g" ? Svc : Dm).Append(' ').Append(it[2]);
+            double ms; string r = Exec(c.ToString(), 20000, out ms);
+            if (r == null) return null;
+            string[] p = r.Split(new[] { "Result:" }, StringSplitOptions.None);
+            if (p.Length != GmItems.Length + 1) { Log("Game mode: read gave " + (p.Length - 1) + " answers, not " + GmItems.Length); return null; }
+            int[] v = new int[GmItems.Length];
+            for (int i = 0; i < v.Length; i++) v[i] = ParcelWord(p[i + 1]);
+            return v;
+        }
+        static string GmPack(int[] v) { StringBuilder b = new StringBuilder(); for (int i = 0; i < v.Length; i++) b.Append(GmItems[i][0]).Append('=').Append(v[i].ToString(CultureInfo.InvariantCulture)).Append(';'); return b.ToString(); }
+        static int GmWant(string film, string name) { Match m = Regex.Match(film, "(?:^|;)" + Regex.Escape(name) + @"=(-?\d+);"); return m.Success ? int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) : -1; }
+        // the signal coming in is a film rate (23.976 / 24 / 47.952 / 48): the projector's own answer in mHz
+        static bool GmFilmRate(out int f)
+        {
+            double ms; Match m = Regex.Match(ParcelText(Exec("service call " + Dm + " 39 s16 getInputSourceFreq s16 0 s16 0 s16 0", 4000, out ms)), @"freq:(\d+)");
+            f = m.Success ? int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) : 0;
+            return (f >= 23900 && f <= 24100) || (f >= 47800 && f <= 48100);
+        }
+        static void GmTiming(string why, int f)
+        {
+            double ms;
+            string a = ParcelText(Exec("service call " + Dm + " 39 s16 setsoctiming s16 11 s16 0 s16 0", 6000, out ms));
+            Thread.Sleep(2000);
+            string b = Exec("service call " + Dm + " 39 s16 vrr s16 1 s16 0 s16 0", 10000, out ms);
+            Log("Game mode: Original frame rate sent (" + why + ", signal " + (f / 1000.0).ToString("0.000", CultureInfo.InvariantCulture) + " Hz): setsoctiming 11 -> " + (a.Length > 0 ? a : "(none)") + ", vrr 1 -> " + (b == null ? "no answer" : "answered"));
+        }
+        // every 5 s while the TITAN is connected (the player's loop, on a worker thread). Game mode off: the film picture's values are
+        // read (at most once a minute) and kept. Game mode on with a film rate coming in: the two timing commands, once; again after
+        // Game mode was off or the signal left the film rates.
+        public static void GameKeep()
+        {
+            if (!Ready || Valerion || Interlocked.Exchange(ref gmBusy, 1) == 1) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    if (!Alive() || !GmFwOk()) return;
+                    int g = GmGame();
+                    if (g < 0) return;
+                    if (g != gmWas) { Log("Game mode: " + (g == 1 ? "on" : "off")); gmWas = g; if (g == 0) gmFilmNext = DateTime.Now.AddSeconds(10); else GmOnSeen(); }   // the projector settles first; 2.275.0: on = send again
+                    if (g == 0)
+                    {
+                        gmSent = false;
+                        if (DateTime.Now < gmFilmNext) return;
+                        gmFilmNext = DateTime.Now.AddSeconds(60);
+                        int[] v = GmRead();
+                        if (v == null || GmGame() != 0) return;   // Game mode came on meanwhile: not the film picture's values
+                        string s = GmPack(v);
+                        if (s != GmFilm) { GmFilm = s; Log("Game mode: film picture values kept: " + s); Action<string> save = GmFilmSave; if (save != null) save(s); }
+                    }
+                    else
+                    {
+                        long nowT = DateTime.Now.Ticks;   // 2.275.0: the two sends after Game mode came on
+                        if (nowT >= Interlocked.Read(ref gmAt1)) { Interlocked.Exchange(ref gmAt1, long.MaxValue); gmAgain = true; }
+                        if (nowT >= Interlocked.Read(ref gmAt2)) { Interlocked.Exchange(ref gmAt2, long.MaxValue); gmAgain = true; }
+                        if (GmOn && gmAgain && GmFilm.Length > 0) { gmAgain = false; GmAgain(); }   // 2.274.0
+                        int f; bool film = GmFilmRate(out f);
+                        if (film && !gmSent && GmOn) { GmTiming("Game mode on", f); gmSent = true; }   // 2.270.0: only while the copy is the current state
+                        else if (!film && f > 0) gmSent = false;
+                    }
+                }
+                catch (Exception ex) { Log("Game mode: " + ex.Message); }
+                finally { Interlocked.Exchange(ref gmBusy, 0); }
+            });
+        }
+        // 2.274.0: the film picture's values are written into the Game picture again at program
+        // start and at every film start, while Game mode is on and the copy is in use. Only the picture values (IGmTvManager), each
+        // written whether or not it reads the same; GmStock and GmOn are not touched. Runs inside GameKeep (gmBusy held).
+        static volatile bool gmAgain = true;             // true at program start; GameFilmStart sets it
+        public static void GameFilmStart() { gmAgain = true; }
+        // 2.275.0: the projector puts the stock Game picture back about 3 s after a power-on (its log, 31 Dec: ClipGuard saw "Game mode:
+        // on" at 17:27:30, the projector's reset came at 17:27:33). So each time GameKeep sees Game mode come on, and each time the
+        // player itself sends the power key, the film picture's values are written again twice: about 10 s and about 30 s later
+        // (GameKeep runs every 5 s). The 10 and 30 are our own numbers, not measured limits. Same rule as 2.274.0: only while
+        // the copy is in use (GmOn) and Game mode is on.
+        static long gmAt1 = long.MaxValue, gmAt2 = long.MaxValue;
+        static void GmOnSeen()
+        {
+            Interlocked.Exchange(ref gmAt1, DateTime.Now.AddSeconds(10).Ticks);
+            Interlocked.Exchange(ref gmAt2, DateTime.Now.AddSeconds(30).Ticks);
+        }
+        static void GmAgain()
+        {
+            string film = GmFilm; int n = 0, ok = 0; double ms;
+            for (int i = 0; i < GmItems.Length; i++)
+            {
+                if (GmItems[i][1] != "g") continue;
+                int want = GmWant(film, GmItems[i][0]);
+                if (want < 0) continue;
+                string r = Exec("service call " + Svc + " " + GmItems[i][3] + want.ToString(CultureInfo.InvariantCulture), 10000, out ms);
+                n++; if (r != null) ok++;
+                Thread.Sleep(300);
+            }
+            Log("Game mode: film picture values written again: " + ok + " of " + n + " answered");
+        }
+        // The Settings row: Game mode on (the projector's menu), then every value that differs from the film picture's is written and
+        // all are read back. What it says goes on the row.
+        public static string GameCopy()
+        {
+            if (Valerion) return "Needs Laser projector TITAN";
+            if (!Ready) return "The TITAN isn't connected";
+            Stopwatch wait = Stopwatch.StartNew();
+            while (Interlocked.Exchange(ref gmBusy, 1) == 1) { if (wait.ElapsedMilliseconds > 30000) return "The TITAN is busy, try again"; Thread.Sleep(100); }
+            try
+            {
+                if (!GmFwOk()) return gmFw == -1 ? "Not done: this TITAN's firmware isn't the tested one (V1.3.38)" : "No answer from the TITAN";
+                int g = GmGame();
+                if (g < 0) return "No answer from the TITAN";
+                gmWas = g;
+                if (g != 1) return "Turn Game mode on in the projector's menu first";
+                string film = GmFilm;
+                if (film.Length == 0) return "No film picture kept yet: Game mode off for a minute, then on again";
+                int[] cur = GmRead();
+                if (cur == null) return "No answer from the TITAN";
+                if (GmStock.Length == 0) { string st = GmPack(cur); GmStock = st; Log("Game mode copy: the Game picture's own values kept first: " + st); Action<string> ss = GmStockSave; if (ss != null) ss(st); }   // 2.270.0
+                int changed = 0, known = 0; double ms;
+                for (int i = 0; i < GmItems.Length; i++)
+                {
+                    int want = GmWant(film, GmItems[i][0]);
+                    if (want < 0 || cur[i] < 0) continue;
+                    known++;
+                    // 2.274.0: the picture values are written even when they read the same. After a power-on the projector puts the stock
+                    // Game picture on screen (its own setGamePictureMode, 8 s after wake-up: its log, 31 Dec) while these reads still answer
+                    // the copied values; a write of the same value is applied (its log, 31 Dec). Colour temperature and colour space
+                    // (IDisplayManager) were not reset by that and are written only when they differ, as before.
+                    if (want == cur[i] && GmItems[i][1] != "g") continue;
+                    string r = Exec("service call " + (GmItems[i][1] == "g" ? Svc : Dm) + " " + GmItems[i][3] + want.ToString(CultureInfo.InvariantCulture), 10000, out ms);
+                    Log("Game mode copy: " + GmItems[i][0] + " " + cur[i] + " -> " + want + "  -> " + (r ?? "(no answer)"));
+                    changed++;
+                    Thread.Sleep(GmItems[i][1] == "d" ? 2500 : 300);
+                }
+                if (changed > 0) Thread.Sleep(500);
+                int[] now = GmRead();
+                if (now == null) return "Sent, but the read-back got no answer";
+                List<string> bad = new List<string>();
+                for (int i = 0; i < GmItems.Length; i++)
+                {
+                    int want = GmWant(film, GmItems[i][0]);
+                    if (want >= 0 && now[i] >= 0 && now[i] != want) bad.Add(GmItems[i][0] + " reads " + now[i] + ", wanted " + want);
+                }
+                { GmOn = true; Action<bool> so = GmOnSave; if (so != null) so(true); }   // 2.270.0
+                int f; bool rate = GmFilmRate(out f);
+                if (rate) { GmTiming("copy", f); gmSent = true; }
+                string msg = bad.Count > 0 ? "Not all copied: " + string.Join("; ", bad.ToArray()) : "Copied: " + known + " settings match (" + changed + " changed)" + (rate ? ", Original frame rate sent" : "");
+                Log("Game mode copy: " + msg + "  now: " + GmPack(now));
+                return msg;
+            }
+            catch (Exception ex) { return "Game mode copy: " + ex.Message; }
+            finally { Interlocked.Exchange(ref gmBusy, 0); }
+        }
+        // 2.270.0: Left on the row: the Game picture's own values (GmStock) go back, all are read back, and the timing commands are no
+        // longer sent. The timing already sent stays until Game mode is next switched off and on: the projector then sets its own
+        // again (its log, 31 Dec: "Apply RealCinema mode to 0" each time Game mode comes on). No command that undoes it at once is tested.
+        public static string GameRestore()
+        {
+            if (Valerion) return "Needs Laser projector TITAN";
+            if (!Ready) return "The TITAN isn't connected";
+            Stopwatch wait = Stopwatch.StartNew();
+            while (Interlocked.Exchange(ref gmBusy, 1) == 1) { if (wait.ElapsedMilliseconds > 30000) return "The TITAN is busy, try again"; Thread.Sleep(100); }
+            try
+            {
+                if (!GmFwOk()) return gmFw == -1 ? "Not done: this TITAN's firmware isn't the tested one (V1.3.38)" : "No answer from the TITAN";
+                int g = GmGame();
+                if (g < 0) return "No answer from the TITAN";
+                gmWas = g;
+                if (g != 1) return "Turn Game mode on in the projector's menu first";
+                string stock = GmStock;
+                if (stock.Length == 0) return "Nothing to put back: no copy was made from this PC";
+                int[] cur = GmRead();
+                if (cur == null) return "No answer from the TITAN";
+                int changed = 0; double ms;
+                for (int i = 0; i < GmItems.Length; i++)
+                {
+                    int want = GmWant(stock, GmItems[i][0]);
+                    if (want < 0 || cur[i] < 0 || want == cur[i]) continue;
+                    string r = Exec("service call " + (GmItems[i][1] == "g" ? Svc : Dm) + " " + GmItems[i][3] + want.ToString(CultureInfo.InvariantCulture), 10000, out ms);
+                    Log("Game mode put back: " + GmItems[i][0] + " " + cur[i] + " -> " + want + "  -> " + (r ?? "(no answer)"));
+                    changed++;
+                    Thread.Sleep(GmItems[i][1] == "d" ? 2500 : 300);
+                }
+                if (changed > 0) Thread.Sleep(500);
+                int[] now = GmRead();
+                if (now == null) return "Sent, but the read-back got no answer";
+                List<string> bad = new List<string>();
+                for (int i = 0; i < GmItems.Length; i++)
+                {
+                    int want = GmWant(stock, GmItems[i][0]);
+                    if (want >= 0 && now[i] >= 0 && now[i] != want) bad.Add(GmItems[i][0] + " reads " + now[i] + ", wanted " + want);
+                }
+                { GmOn = false; Action<bool> so = GmOnSave; if (so != null) so(false); }
+                string msg = bad.Count > 0 ? "Not all put back: " + string.Join("; ", bad.ToArray()) : "Stock Game picture back (" + changed + " changed). Game mode off and on once for its own frame rate";
+                Log("Game mode put back: " + msg + "  now: " + GmPack(now));
+                return msg;
+            }
+            catch (Exception ex) { return "Game mode put back: " + ex.Message; }
+            finally { Interlocked.Exchange(ref gmBusy, 0); }
+        }
         // "Result: Parcel(00000000 0000000x ...)": the answer's value when the call went through (no exception), else -1
         static int ParcelWord(string r)
         {
@@ -11749,14 +14183,86 @@ namespace ClipGuard
         }
 
         // One shell command; its output, or null after ms. ms out = the round trip.
-        // 1.11.0: DBLE off at cuts: the TITAN's DBLE on / off, IDisplayManager 172 (i32 0 = off, i32 1 = on); the
-        // level is left alone.
+        public static string Exec(string cmd, int timeout, out double ms)
+        {
+            lock (execGate) return ExecLocked(cmd, timeout, out ms);
+        }
+        static long execNo;   // 2.261.0: the commands sent, for each one's end mark (under execGate)
+        static string ExecLocked(string cmd, int timeout, out double ms)
+        {
+            ms = 0;
+            if (!Alive()) return null;
+            string item; while (lines.TryTake(out item)) { }
+            Stopwatch sw = Stopwatch.StartNew();
+            // 2.261.0: each command has its own numbered end mark. With one mark for all, the answer of a
+            // command that timed out, arriving late, was taken as the next command's. An older command's lines and mark are now thrown away.
+            string mark = "__CG_END_" + (++execNo).ToString(CultureInfo.InvariantCulture) + "__";
+            sh.StandardInput.WriteLine(cmd + "; echo " + mark);
+            sh.StandardInput.Flush();
+            StringBuilder b = new StringBuilder();
+            while (sw.ElapsedMilliseconds < timeout)
+            {
+                if (!lines.TryTake(out item, 100)) continue;
+                if (item.Contains(mark)) { ms = sw.Elapsed.TotalMilliseconds; return b.ToString().Trim(); }
+                if (item.Contains("__CG_END_")) { b.Length = 0; continue; }   // an older command's end: what came before it was that command's
+                b.Append(item).Append(' ');
+            }
+            Log(cmd + "  -> no answer in " + timeout + " ms");
+            return null;
+        }
+
+        static string Call(string what, string args, out double ms)
+        {
+            string r = Exec("service call " + Svc + " " + args, 4000, out ms);
+            Log(what + " (service call " + args + ")  -> " + (r ?? "(none)") + string.Format(CultureInfo.InvariantCulture, "  {0:0} ms", ms));
+            return r;
+        }
+
+        public static double AvgOnMs = 650, AvgOffMs = 450;   // 2.166.0: the measured call times (start values from 5 Dec's tests)
+        // 2.238.0: the banner's line: how the last switch went (1 the laser app, 2 ADB: the app didn't answer, 3 ADB: no app)
+        // and its time (a switch sent ahead: LaserQueue.NetMs)
+        public static volatile int LastPath;
+        public static double LastMs;
+        public static volatile bool LastQueued;
+        static void NotePath(bool app, double ms) { LastPath = app ? 1 : (LaserApp.On ? 2 : 3); LastMs = ms; LastQueued = false; }
+        public static volatile bool LightUsed;   // 2.244.7: the light was switched since the player started: "on" is sent when it closes
+        public static bool Set(bool off, int frame, int peak)
+        {
+            LightUsed = true;
+            double ms = 0;
+            string r = null;
+            bool app = false;
+            if (!Valerion) { int[] rep; r = LaserApp.Call('d', 168, new[] { off ? 0 : 1, 1 }, out ms, out rep); app = r != null; }   // 2.232.0: the laser app, else ADB
+            if (!app) r = Exec(off ? OffCmd : OnCmd, 3000, out ms);   // 2.168.6: TITAN or Valerion
+            if (r != null && ms > 50 && ms < 2000) { if (off) AvgOffMs = AvgOffMs * 0.7 + ms * 0.3; else AvgOnMs = AvgOnMs * 0.7 + ms * 0.3; }   // 2.166.0: Auto timing
+            Log(string.Format(CultureInfo.InvariantCulture, "{0} for frame {1} (peak {2})  -> {3}  {4:0} ms{5}", off ? "OFF" : "ON ", frame, peak, r ?? "(no answer)", ms, app ? " via app" : ""));
+            if (!Valerion) NotePath(app, ms);
+            if (Valerion && r != null)
+            {
+                // 2.168.9: once more 300 ms later, unless another switch came first
+                int seq = Interlocked.Increment(ref setSeq);
+                string cmd = off ? OffCmd : OnCmd;
+                Thread t = new Thread(() =>
+                {
+                    Thread.Sleep(300);
+                    if (seq != Volatile.Read(ref setSeq) || !Alive()) return;
+                    double ms2; string r2 = Exec(cmd, 3000, out ms2);
+                    Log(string.Format(CultureInfo.InvariantCulture, "{0} again (in case it was skipped while switching)  -> {1}  {2:0} ms", off ? "OFF" : "ON ", r2 ?? "(no answer)", ms2));
+                });
+                t.IsBackground = true; t.Start();
+            }
+            return r != null;
+        }
+
+        // 2.169.0: DBLE off at cuts: the TITAN's DBLE on / off, IDisplayManager 172 (i32 0 = off, i32 1 = on); the
+        // level (173) is left alone. Tested by hand 6 Dec 2026 (timed batch test): 174 read back 0 / 1 after each
+        // write, the level stayed 3 (High), the picture stayed up.
         public static bool Dble(bool off, int frame)
         {
             if (Valerion) return false;
             double ms;
             int[] rep;
-            string r = LaserApp.Call('d', 172, new[] { off ? 0 : 1 }, out ms, out rep);   // 1.15.0: the laser app, else ADB
+            string r = LaserApp.Call('d', 172, new[] { off ? 0 : 1 }, out ms, out rep);   // 2.232.0: the laser app, else ADB
             bool app = r != null;
             if (!app) r = Exec("service call " + Dm + " 172 i32 " + (off ? "0" : "1"), 2000, out ms);
             Log(string.Format(CultureInfo.InvariantCulture, "DBLE {0} for frame {1}  -> {2}  {3:0} ms{4}", off ? "OFF" : "on ", frame, r ?? "(no answer)", ms, app ? " via app" : ""));
@@ -11764,8 +14270,9 @@ namespace ClipGuard
             return r != null;
         }
 
-        // 1.15.0: the Valerion's EBL (its video service's high_dynamic: 0 Off, 1 Low, 4 Medium, 2 High). Every level
-        // switches over adb and reaches the laser in about 0.1 s; the menu follows.
+        // 2.201.0: the Valerion's EBL (its video service's high_dynamic: 0 Off, 1 Low, 4 Medium, 2 High; 3 has no
+        // values on the VisionMaster Max). Tested 10 Dec 2026: every level switches over adb and reaches the laser in
+        // about 0.1 s, the menu follows.
         public static bool Ebl(int level, int frame)
         {
             if (!Valerion) return false;
@@ -11773,6 +14280,25 @@ namespace ClipGuard
             string r = Exec("service call " + Vs + " 2 s16 '{\"high_dynamic\":" + level.ToString(CultureInfo.InvariantCulture) + "}'", 2000, out ms);
             Log(string.Format(CultureInfo.InvariantCulture, "EBL {0} for frame {1}  -> {2}  {3:0} ms", level == 0 ? "OFF" : "on (" + level + ")", frame, r ?? "(no answer)", ms));
             return r != null;
+        }
+        // 2.244.20: the Valerion's laser temperature from its log (it writes it about once a second), whole C; -1 = not read
+        public static int LaserTempRead()
+        {
+            if (!Valerion) return -1;
+            double ms;
+            string r = Exec("logcat -d -t 3000 | grep 'getLaserTemperature.*index=2,' | tail -n 1", 3000, out ms);
+            Match m = r == null ? Match.Empty : Regex.Match(r, @"index=2,value=(\d+)");
+            int v; return m.Success && int.TryParse(m.Groups[1].Value, out v) && v > 5 && v < 90 ? v : -1;
+        }
+        // 2.244.19: DBLE on (1) / off (0), IDisplayManager 174 (tested by hand 6 Dec 2026: read back right after each write); -1 = not read
+        public static int DbleRead()
+        {
+            if (Valerion) return -1;
+            double ms;
+            string r = Exec("service call " + Dm + " 174", 2000, out ms);
+            Match m = r == null ? Match.Empty : Regex.Match(r, @"Parcel\(\s*00000000\s+0000000([01])\b");
+            Log("DBLE read  -> " + (m.Success ? m.Groups[1].Value : "not known") + "  (" + (r ?? "no answer") + ")  " + ms.ToString("0", CultureInfo.InvariantCulture) + " ms");
+            return m.Success ? int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) : -1;
         }
         public static int EblRead()
         {
@@ -11785,9 +14311,9 @@ namespace ClipGuard
             Match v = Regex.Match(t.ToString().Replace(".", ""), "high_dynamic\":(\\d+)");
             int n; return v.Success && int.TryParse(v.Groups[1].Value, out n) ? n : -1;
         }
-
-        // 1.15.0: Custom EBL (experimental): ClipPixel (0xBD, 2 bytes low first), Aperture (0xB8, 4 bytes), Speed (0xC0,
-        // speed and 0) to the laser board, through the video service's item data 30.
+        // 2.201.0: Custom EBL: ClipPixel (0xBD, 2 bytes low first), Aperture (0xB8, 4 bytes), Speed (0xC0, speed and 0)
+        // straight to the laser board, through the video service's item data 30 (SetLaserCmd; tested 10 Dec 2026:
+        // accepted, opcode ret 0). Item data 31 (the read) crashes the video service: never used.
         public static bool EblValues(int[] v, bool log)
         {
             if (!Valerion || v == null || v.Length < 6) return false;
@@ -11805,87 +14331,97 @@ namespace ClipGuard
             }
             return ok;
         }
-        public static string Exec(string cmd, int timeout, out double ms)
-        {
-            lock (execGate) return ExecLocked(cmd, timeout, out ms);
-        }
-        static string ExecLocked(string cmd, int timeout, out double ms)
-        {
-            ms = 0;
-            if (!Alive()) return null;
-            string item; while (lines.TryTake(out item)) { }
-            Stopwatch sw = Stopwatch.StartNew();
-            sh.StandardInput.WriteLine(cmd + "; echo __CG_END__");
-            sh.StandardInput.Flush();
-            StringBuilder b = new StringBuilder();
-            while (sw.ElapsedMilliseconds < timeout)
-            {
-                if (!lines.TryTake(out item, 100)) continue;
-                if (item.Contains("__CG_END__")) { ms = sw.Elapsed.TotalMilliseconds; return b.ToString().Trim(); }
-                b.Append(item).Append(' ');
-            }
-            Log(cmd + "  -> no answer in " + timeout + " ms");
-            return null;
-        }
 
-
-        // The switch the loop sends (DisplayManager 168), logged with the frame it was for. Auto keeps a
-        // running average of the call times (start: on 650 ms, off 450 ms).
-        public static double AvgOnMs = 650, AvgOffMs = 450;
-        // 1.15.0: the banner's line: how the last switch went (1 the laser app, 2 ADB: the app didn't answer, 3 ADB: no app)
-        // and its time (a switch sent ahead: LaserQueue.NetMs)
-        public static volatile int LastPath;
-        public static double LastMs;
-        public static volatile bool LastQueued;
-        static void NotePath(bool app, double ms) { LastPath = app ? 1 : (LaserApp.On ? 2 : 3); LastMs = ms; LastQueued = false; }
-        public static volatile bool LightUsed;   // the light was switched since the player started: "on" is sent when it closes
-        public static bool Set(bool off, int frame, int peak)
+        // 2.177.0: iris in dark scenes: the TITAN's iris, IGmTvManager 199 SetIrisLevel (F-number x10: 20, 30, 35, 40,
+        // 50, 55, 70) and 200 GetIrisLevel. Tested 6 Dec 2026: 199 with 70 gives the same light as the menu's F7.0
+        // (0.03 lux black both ways, grey and white 37% of normal) and the menu then shows its F7.0 laser lock.
+        public static bool IrisOk(int v) { return v == 20 || v == 30 || v == 35 || v == 40 || v == 50 || v == 55 || v == 70; }
+        public static bool Iris(int v, int frame)
         {
-            LightUsed = true;
-            double ms = 0;
-            string r = null;
-            bool app = false;
-            if (!Valerion) { int[] rep; r = LaserApp.Call('d', 168, new[] { off ? 0 : 1, 1 }, out ms, out rep); app = r != null; }   // 1.15.0: the laser app, else ADB
-            if (!app) r = Exec(off ? OffCmd : OnCmd, 3000, out ms);   // 1.10.0: TITAN or Valerion
-            if (r != null && ms > 50 && ms < 2000) { if (off) AvgOffMs = AvgOffMs * 0.7 + ms * 0.3; else AvgOnMs = AvgOnMs * 0.7 + ms * 0.3; }
-            Log(string.Format(CultureInfo.InvariantCulture, "{0} for frame {1} (peak {2})  -> {3}  {4:0} ms{5}", off ? "OFF" : "ON ", frame, peak, r ?? "(no answer)", ms, app ? " via app" : ""));
-            if (!Valerion) NotePath(app, ms);
-            if (Valerion && r != null)
-            {
-                // 1.10.1: once more 300 ms later, unless another switch came first
-                int seq = Interlocked.Increment(ref setSeq);
-                string cmd = off ? OffCmd : OnCmd;
-                Thread t = new Thread(() =>
-                {
-                    Thread.Sleep(300);
-                    if (seq != Volatile.Read(ref setSeq) || !Alive()) return;
-                    double ms2; string r2 = Exec(cmd, 3000, out ms2);
-                    Log(string.Format(CultureInfo.InvariantCulture, "{0} again (in case it was skipped while switching)  -> {1}  {2:0} ms", off ? "OFF" : "ON ", r2 ?? "(no answer)", ms2));
-                });
-                t.IsBackground = true; t.Start();
-            }
+            if (Valerion || !IrisOk(v)) return false;
+            double ms;
+            int[] rep;
+            string r = LaserApp.Call('g', 199, new[] { v }, out ms, out rep);   // 2.232.0: the laser app, else ADB
+            bool app = r != null;
+            if (!app) r = Exec("service call " + Svc + " 199 i32 " + v.ToString(CultureInfo.InvariantCulture), 3000, out ms);
+            Log(string.Format(CultureInfo.InvariantCulture, "iris {0} for frame {1}  -> {2}  {3:0} ms{4}", v == 70 ? "F7.0 (closed)" : "F" + (v / 10.0).ToString("0.0", CultureInfo.InvariantCulture) + " (open)", frame, r ?? "(no answer)", ms, app ? " via app" : ""));
+            NotePath(app, ms);
             return r != null;
         }
-
-        // 1.16.0: the Valerion's laser temperature from its log (it writes it about once a second), whole C; -1 = not read
-        public static int LaserTempRead()
-        {
-            if (!Valerion) return -1;
-            double ms;
-            string r = Exec("logcat -d -t 3000 | grep 'getLaserTemperature.*index=2,' | tail -n 1", 3000, out ms);
-            Match m = r == null ? Match.Empty : Regex.Match(r, @"index=2,value=(\d+)");
-            int v; return m.Success && int.TryParse(m.Groups[1].Value, out v) && v > 5 && v < 90 ? v : -1;
-        }
-        // DBLE on (1) / off (0), read (IDisplayManager 174); -1 = not read
-        public static int DbleRead()
+        public static int IrisRead()
         {
             if (Valerion) return -1;
             double ms;
-            string r = Exec("service call " + Dm + " 174", 2000, out ms);
-            Match m = r == null ? Match.Empty : Regex.Match(r, @"Parcel\(\s*00000000\s+0000000([01])\b");
-            Log("DBLE read  -> " + (m.Success ? m.Groups[1].Value : "not known") + "  (" + (r ?? "no answer") + ")  " + ms.ToString("0", CultureInfo.InvariantCulture) + " ms");
-            return m.Success ? int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) : -1;
+            {   // 2.232.0: the laser app, else ADB (the reply: the exception code, then the level)
+                int[] rep;
+                string ra = LaserApp.Call('g', 200, new int[0], out ms, out rep);
+                if (ra != null && rep != null && rep.Length >= 2 && rep[0] == 0) { Log(string.Format(CultureInfo.InvariantCulture, "iris read  -> {0}  ({1})  {2:0} ms via app", rep[1], ra, ms)); return rep[1]; }
+            }
+            string r = Exec("service call " + Svc + " 200", 3000, out ms);
+            if (r == null) return -1;
+            System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(r, @"Parcel\(\s*([0-9a-f]{8})\s+([0-9a-f]{8})");
+            int v = -1;
+            if (m.Success) { try { v = Convert.ToInt32(m.Groups[2].Value, 16); } catch (Exception) { v = -1; } }
+            Log(string.Format(CultureInfo.InvariantCulture, "iris read  -> {0}  ({1})  {2:0} ms", v, r, ms));
+            return v;
         }
+
+        public static string Off(out double ms) { return Call("laser off: setVideoMute(1, 0)", "46 i32 1 i32 0", out ms); }
+        public static string On(out double ms) { return Call("laser on: setVideoUnmute(1)", "47 i32 1", out ms); }
+
+        const string Dm = "xgimi.hardware.gmpf.IDisplayManager/default";
+        // 2.165.5: two untried calls from the TITAN's stock call list: ProjectorFocusManager 74
+        // setLightSourceOnOff(bool) and DisplayManager 33 setScreenMute(byte) (1 = mute is a guess)
+        const string Pf = "xgimi.hardware.gmpf.IProjectorFocusManager/default";
+        // 2.168.1: can "on" go out while "off" is still running? The off call runs in the background of the
+        // projector's shell and on is sent 100, 250 and 400 ms later, each time stamped by the projector's
+        // own clock (/proc/uptime, 10 ms). If on's answer comes about its usual time after it was sent, the
+        // two ran side by side; if it only comes after off's answer, the projector queued it. Watch the light:
+        // side by side = off, then back on quickly; queued = off for about a second.
+        static string Overlap(Action<string> state)
+        {
+            string offC = "service call " + Dm + " 168 i32 0 i32 1 >/dev/null", onC = "service call " + Dm + " 168 i32 1 i32 1 >/dev/null";
+            StringBuilder res = new StringBuilder();
+            foreach (int gap in new[] { 100, 250, 400 })
+            {
+                state("6: overlap, on " + gap + " ms after off...");
+                double ms;
+                string cmd = "T0=$(cut -d' ' -f1 /proc/uptime); (" + offC + "; echo OFFDONE $(cut -d' ' -f1 /proc/uptime)) & sleep " + (gap / 1000.0).ToString("0.000", CultureInfo.InvariantCulture) +
+                    "; echo ONSEND $(cut -d' ' -f1 /proc/uptime); " + onC + "; echo ONDONE $(cut -d' ' -f1 /proc/uptime); wait; echo START $T0";
+                string r = Exec(cmd, 6000, out ms) ?? "(none)";
+                Log("overlap, on " + gap + " ms after off: " + r + string.Format(CultureInfo.InvariantCulture, "  ({0:0} ms in all)", ms));
+                Func<string, double> at = tag => { int i = r.IndexOf(tag + " "); double v; return i >= 0 && double.TryParse(r.Substring(i + tag.Length + 1).Split(' ')[0], NumberStyles.Float, CultureInfo.InvariantCulture, out v) ? v : -1; };
+                double t0 = at("START"), offDone = at("OFFDONE"), onSend = at("ONSEND"), onDone = at("ONDONE");
+                if (t0 > 0 && offDone > 0 && onSend > 0 && onDone > 0)
+                {
+                    string line = string.Format(CultureInfo.InvariantCulture, "gap {0} ms: off answered at {1:0} ms, on sent at {2:0}, on answered at {3:0} ({4})", gap, (offDone - t0) * 1000, (onSend - t0) * 1000, (onDone - t0) * 1000,
+                        onDone >= offDone + 0.3 && onSend < offDone ? "on waited for off: queued" : "on did not wait for off: side by side");
+                    Log("overlap: " + line);
+                    res.Append(line).Append("; ");
+                }
+                Thread.Sleep(2500);
+                Exec(onC, 4000, out ms);   // make sure it ends on
+                Thread.Sleep(1500);
+            }
+            return res.Length > 0 ? res.ToString().TrimEnd(' ', ';') : "6: overlap: no times came back (see laser.log)";
+        }
+
+        public static readonly string[] MethodNames = { "1: video mute (46 / 47)", "2: screen off with action (168)", "3: screen off (27)", "4: light source off (74)", "5: screen mute (33)", "6: overlap (on sent before off answers)" };
+        static readonly string[,] MethodCmds = {
+            { "service call " + Svc + " 46 i32 1 i32 0", "service call " + Svc + " 47 i32 1" },
+            { "service call " + Dm + " 168 i32 0 i32 1", "service call " + Dm + " 168 i32 1 i32 1" },
+            { "service call " + Dm + " 27 i32 0", "service call " + Dm + " 27 i32 1" },
+            { "service call " + Pf + " 74 i32 0", "service call " + Pf + " 74 i32 1" },
+            { "service call " + Dm + " 33 i32 1", "service call " + Dm + " 33 i32 0" },
+            { "", "" } };
+        static void ScreenStatus(string what)
+        {
+            double ms; string r = Exec("service call " + Dm + " 28", 3000, out ms);
+            Log(what + ": getScreenOnOff (DisplayManager 28)  -> " + (r ?? "(none)"));
+        }
+
+        // 2.168.7: finds the chosen projector on this PC's network (from public 1.10.0): every address with port 5555
+        // open, then adb and the model (XGIMI / VALERION)
         // Is it a VisionMaster Max? EBL+'s numbers were measured on one, so it only runs on a projector with the same laser table (the currents in its
         // DLP_SSI.ini, only read). 1 yes, 2 no, 0 not read
         const string MaxPrint = "a1f1e9d5905624451f6531ed2a63afbfba9c3b4c";
@@ -11906,29 +14442,12 @@ namespace ClipGuard
             Log("EBL+: the projector's laser table: " + (print == MaxPrint ? "the VisionMaster Max's" : "not the one EBL+ was measured with (" + print + "): EBL+ stays off"));
             return print == MaxPrint ? 1 : 2;
         }
-        // The test row: off for 2 seconds, then on (the shell must be open)
-        public static string Test(Action<string> state)
-        {
-            Log("test on " + dev);
-            double m1, m2;
-            state("Light off...");
-            string a = Exec(OffCmd, 4000, out m1);
-            Log(string.Format(CultureInfo.InvariantCulture, "test off  -> {0}  {1:0} ms", a ?? "(none)", m1));
-            state("Light off (" + m1.ToString("0", CultureInfo.InvariantCulture) + " ms). Back on in 2 s...");
-            Thread.Sleep(2000);
-            string b = Exec(OnCmd, 4000, out m2);
-            Log(string.Format(CultureInfo.InvariantCulture, "test on  -> {0}  {1:0} ms", b ?? "(none)", m2));
-            if (a == null || b == null) return "A step got no answer (see laser.log)";
-            return string.Format(CultureInfo.InvariantCulture, "Done: off {0:0} ms, on {1:0} ms   (Enter: again)", m1, m2);
-        }
-
-        // Finds the projector: every /24 network of this PC is tried on port 5555 (300 ms each, all at
-        // once), and each answer is opened and checked for an XGIMI model. The address, or null.
         public static string LastFindWhy = "";
-        public static string WrongPj = "";   // 1.17.0: the other projector, found while looking for this one: "TITAN at 192.168.0.5" (empty: none)
+        public static string WrongPj = "";
         public static string Find(string adb, bool valerion)
         {
-            LastFindWhy = ""; WrongPj = "";
+            LastFindWhy = "";
+            WrongPj = "";
             List<string> open = new List<string>();
             object gate = new object();
             List<Thread> threads = new List<Thread>();
@@ -11978,6 +14497,41 @@ namespace ClipGuard
                 }
             }
             return null;
+        }
+
+        public static string Test(string adb, string ip, int method, Action<string> state, bool valerion = false)
+        {
+            method = Math.Max(0, Math.Min(MethodNames.Length - 1, method));
+            Log("test on " + ip + ", method " + MethodNames[method]);
+            string why = Open(adb, ip, valerion);
+            if (why != null) { Log(why); return why; }
+            double m0, m1, m2;
+            if (Valerion)
+            {
+                // 2.168.6: the Valerion's one way: off, 2 s, on (2.168.9: laser screen, id 86)
+                state("Valerion: off...");
+                string va = Exec(OffCmd, 4000, out m1); Log("off: " + OffCmd + "  -> " + (va ?? "(none)") + string.Format(CultureInfo.InvariantCulture, "  {0:0} ms", m1));
+                state("Valerion: off (" + m1.ToString("0", CultureInfo.InvariantCulture) + " ms). On in 2 s...");
+                Thread.Sleep(2000);
+                string vb = Exec(OnCmd, 4000, out m2); Log("on: " + OnCmd + "  -> " + (vb ?? "(none)") + string.Format(CultureInfo.InvariantCulture, "  {0:0} ms", m2));
+                if (va == null || vb == null) return "Valerion: a step got no answer (see laser.log)";
+                return string.Format(CultureInfo.InvariantCulture, "Valerion: off {0:0} ms, on {1:0} ms   (Enter: again)", m1, m2);
+            }
+            if (method == 5) return Overlap(state);   // 2.168.1
+            if (method > 0) ScreenStatus("status before");
+            else Call("status before: getVideoMuteStatus(1)", "48 i32 1", out m0);
+            state(MethodNames[method] + ": off...");
+            string a = Exec(MethodCmds[method, 0], 4000, out m1);
+            Log("off: " + MethodCmds[method, 0] + "  -> " + (a ?? "(none)") + string.Format(CultureInfo.InvariantCulture, "  {0:0} ms", m1));
+            if (method == 0) Call("status: getVideoMuteStatus(1)", "48 i32 1", out m0); else ScreenStatus("status off");
+            state(MethodNames[method] + ": off (" + m1.ToString("0", CultureInfo.InvariantCulture) + " ms). On in 2 s...");
+            Thread.Sleep(2000);
+            string b = Exec(MethodCmds[method, 1], 4000, out m2);
+            Log("on: " + MethodCmds[method, 1] + "  -> " + (b ?? "(none)") + string.Format(CultureInfo.InvariantCulture, "  {0:0} ms", m2));
+            if (method == 0) Call("status after: getVideoMuteStatus(1)", "48 i32 1", out m0); else ScreenStatus("status after");
+            if (a == null || b == null) return MethodNames[method] + ": a step got no answer (see laser.log)";
+            string ans = (a.Length > 40 ? a.Substring(0, 40) : a);
+            return string.Format(CultureInfo.InvariantCulture, "{0}: off {1:0} ms ({2}), on {3:0} ms   (Enter: again)", MethodNames[method], m1, ans.Length > 0 ? ans : "no output", m2);
         }
     }
 }

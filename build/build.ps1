@@ -91,6 +91,10 @@ foreach ($f in 'gamma_cls3_class0', 'gamma_cls3_class1', 'gamma_cls3_class2', 'g
     Copy-Item "$renderer\Source\onnxrt\$f.plxgb" "$app\filters\"
 }
 Copy-Item "$renderer\Source\onnxrt\GEN2-MODELS.txt" "$app\filters\"
+# 2.0.0: the motion test clips and the laser timing clip (Settings > Motion & Frame Rate > Motion test, and the laser timing test)
+New-Item -ItemType Directory -Force "$app\motion" | Out-Null
+Copy-Item "$repo\motion\*.mkv" "$app\motion\"
+if ((Get-ChildItem "$app\motion" -Filter '*.mkv').Count -ne 9) { throw 'motion clips missing' }
 Copy-Item "$s\lipsync.mkv" $app
 Copy-Item "$s\ca_pattern.mkv" $app   # 1.5.0: the colour fringe test pattern
 Copy-Item "$repo\companion\ClipGuardLaser.apk" $app   # 1.15.0: the TITAN's laser app (installed from the menu)
