@@ -946,7 +946,7 @@ namespace ClipGuard
             // while the player covers the screen, it comes back (not while a panel is open).
             focusTimer = new System.Windows.Forms.Timer();
             focusTimer.Interval = 300;
-            focusTimer.Tick += delegate { KeepFocus(); MenuAudioTick(); T48Tick(); LibraryWatchTick(); };   // 2.86.1: menu sound stream; 2.129.0: the 48 Hz test; 2.152.0: new films
+            focusTimer.Tick += delegate { SignInTop(); KeepFocus(); MenuAudioTick(); T48Tick(); LibraryWatchTick(); };   // 2.86.1: menu sound stream; 2.129.0: the 48 Hz test; 2.152.0: new films
             focusTimer.Start();
 #endif
 
@@ -959,9 +959,13 @@ namespace ClipGuard
         bool panelOpen;
 #if PLAYER
 
+        // 2.0.2 (an AVS report on 1.20.0): on the Plex sign-in screen the player is not always on top and doesn't take the keyboard
+        // back, so a browser on the same PC can be used to sign in. As before on every other screen.
+        void SignInTop() { bool want = !Windowed() && scr != Screen2.SignIn; if (TopMost != want) TopMost = want; }
+
         void KeepFocus()
         {
-            if (panelOpen) return;
+            if (panelOpen || scr == Screen2.SignIn) return;   // 2.0.2: not on the Plex sign-in screen (a browser on this PC signs in)
             Form want = (video != null && video.Visible) ? (Form)video : (Visible ? (Form)this : null);
             if (want == null || !want.IsHandleCreated) return;
             IntPtr fg = GetForegroundWindow();
@@ -1071,6 +1075,11 @@ namespace ClipGuard
         string LaserManualIp() { return Ini(LaserDevice() == 1 ? "ValerionAdbIp" : "TitanAdbIp", ""); }
         string LaserIp() { string m = LaserManualIp(); return m.Length > 0 ? m : Ini(FoundKey, ""); }
         volatile string pjSearch = "";
+        // 2.0.2 (an AVS report on 1.20.0): Right on Projector address: the address is typed in the menu; and a search started from
+        // the menu that finds nothing shows the steps to do on the projector. pjDlg: 0 none, 1 typing the address, 2 the steps
+        int pjDlg;
+        string pjDlgIp = "", pjDlgWhy = "";
+        string ManualKey { get { return LaserDevice() == 1 ? "ValerionAdbIp" : "TitanAdbIp"; } }
         // 2.232.0: the ClipGuard Laser app (dblefix/companion): install / remove from the menu, state for the menu row
         volatile string laserAppBusy = "";   // what the row shows after Right / Left (the step, then the result)
         volatile bool laserAppRun;
@@ -1273,7 +1282,8 @@ namespace ClipGuard
             return null;
         }
         // Enter on the address row, a projector change, or the power-on pick: forget the found address and search again
-        void LaserSearchKey()
+        void LaserSearchKey() { LaserSearchKey(false); }
+        void LaserSearchKey(bool help)
         {
             if (laserBusy) return;
             laserBusy = true;
@@ -1281,7 +1291,16 @@ namespace ClipGuard
             string adb = AdbPath();
             Thread t = new Thread(() =>
             {
-                try { string why = LaserEnsure(adb, s2 => { }); TitanLaser.Log(why == null ? "found " + PjName + " at " + LaserIp() : "search: " + why); }
+                try
+                {
+                    string why = LaserEnsure(adb, s2 => { }); TitanLaser.Log(why == null ? "found " + PjName + " at " + LaserIp() : "search: " + why);
+#if PLAYER
+                    // 2.0.2: nothing found, and the search was started from the menu: the steps to do on the projector (not for the other
+                    // projector found, which has its own message, nor for adb that couldn't be downloaded)
+                    if (help && why != null && TitanLaser.WrongPj.Length == 0 && !why.StartsWith("could not download", StringComparison.Ordinal) && IsHandleCreated)
+                        BeginInvoke(new Action(() => { pjDlgWhy = why; pjDlg = 2; Invalidate(); }));
+#endif
+                }
                 catch (Exception ex) { TitanLaser.Log("search failed: " + ex.Message); }
                 finally { pjSearch = ""; laserBusy = false; PjRepaint(); }
             });
@@ -1424,6 +1443,11 @@ namespace ClipGuard
         volatile bool dbleIsOff;   // 2.169.0: DBLE off at cuts: DBLE is switched off right now
         volatile bool dpIsOn, dpTaking;   // 2.244.0: DBLE+: the laser app holds the laser / was asked to and hasn't answered yet
         volatile bool dpStop;      // the laser app is being installed or removed, or the player is closing: DBLE+ lets go
+        // 2.0.2: the compare key: C on a paused film gives the laser back (the projector's own DBLE / EBL runs, the frame is drawn
+        // without the lift); C again takes it back. Nothing is drawn for it (the projector's own dimming would react to it), only
+        // log lines. dpCmpPlay: play was pressed while compared: the film goes on once the laser is held again
+        volatile bool dpCmp, dpCmpPlay;
+        DateTime dpCmpUntil = DateTime.MinValue;
         // gives the laser back and waits until it is (up to 6 s); dpStop stays on until the caller is done
         void DpLetGo() { dpStop = true; for (int i = 0; i < 60 && (dpIsOn || dpTaking) && laserThread != null; i++) Thread.Sleep(100); }
         // 2.244.19: while Calibrate a projector runs, DBLE+ / EBL+ let go and the projector's own DBLE / EBL is off; the loop does both and puts it
@@ -1779,7 +1803,10 @@ namespace ClipGuard
                     bool planLight = planOk && titan && laserGateOpen, planDble = planOk && dble && dbleSynced && !dpIsOn && !dpTaking && DateTime.Now >= dpGone && (playing != null || (capturing && capF)), planIris = planOk && iris && irisNormal >= 0;
                     // 2.244.0: DBLE+: the laser app takes the laser as soon as it answers, and keeps it: menus, pause and stops
                     // included. Once a second its state is asked for (it gives the laser back by itself after 5 s without a word)
-                    bool dpWant = dplus && !dpStop && !laserAppRun && TitanLaser.Valerion == (LaserDevice() == 1);   // 2.244.17: either projector, the one connected
+                    if (dpCmp && (playing == null || !paused)) { dpCmp = false; TitanLaser.Log("Compare: ended (the film is no longer paused)"); }   // 2.0.2
+                    if (dpCmpPlay && (dpIsOn || playing == null || !paused || DateTime.Now >= dpCmpUntil) && IsHandleCreated)
+                        BeginInvoke(new Action(() => { if (dpCmpPlay) { dpCmpPlay = false; if (playing != null && paused) Play(true); } }));
+                    bool dpWant = dplus && !dpStop && !laserAppRun && TitanLaser.Valerion == (LaserDevice() == 1) && !dpCmp;   // 2.244.17: either projector, the one connected
                     double dpNowMs = 0;
                     // 2.246.0: the TITAN's laser app older than the one in
                     // the player folder: replaced by itself, as Right on its row does. Never with something playing; up to 3 tries a start.
@@ -1826,6 +1853,7 @@ namespace ClipGuard
                         TitanLaser.Log("DBLE+: the laser given back: " + (a ?? "the app didn't answer; it does it by itself after 5 s"));
                         if (a == null) dpGone = DateTime.Now.AddSeconds(6);   // 2.244.19: DBLE / EBL isn't switched before that
                         dpIsOn = false; dbleIsOff = false; dbleSynced = true; dpQ.Clear();
+                        if (dpCmp) dpNextTry = dpGone > DateTime.Now ? dpGone : DateTime.Now.AddSeconds(2);   // 2.0.2: taken back only once the program has let go
                     }
                     if (dpIsOn && TitanLaser.Valerion && dpRef != lutTemp && DateTime.Now >= nextRef) { nextRef = DateTime.Now.AddSeconds(2); int rt = lutTemp; if (DpRefSend(rt)) dpRef = rt; }   // another LUT
                     if (!dpWant) dpWhy = 0;
@@ -4230,6 +4258,7 @@ namespace ClipGuard
             if (learning) { LearnCode(keyData, Remote.OfKey(keyData)); Invalidate(); return true; }
 #if PLAYER
             if (calState != 0) { CalDlgKey(keyData); Invalidate(); return true; }   // typing: no remote mapping
+            if (pjDlg != 0) { PjDlgKey(keyData); Invalidate(); return true; }   // 2.0.2: the projector's address / its setup steps
 #endif
             Keys tk = Remote.Translate(remote, keyData);
 #if PLAYER && TEST
@@ -4324,6 +4353,7 @@ namespace ClipGuard
         {
 #if PLAYER
             if (calState != 0) return CalDlgKey(k);   // 2.66.0: the calibration dialog has the keyboard
+            if (pjDlg != 0) return PjDlgKey(k);   // 2.0.2
             if (aboutOn) return AboutKey(k);   // 2.89.1
             if (greetOn) return GreetKey(k);   // 2.100.0
             if (geoEdit) return GeoEditKey(k);   // 2.105.0
@@ -7055,8 +7085,13 @@ namespace ClipGuard
                 else if (key == "!dbledarkbelow") { SetIni("DbleDarkAvg", Math.Max(5, Math.Min(500, DbleDarkAvg() + (dir < 0 ? -5 : 5))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.242.0 (2.171.0: the DBLE level)
                 else if (key == "!laserlead") { SetIni(LK("LaserOnFrames"), Math.Max(0, Math.Min(23, LaserOnFrames() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.168.4: frames   // 2.164.0 (2.166.0: on early, ms)
                 else if (key == "!lasermin") { SetIni(LK("LaserOffFramesMp"), Math.Max(-12, Math.Min(24, LaserOffSet() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.168.4
-                else if (key == "!laserdev") { SetIni("LaserDevice", LaserDevice() == 1 ? "0" : "1"); laserState = ""; PublishView(); LaserSearchKey(); }   // 2.168.7: and find it
-                else if (key == "!pjip") { if (k == Keys.Enter) LaserSearchKey(); }   // 2.168.7   // 2.168.6
+                else if (key == "!laserdev") { SetIni("LaserDevice", LaserDevice() == 1 ? "0" : "1"); laserState = ""; PublishView(); LaserSearchKey(true); }   // 2.168.7: and find it
+                else if (key == "!pjip")   // 2.168.7   // 2.168.6   // 2.0.2: Right types the address, Left goes back to Auto
+                {
+                    if (k == Keys.Enter) LaserSearchKey(true);
+                    else if (k == Keys.Right) PjIpBegin();
+                    else if (k == Keys.Left && LaserManualIp().Length > 0) { SetIni(ManualKey, ""); laserState = ""; PublishView(); LaserSearchKey(true); }
+                }
                 else if (key == "!laserapp") LaserAppKey(dir);   // 2.232.0
                 else if (key == "!laseradb") { if (k == Keys.Enter) LaserAdbKey(); else { SetIni("TitanTestMethod", ((TitanTestMethod() + (dir < 0 ? TitanLaser.MethodNames.Length - 1 : 1)) % TitanLaser.MethodNames.Length).ToString(CultureInfo.InvariantCulture)); laserState = ""; } }   // 2.163.0 (2.164.1: Left / Right: the method)
                 else if (key == "!motion") { if (k == Keys.Enter) StartMotionTest(); else motionIdx = (motionIdx + MotionRates.Length + dir) % MotionRates.Length; }   // 2.156.0
@@ -7178,7 +7213,7 @@ namespace ClipGuard
             if (key == "!laserlead") return LaserOnFrames() + (LaserOnFrames() == 1 ? " frame" : " frames") + "  (" + Math.Round(LaserOnFrames() * 1000 / 23.976).ToString(CultureInfo.InvariantCulture) + " ms at 24p)";   // 2.168.4: frames
             if (key == "!lasermin") return LaserFramesText(LaserOffSet());   // 2.168.4
             if (key == "!laserdev") return PjName + (TitanLaser.WrongPj.Length > 0 && pjSearch.Length == 0 ? "   (found a " + TitanLaser.WrongPj + " instead)" : "");   // 1.17.0
-            if (key == "!pjip") { if (pjSearch.Length > 0) return "Looking for the " + PjName + "..."; if (LaserManualIp().Length > 0) return LaserManualIp() + " (clipguard.ini)"; string f2 = Ini(FoundKey, ""); return f2.Length > 0 ? "Auto: " + f2 + "   (Enter: search again)" : "Auto   (Enter: search now)"; }   // 2.168.7   // 2.168.6
+            if (key == "!pjip") { if (pjSearch.Length > 0) return "Looking for the " + PjName + "..."; if (LaserManualIp().Length > 0) return LaserManualIp() + "   (fixed; Right: change, Left: back to Auto)"; string f2 = Ini(FoundKey, ""); return f2.Length > 0 ? "Auto: " + f2 + "   (Enter: search again, Right: type it)" : "Auto   (Enter: search now, Right: type it)"; }   // 2.168.7   // 2.168.6
             if (key == "!laserapp") return LaserAppText();   // 2.232.0
             if (key == "!gmstate") return TitanLaser.GameStateText;   // 2.271.0
             if (key == "!gmcopy") return gameCopyMsg.Length > 0 && !gameCopyBack && (gameCopyRun || DateTime.Now < gameCopyShown) ? gameCopyMsg : TitanLaser.GameCopyText;
@@ -7806,6 +7841,73 @@ namespace ClipGuard
             });
             t.IsBackground = true;
             t.Start();
+        }
+
+        // 2.0.2: the projector's address typed in the menu (pjDlg 1), and the steps to do on the projector (pjDlg 2)
+        void PjIpBegin() { pjDlgIp = LaserManualIp(); pjDlgWhy = ""; pjDlg = 1; Invalidate(); }
+        static bool PjIpOk(string s)
+        {
+            string[] q = s.Split('.');
+            if (q.Length != 4) return false;
+            foreach (string p in q) { int v; if (p.Length == 0 || p.Length > 3 || !int.TryParse(p, NumberStyles.None, CultureInfo.InvariantCulture, out v) || v > 255) return false; }
+            return true;
+        }
+        bool PjDlgKey(Keys k)
+        {
+            Keys c = k & Keys.KeyCode;
+            if (c == Keys.Escape || c == Keys.BrowserBack) { pjDlg = 0; Invalidate(); return true; }
+            if (pjDlg == 2)
+            {
+                if (c == Keys.Enter || c == Keys.Back) pjDlg = 0;
+                else if (c == Keys.Right) PjIpBegin();
+                Invalidate();
+                return true;
+            }
+            if (c == Keys.Back) { if (pjDlgIp.Length > 0) pjDlgIp = pjDlgIp.Substring(0, pjDlgIp.Length - 1); pjDlgWhy = ""; }
+            else if (c == Keys.Enter)
+            {
+                if (pjDlgIp.Length > 0 && !PjIpOk(pjDlgIp)) { pjDlgWhy = "That is not an address like 192.168.1.50."; Invalidate(); return true; }
+                SetIni(ManualKey, pjDlgIp);   // empty: back to Auto
+                laserState = ""; pjDlg = 0;
+                PublishView();
+                LaserSearchKey(true);
+            }
+            else
+            {
+                char ch = KeyChar(k);
+                if ((char.IsDigit(ch) || ch == '.') && pjDlgIp.Length < 15) { pjDlgIp += ch; pjDlgWhy = ""; }
+            }
+            Invalidate();
+            return true;
+        }
+        void DrawPjDlg(Graphics g)
+        {
+            bool val = LaserDevice() == 1;
+            RectangleF r = new RectangleF(300, pjDlg == 1 ? 300 : 220, 1320, pjDlg == 1 ? 420 : 600);
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(250, 30, 32, 38))) g.FillRectangle(b, r);
+            using (SolidBrush y = new SolidBrush(Yellow)) g.FillRectangle(y, r.X, r.Y, r.Width, 5);
+            if (pjDlg == 1)
+            {
+                Txt(g, "The " + PjName + "'s address", 30, true, Color.White, r.X + 40, r.Y + 30);
+                Txt(g, "Type it (numbers and dots, like 192.168.1.50), Enter when done:", 24, false, Grey, r.X + 40, r.Y + 100);
+                RectangleF box = new RectangleF(r.X + 40, r.Y + 150, r.Width - 80, 64);
+                using (SolidBrush b = new SolidBrush(Card)) g.FillRectangle(b, box);
+                Txt(g, pjDlgIp + "_", 30, true, Color.White, box.X + 20, box.Y + 12);
+                if (pjDlgWhy.Length > 0) Txt(g, pjDlgWhy, 22, false, Yellow, r.X + 40, box.Bottom + 16);
+                TextBox(g, "Backspace deletes.   Enter with nothing typed: back to Auto (the search).   Esc cancels.", 20, false, Grey, new RectangleF(r.X + 40, r.Bottom - 70, r.Width - 80, 60));
+                return;
+            }
+            Txt(g, "The " + PjName + " was not found", 30, true, Color.White, r.X + 40, r.Y + 30);
+            TextBox(g, pjDlgWhy, 20, false, Grey, new RectangleF(r.X + 40, r.Y + 84, r.Width - 80, 56));
+            float yy = r.Y + 160;
+            Txt(g, "On the projector:", 24, true, Color.White, r.X + 40, yy); yy += 46;
+            string[] steps = val
+                ? new[] { "1.  Settings > Device Preferences > About: press OK on Build 7 times.", "2.  Developer options: turn USB debugging on.", "3.  The projector and this PC must be on the same network.", "4.  The first time the player connects, the projector asks to allow this PC: allow it." }
+                : new[] { "1.  Turn on ADB over network.", "2.  The projector and this PC must be on the same network.", "3.  The first time the player connects, the projector asks to allow this PC: allow it." };
+            foreach (string s in steps) { Txt(g, s, 22, false, Color.White, r.X + 60, yy); yy += 40; }
+            yy += 14;
+            TextBox(g, "Then: Settings > Laser off on black > Projector address, Enter searches again. Laser projector must be set to the projector you have (now: " + PjName + ").", 20, false, Grey, new RectangleF(r.X + 40, yy, r.Width - 80, 60));
+            TextBox(g, "Enter or Esc: close.   Right: type the projector's address instead of searching.", 20, false, Grey, new RectangleF(r.X + 40, r.Bottom - 60, r.Width - 80, 50));
         }
 
         void DrawCalDlg(Graphics g)
@@ -8733,6 +8835,13 @@ namespace ClipGuard
             if (eblOpen && DateTime.Now > eblUntil) eblOpen = false;   // 2.202.0
             if (eblOpen && !ctrl) return EblKey(k);
             if (k == Keys.E && !ctrl && !shift) { EblOpen(); return true; }   // 2.202.2: the EBL bar, without the playback bar
+            // 2.0.2: the compare key, before the bar's line: nothing may come on screen (the projector's own dimming would react to it)
+            if (k == Keys.C && !ctrl && !shift && playing != null && paused && !FrmHolds() && !lipSync && (dpCmp || (DblePlus() && (dpIsOn || dpTaking))))
+            {
+                dpCmp = !dpCmp; dpCmpPlay = false;
+                TitanLaser.Log("Compare (C on the paused frame): " + (dpCmp ? "the projector's own dimming is shown, the laser is given back" : "back to " + DpName(LaserDevice() == 1) + ", the laser is taken again"));
+                return true;
+            }
             if (paused) ShowBar(3000);   // 2.102.0: any key while paused brings the bar back for 3 s
             if (lipSync)
             {
@@ -8858,6 +8967,9 @@ namespace ClipGuard
 
         void Play(bool play)
         {
+            // 2.0.2: play while compared: the laser is taken back first, the film goes on when it is held (at most 25 s later)
+            if (play && dpCmp) { dpCmp = false; dpCmpPlay = true; dpCmpUntil = DateTime.Now.AddSeconds(25); TitanLaser.Log("Compare: play pressed, the laser is taken again first"); return; }
+            dpCmpPlay = false;
             frmPause = !play;
             if (FrmHolds()) { ShowBar(3000); return; }   // 2.244.7: done when the wait ends (FrmFilmTick)
             Engine.Cmd(play ? "{\"a\":\"play\"}" : "{\"a\":\"pause\"}");
@@ -10211,7 +10323,7 @@ namespace ClipGuard
                 new PRow(S_MOTION, "!rifemove", "RIFE when moving", null, 0, "", "RIFE only where the picture moves; still and slow shots show each real frame twice (no made pictures, so nothing warps). The look-ahead's frames are measured as they come in, so it switches on a few frames before a pan and off a few after. Off: every frame, as before. Low (the fewest made frames): at least 20% of the picture moving about 20 pixels a frame (at 3840 wide; a pan taking about 8 seconds across the screen), Medium about 10 (16 seconds), High (the most made frames) about 4 (40 seconds). Your RIFE strength is used as it is. Media Player: needs its look-ahead on (2 or more frames; 6 gives it the most warning). Video Processor: works with no look-ahead too, but each frame is measured as it is shown, so RIFE switches on a frame or two after a pan starts and off a frame or two after it ends."),   // 2.159.0 (2.168.5: Video Processor)
                 new PRow(S_MOTION, "!rifeup", "RIFE upscale", null, 0, "", "How RIFE's made pictures (worked out at 1080p) are scaled up to the screen: Lanczos (light) or RAVU-Zoom-AR (sharper edges, more GPU). The real frame's fine detail is added either way. The log's frame lock line shows which ran (up=) and its GPU time (after=)."),   // 2.150.0
                 new PRow(S_LASER, "!laserdev", "Laser projector", null, 0, "", "Which projector laser off on black switches: TITAN (XGIMI, screen off DisplayManager 168; address TitanAdbIp in clipguard.ini) or Valerion (VisionMaster Max, Audio Only through its video service; address ValerionAdbIp; Settings > Device Preferences > About > Build 7 times, then Developer options > USB debugging on). Laser on early by and both Laser off timing rows are kept for each projector; the switches and Shortest black are shared."),   // 2.168.6
-                new PRow(S_LASER, "!pjip", "Projector address", null, 0, "", "Laser off on black: the chosen projector's network address. Auto finds it on this PC's network (port 5555, then its model: XGIMI for the TITAN, VALERION for the Valerion) and remembers it; at each start the remembered address is checked and searched again if it changed. Enter searches again. A fixed address in clipguard.ini (TitanAdbIp / ValerionAdbIp) is used instead when set."),   // 2.168.7
+                new PRow(S_LASER, "!pjip", "Projector address", null, 0, "", "Laser off on black: the chosen projector's network address. Auto finds it on this PC's network (port 5555, then its model: XGIMI for the TITAN, VALERION for the Valerion) and remembers it; at each start the remembered address is checked and searched again if it changed. Enter searches again. Right: type a fixed address, used instead of the search (Left goes back to Auto); it is kept in clipguard.ini as TitanAdbIp / ValerionAdbIp. When a search from here finds nothing, the steps to do on the projector are shown."),   // 2.168.7
                 new PRow(S_LASER, "!laserapp", "Laser app on the projector", null, 0, "", "TITAN: a small app on the projector that takes the player's TITAN commands over the home network in place of ADB: Laser off on black's screen off / on, DBLE off / on and the iris. Each command reaches the app ahead and is carried out when it is due, so a slow moment on the network doesn't make it late; the decisions and timings are the player's own, as over ADB. Right: install (or reinstall) it (needs the ADB connection once); Left: remove it. It only answers this PC; if it doesn't answer, ADB is used as before. Every step is in laser.log."),   // 2.232.0
                 new PRow(S_LASER, "!laseradb", "Laser off (ADB test)", null, 0, "", "Test: turns the TITAN's laser off for 2 seconds and back on over the network, with the projector's own video mute (setVideoMute 1 0 / setVideoUnmute 1, through adb). Needs ADB over network on, on the projector; the first time the projector asks to allow this PC. The address is TitanAdbIp in clipguard.ini. Shows how long each step took; every step goes to laser.log (in the logs)."),   // 2.163.0
                 new PRow(S_LASER, "!laser", "Laser off on black", null, 0, "", "Films and the Video Processor: the TITAN's laser goes off on black and back on before the first frame with picture. Works best with Look-ahead (Media Player) at Ultra High Performance (24 frames): the picture is held so the light can be told early. Uses the TITAN's screen off (DisplayManager 168) over adb; needs ADB over network on, on the projector (the first time the projector asks to allow this PC); address TitanAdbIp in clipguard.ini. The laser is always back on for pause, menus, seeking and stop, and when the player closes. Every switch goes to laser.log (in the logs)."),   // 2.164.0 (2.168.4: Media Player only)
@@ -11106,7 +11218,7 @@ namespace ClipGuard
         bool DialogOpen()
         {
 #if PLAYER
-            if (calState != 0 || aboutOn || greetOn || geoEdit) return true;
+            if (calState != 0 || pjDlg != 0 || aboutOn || greetOn || geoEdit) return true;
 #endif
             return learning;
         }
@@ -11446,6 +11558,7 @@ namespace ClipGuard
                 if (learning) DrawLearn(g);
 #if PLAYER
                 if (calState != 0) DrawCalDlg(g);
+                if (pjDlg != 0) DrawPjDlg(g);   // 2.0.2
                 if (aboutOn) DrawAbout(g);   // 2.89.1
                 if (greetOn) DrawGreet(g);   // 2.100.0
                 if (geoEdit) DrawGeoEdit(g);   // 2.105.0

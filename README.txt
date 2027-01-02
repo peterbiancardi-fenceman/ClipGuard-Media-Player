@@ -11,7 +11,9 @@ https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player
 Keys: Arrows / Enter move and select, Esc or Backspace back, F4 Video Processor (in
 the library) or back to the library (while watching), F6 ClipGuard's banner, F7
 ClipGuard menu, F5 calibration LUT off / on, F11 saves a log, A sound and subtitles,
-I the film's bar or info, Down ClipBee while watching (Left / Right change it), Up
+I the film's bar or info, Space or Enter pause / play, Left / Right 10 seconds back /
+forward (Shift: 60), Page Up / Page Down chapters, C on a paused film compares DBLE+ /
+EBL+ with the projector's own dimming, Down ClipBee while watching (Left / Right change it), Up
 ClipBit's Detail and Grain while watching (and RIFE 48p, once it is set up), Alt+F4
 (or Power > Close) close the player.
 

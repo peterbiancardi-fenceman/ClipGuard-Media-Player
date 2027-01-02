@@ -1,4 +1,15 @@
-**ClipGuard Media Player 2.0.1.** Download **ClipGuard Media Player Setup 2.0.1.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 2.0.2.** Download **ClipGuard Media Player Setup 2.0.2.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+
+## New in 2.0.2
+
+> The compare key has run on an XGIMI TITAN. The other new parts compile and have not been run; nothing here has been tried on a Valerion.
+
+- **Compare DBLE+ / EBL+ with the projector's own dimming: C on a paused film.** The player gives the laser back, the projector's own DBLE / EBL comes on and the frame is drawn without the lift; C again takes the laser back (8 to 12 seconds on a TITAN). The film stays on the same frame, and nothing is drawn on screen for it. See Compare in the README.
+- **A paused picture no longer moves on a frame** when a setting is changed, or when DBLE+ / EBL+ goes on or off.
+- **Plex sign-in screen:** the player is not always on top there and doesn't take the keyboard back, so a browser on the same PC can be used to sign in.
+- **Projector address: Right types a fixed address** (Left goes back to Auto). Before, only by editing clipguard.ini.
+- **When a search from the menu doesn't find the projector**, the player shows the steps to do on the projector.
+- README: the keys while watching (pause, skip, chapters, Home, C) are in the Keys table.
 
 ## New in 2.0.1
 

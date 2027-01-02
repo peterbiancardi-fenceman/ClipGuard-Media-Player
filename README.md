@@ -79,7 +79,8 @@ through a capture card, with the same picture processing.
    [Releases](../../releases).
 2. Run it. It installs for your Windows user (no administrator rights needed), adds a
    Start menu entry and, if you want, a desktop shortcut.
-3. Start it and sign in to Plex with the code shown on screen.
+3. Start it and sign in to Plex with the code shown on screen. While that screen is
+   up the player does not stay on top, so a browser on the same PC can be used.
 
 To update, download the newest Setup from Releases and run it: it installs over the old
 version and keeps your settings. To remove it, use Windows Settings > Apps.
@@ -116,11 +117,18 @@ them once after updating.
 | F5 | Calibration LUT off / on |
 | F11 | Saves a log (see [Reporting problems](#reporting-problems)) |
 | A | Sound and subtitles |
+| Space or Enter | Pause / play, while watching |
+| Left / Right | Back / forward 10 seconds (with Shift: 60 seconds). While paused: step back / forward |
+| Page Up / Page Down | Previous / next chapter |
+| Home | Back to the start of the film |
+| C | While paused, with DBLE+ / EBL+ on: compare with the projector's own dimming (see [Compare](#compare-with-the-projectors-own-dimming)) |
 | Down | ClipBee, while watching (Left / Right change it) |
 | Up | ClipBit's Detail and Grain, while watching (and RIFE 48p, once it is set up) |
 | L | Lens upscale, while watching: Lightweight / Standard / Neural 2x first (works paused too) |
 | I | The film's bar (in a film); Info (in Video Processor) |
 | Alt+F4 | Close the player (or Power > Close ClipGuard Media Player) |
+
+The play, pause, stop and chapter buttons of a media remote or keyboard work too.
 
 On Movies and TV Shows, OK on the tab opens Sort by and Show (all, or unwatched only);
 with more than one Plex library it also lists Library: All libraries, or one of them.
@@ -191,6 +199,27 @@ time with DBLE+ / EBL+ against without it.
 
 F6 shows the laser level, or why the laser is not being held.
 
+### Compare with the projector's own dimming
+
+To see DBLE+ / EBL+ against the projector's own DBLE / EBL on the same frame:
+
+1. Play a film with DBLE+ (or EBL+) on and **pause** on the frame you want. Wait for
+   the playback bar to go away (3 seconds).
+2. Press **C**. The player gives the laser back to the projector, the projector's own
+   dimming comes on, and the frame is drawn without the player's lift. Wait until the
+   picture has stopped changing.
+3. Press **C** again. The player takes the laser back and the frame is shown as DBLE+ /
+   EBL+ showed it in the film. On a TITAN this took 8 to 12 seconds.
+4. Press C as often as you like. The film stays on the same frame. Play takes the
+   laser back first, then the film goes on.
+
+Nothing is drawn on screen for C, on purpose: the projector's own dimming would react
+to it. For the same reason leave the banner (F6) off and press no other key while you
+compare: most other keys bring the playback bar up.
+
+It compares still frames. It does not show how the projector's own dimming behaves
+while the picture moves. It has run on an XGIMI TITAN, not yet on a Valerion.
+
 ### The settings
 
 Each projector keeps its own.
@@ -203,8 +232,8 @@ Each projector keeps its own.
   - **Whole picture**: everything gets the same lift.
   - **Per area**: the scene's darkest content gets no lift, the brighter areas get all
     of it. More depth, but dark and middle areas are darker than in the film.
-  - **AI per area** (default): as Per area, but faces get all of the lift, and the
-    detail in the dark areas is made stronger.
+  - **AI per area** (default): as Per area, but a face gets a little more lift than
+    its surroundings, and the detail in the dark areas is made stronger.
 - **Stay dark**: Off (default), Mild, Strong or Max. How much small bright areas (a
   lamp, a window, a flash) may lift the laser. Darker blacks, but small highlights are
   shown dimmer.
@@ -310,8 +339,9 @@ returns. Works for films and the Video Processor.
 1. Go to **Settings > Laser off on black**.
 2. Set **Laser projector** to **TITAN** or **Valerion**.
 3. **Projector address** shows **Auto**. It finds the projector on this PC's network
-   and remembers it; Enter searches again. (To fix it to one address, put
-   `TitanAdbIp=<address>` or `ValerionAdbIp=<address>` in clipguard.ini.)
+   and remembers it; Enter searches again. To fix it to one address, press **Right**
+   and type it; Left goes back to Auto. If a search finds nothing, the player shows
+   the steps to do on the projector.
    - If adb isn't there yet, the player downloads Google's adb tool into
      `%LOCALAPPDATA%\ClipGuard\adb`. It is not part of the installer.
 4. Select **Laser off (ADB test)** and press **Enter**. The first time, the projector
