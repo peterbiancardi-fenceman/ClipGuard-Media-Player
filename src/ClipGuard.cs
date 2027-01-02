@@ -741,78 +741,6 @@ namespace ClipGuard
         }
     }
 
-    // 2.254.0: Output as HDR (test). NVAPI's HDR colour control, IDs and layout from NVIDIA's nvapi.h /
-    // nvapi_interface.h (read 27 Dec 2026): NvAPI_Disp_HdrColorControl 0x351DA224, NV_HDR_COLOR_DATA_V2 52 bytes
-    // (version, cmd, hdrMode, static metadata id: ints at 0-12; mastering data: 12 x u16 at 16-38, primaries and
-    // white in 1/50000, max luminance in cd/m2, min in 0.0001 cd/m2, MaxCLL, MaxFALL in cd/m2; colour format,
-    // dynamic range, bpc: ints at 40-48). NV_HDR_MODE_UHDA_PASSTHROUGH (5) tells the display the signal is HDR10
-    // (PQ, BT.2020, ST 2086) and sends the pixel values unchanged: the renderer has already made the picture
-    // HDR10. NVIDIA marks that mode experimental (not for production). Windows HDR is not used. Off: NV_HDR_MODE_OFF.
-    static class NvHdr
-    {
-        [DllImport("nvapi64.dll", EntryPoint = "nvapi_QueryInterface", CallingConvention = CallingConvention.Cdecl)]
-        static extern IntPtr QueryInterface(uint id);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int InitFn();
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int IdByNameFn([MarshalAs(UnmanagedType.LPStr)] string name, out uint id);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int HdrFn(uint id, IntPtr data);
-        static bool tried, ok;
-        static IdByNameFn idByName;
-        static HdrFn hdr;
-
-        static bool Init()
-        {
-            lock (typeof(NvHdr))
-            {
-                if (!tried)
-                {
-                    tried = true;
-                    try
-                    {
-                        IntPtr pi = QueryInterface(0x0150E828), pn = QueryInterface(0xAE457190), ph = QueryInterface(0x351DA224);
-                        if (pi == IntPtr.Zero || pn == IntPtr.Zero || ph == IntPtr.Zero) return false;
-                        if (((InitFn)Marshal.GetDelegateForFunctionPointer(pi, typeof(InitFn)))() != 0) return false;
-                        idByName = (IdByNameFn)Marshal.GetDelegateForFunctionPointer(pn, typeof(IdByNameFn));
-                        hdr = (HdrFn)Marshal.GetDelegateForFunctionPointer(ph, typeof(HdrFn));
-                        ok = true;
-                    }
-                    catch (Exception) { ok = false; }   // no NVIDIA driver (nvapi64.dll missing)
-                }
-                return ok;
-            }
-        }
-
-        // HDR10 flag on (passthrough) or off on the display. whiteNits: the picture's white in the signal, sent as
-        // MaxCLL and MaxFALL (the mastering display: BT.2020, D65, 1000 / 0.005 cd/m2). "" when done, else why not.
-        public static string Set(string device, bool on, int whiteNits)
-        {
-            try
-            {
-                if (!Init()) return "not an NVIDIA graphics card (or its driver has no NVAPI)";
-                uint id;
-                int rc = idByName(device, out id);
-                if (rc != 0) return "NVAPI does not know the display (" + rc + ")";
-                IntPtr b = Marshal.AllocHGlobal(52);
-                try
-                {
-                    for (int i = 0; i < 52; i++) Marshal.WriteByte(b, i, 0);
-                    Marshal.WriteInt32(b, 0, 52 | (2 << 16));      // NV_HDR_COLOR_DATA_VER2
-                    Marshal.WriteInt32(b, 4, 1);                   // NV_HDR_CMD_SET
-                    Marshal.WriteInt32(b, 8, on ? 5 : 0);          // NV_HDR_MODE_UHDA_PASSTHROUGH / NV_HDR_MODE_OFF
-                    Marshal.WriteInt32(b, 12, 0);                  // NV_STATIC_METADATA_TYPE_1
-                    int w = Math.Max(1, Math.Min(10000, whiteNits));
-                    int[] md = { 35400, 14600, 8500, 39850, 6550, 2300, 15635, 16450, 1000, 50, w, w };   // BT.2020 R G B, D65, 1000, 0.005, MaxCLL, MaxFALL
-                    for (int i = 0; i < md.Length; i++) Marshal.WriteInt16(b, 16 + 2 * i, unchecked((short)md[i]));
-                    Marshal.WriteInt32(b, 40, 0);                  // NV_COLOR_FORMAT_RGB
-                    Marshal.WriteInt32(b, 44, 0);                  // NV_DYNAMIC_RANGE_VESA (full)
-                    Marshal.WriteInt32(b, 48, 3);                  // NV_BPC_10
-                    rc = hdr(id, b);
-                    return rc == 0 ? "" : "the driver refused (" + rc + ")";
-                }
-                finally { Marshal.FreeHGlobal(b); }
-            }
-            catch (Exception ex) { return ex.Message; }
-        }
-    }
 
     // ---- shared memory with the renderer --------------------------------------
     // Mirrors ClipGuardShared in ClipGuard.h (Pack = 4, 256 bytes). Offsets in bytes.
@@ -1153,6 +1081,9 @@ namespace ClipGuard
             int n = Math.Max(0, Math.Min(steps.Length - 1, i + (dir > 0 ? 1 : -1)));
             return Math.Min(steps[n], max);
         }
+        // public 2.0.3: automatic look-ahead. What the renderer picked for the film that is playing while DBLE+ / EBL+ is on (48 or 24 frames;
+        // -1 = not even 24 fit the video memory, DBLE+ / EBL+ does not run; 0 = not automatic: the Look-ahead row's own value). Set by the player's laser loop.
+        public static volatile int LaAuto;
         public static int NormLookAhead(int v) { return v <= 0 ? 0 : (v <= 2 ? 2 : (v <= 4 ? 4 : (v <= 6 ? 6 : (v <= 12 ? 12 : (v <= 24 ? 24 : 48))))); }   // 2.240.3: + 48   // 12 = High Performance, 24 = Ultra High Performance (2.167.0)
 
         public static double Clamp(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -1869,7 +1800,7 @@ namespace ClipGuard
                 case 11: return s.GradedSpot > 0 ? s.GradedSpot.ToString("0.00", c) : "Off";
                 case 12: return s.DimFire ? "Yes" : "No";
                 case 13: return s.Grid == 1 ? "Fine" : "Normal";
-                case -1: return LaText(s.LookAhead);
+                case -1: return Settings.LaAuto > 0 ? LaText(Settings.LaAuto) + " (automatic)" : Settings.LaAuto < 0 ? LaText(Math.Min(s.LookAhead, 12)) + " (not enough video memory for 24)" : LaText(s.LookAhead);
                 case -2: return LaText(s.VpLookAhead);
                 case 16: return s.Dither == 1 ? "Temporal" : "Static";
             }

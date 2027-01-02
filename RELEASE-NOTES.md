@@ -1,5 +1,12 @@
-**ClipGuard Media Player 2.0.2.** Download **ClipGuard Media Player Setup 2.0.2.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 2.0.3.** Download **ClipGuard Media Player Setup 2.0.3.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
 
+## New in 2.0.3
+
+> These changes compile. They have not been run yet, on a PC or on a projector.
+
+- **The look-ahead is automatic while DBLE+ / EBL+ is on.** At the start of each film the player takes 48 frames when the graphics card has the video memory free for them, else 24. Settings > ClipGuard > Look-ahead (Media Player) shows which, with "(automatic)" behind it. When not even 24 frames fit, a message on screen says so and the projector's own dimming is used for that film. The sound follows by itself. With DBLE+ / EBL+ off, the Look-ahead row works as before.
+- **Removed, because DBLE+ / EBL+ replace them.** TITAN: DBLE off at cuts, DBLE off early by, DBLE back on after, DBLE only in dark scenes, Dark scene below. Valerion: EBL off at cuts, EBL off early by, EBL back on after, EBL only in dark scenes, Dark scene below, the High / Medium / Low values, Custom EBL with ClipPixel, Aperture 1, Aperture 3, Speed and Reset to High, and the E key's EBL bar.
+- **With DBLE+ / EBL+ off, the player leaves the projector's own dimming alone**: it no longer switches DBLE / EBL off and on during a film and no longer sends EBL values. (A calibration still switches it off while it measures and puts it back.) Settings saved for the removed rows are ignored.
 ## New in 2.0.2
 
 > The compare key has run on an XGIMI TITAN. The other new parts compile and have not been run; nothing here has been tried on a Valerion.

@@ -24,7 +24,7 @@ namespace ClipGuard
     {
 #if STANDALONE && PUBLIC
         const string Title = "ClipGuard Media Player";
-        public const string MediaPlayerVersion = "2.0.2";   // the public edition's own numbering (2.0.0, 1 Jan 2027)
+        public const string MediaPlayerVersion = "2.0.3";   // the public edition's own numbering (2.0.0, 1 Jan 2027)
 #elif STANDALONE
         const string Title = "ClipGuard Media Player";
         public const string MediaPlayerVersion = "2.276.0";

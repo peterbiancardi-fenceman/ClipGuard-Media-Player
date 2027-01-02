@@ -100,8 +100,8 @@ projector. If you answered "a different projector" before, it doesn't ask again.
 2.0.0 keeps your settings file. Carried over by themselves: EBL+ on / off, its Lift,
 Deepest dimming, Stay dark, Smooth deep scenes and Ignore subtitles (EBL and DBLE), the
 Valerion's Shortest black to switch, and your screen geometry and colour fringe file.
-Your color corrections and a LUT made with 1.20.0 are used as they are. Three settings
-changed their meaning and start at their new defaults: **Laser on early by**, **Laser off timing** and **Dark scene below**. Look at
+Your color corrections and a LUT made with 1.20.0 are used as they are. Two settings
+changed their meaning and start at their new defaults: **Laser on early by** and **Laser off timing**. Look at
 them once after updating.
 
 ## Keys
@@ -157,9 +157,8 @@ projector's own dimming (DBLE on the TITAN, EBL on the Valerion).
 - Every level has its own red, green and blue, so the dimmed white keeps the colour of
   the full white.
 - Paused: the frame keeps its level. Menus: full laser.
-- While it is on, the projector's own dimming is off, and DBLE / EBL off at cuts, DBLE /
-  EBL only in dark scenes and Custom EBL are off. Your settings come back when you turn
-  it off.
+- While it is on, the projector's own dimming is off. With it off, the player leaves the
+  projector's own DBLE / EBL alone.
 
 ### What gives the laser back
 
@@ -180,10 +179,8 @@ time with DBLE+ / EBL+ against without it.
 2. **Settings > Laser off on black > Laser app on the projector**: press **Right** to
    install it. It is a small app that takes the player's commands over your home
    network. It only answers this PC. Left removes it.
-3. **Settings > ClipGuard**: set **Look-ahead (Media Player)** to **Ultra High
-   Performance** or **48 frames** (DBLE+ needs more than 12 frames).
-4. **Settings > DBLE (TITAN)**: **DBLE+ = On**.
-5. After changing the laser level, zoom or iris on the projector, close and open the
+3. **Settings > DBLE (TITAN)**: **DBLE+ = On**.
+4. After changing the laser level, zoom or iris on the projector, close and open the
    player.
 
 ### Set it up: Valerion (EBL+)
@@ -191,13 +188,26 @@ time with DBLE+ / EBL+ against without it.
 1. Connect the player to the Valerion: steps 1 and 2 of Laser off on black below.
    **Leave USB debugging on.** Nothing is installed on the projector: the player starts
    a small program there each time it connects.
-2. **Settings > ClipGuard**: **Look-ahead (Media Player)** at **Ultra High
-   Performance** or **48 frames**.
-3. **Settings > EBL (Valerion)**: **EBL+ = On**.
-4. Other Valerion models are refused: EBL+ only starts when the projector has the
+2. **Settings > EBL (Valerion)**: **EBL+ = On**.
+3. Other Valerion models are refused: EBL+ only starts when the projector has the
    VisionMaster Max's laser table.
 
 F6 shows the laser level, or why the laser is not being held.
+
+### Look-ahead: automatic
+
+DBLE+ / EBL+ need the picture held back by more than 12 frames, and use up to 48. While
+DBLE+ / EBL+ is on, the player sets the look-ahead itself at the start of each film:
+
+- **48 frames** when the graphics card has the video memory free for them,
+- else **24 frames** (Ultra High Performance),
+- and when not even 24 fit, a message on screen says so and the projector's own dimming
+  is used for that film.
+
+**Settings > ClipGuard > Look-ahead (Media Player)** shows what was taken, with
+"(automatic)" behind it. The sound follows the look-ahead by itself. With DBLE+ / EBL+
+off, the row's own value is used, as before. Not with Capture sound **Receiver**: its
+look-ahead stops at 12 frames, so DBLE+ / EBL+ don't run there.
 
 ### Compare with the projector's own dimming
 
@@ -381,43 +391,6 @@ See [Capture sound](#capture-sound-receiver-or-this-pc).
 - The TITAN's dynamic contrast is switched off by the player when it connects, at a
   film's start and for a calibration.
 
-## DBLE off at cuts (test) — XGIMI TITAN
-
-For stock DBLE, without DBLE+. With DBLE on High, when a film cuts to a brighter shot
-that needs more laser than DBLE will have ready, the player switches the projector's
-DBLE **off** just before it and back **on** once the shot is running, so the shot's
-start is not clipped while the laser climbs. Everywhere else DBLE stays on.
-
-1. Connect the player to the TITAN (Laser off on black, steps 1 and 2).
-2. On the projector, set **DBLE** to **High**.
-3. **Settings > ClipGuard**: **Projector** = **Titan Noir Max DBLE High (Predictive)**,
-   and **Look-ahead (Media Player)** = **Ultra High Performance**.
-4. **Settings > DBLE (TITAN)**: **DBLE off at cuts (TITAN)** = On.
-
-- **DBLE off early by: 14 frames** (0 to 22). Raise it if the start of the bright shot
-  still clips; lower it if the black lifts before the cut. More than 10 needs
-  Look-ahead at Ultra High Performance.
-- **DBLE back on after: 32 frames** (0 to 72). Raise it if the picture dips when DBLE
-  comes back.
-- The banner shows **DBLE off (cut)** while it is off. The DBLE level set in the
-  projector is not changed, only on and off. DBLE is switched back on for pause,
-  menus, seeking and stop, and when the player closes.
-
-The Valerion has the same rows for its EBL under **Settings > EBL (Valerion)**.
-
-## DBLE only in dark scenes (test) — XGIMI TITAN
-
-For stock DBLE, without DBLE+. The player keeps the projector's DBLE **on only in dark
-scenes** and switches it **off everywhere else**. While DBLE is off ClipGuard is idle.
-
-- Set-up as for DBLE off at cuts, then **DBLE only in dark scenes (TITAN)** = On.
-- A scene is dark while the banner's **Average level** (the whole picture's average)
-  stays under **Dark scene below**. Default **10%** (0.5% to 50%).
-- The level has to stay at or over the line for 3 seconds before DBLE is switched off,
-  and under it for about a second before it comes back on.
-- To set it: play scenes you call dark and scenes you do not, read Average level on
-  the banner for each, and put the value between them. Lower = DBLE on in fewer scenes.
-
 ## Finding your way around
 
 - **Home, Movies and TV Shows:** the top bar has the tabs; a panel shows the chosen
@@ -482,7 +455,7 @@ Settings > Video Processor > **Capture sound**.
 - **This PC** (your source straight into the capture card): set the source to send
   7.1 or 5.1 PCM. This PC plays the capture card's sound, held back to match the
   picture. The Video Processor then works like files: the full look-ahead, laser off
-  on black, DBLE off at cuts and DBLE only in dark scenes, with the files' settings,
+  on black, with the files' settings,
   and one lip sync for both. Capture cards cannot take Dolby or DTS bitstream, so your
   source decodes the sound.
 

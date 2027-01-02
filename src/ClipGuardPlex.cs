@@ -1316,29 +1316,37 @@ namespace ClipGuard
         int LaserOnFrames() { int v; return int.TryParse(Ini(LK("LaserOnFrames"), "8"), out v) && v >= 0 && v <= 23 ? v : 8; }   // 2.168.10: default 8 (both projectors, by eye 5 Dec)
         static string LaserFramesText(int fo) { string ms = Math.Round(Math.Abs(fo) * 1000 / 23.976).ToString(CultureInfo.InvariantCulture); return fo == 0 ? "0 frames (on the first black frame)" : Math.Abs(fo) + (Math.Abs(fo) == 1 ? " frame " : " frames ") + (fo < 0 ? "late" : "early") + "  (" + ms + " ms at 24p)"; }
         int LaserOffMs() { return LaserOffSet(); }   // 2.168.3: frames (the view's laserMin)
-        // 2.169.0: DBLE off at cuts (TITAN, Titan Noir Max DBLE High (Predictive), films with look-ahead): the
-        // renderer says when (Local\\ClipGuard_laser_v1, word 7), the loop switches DBLE over adb. Off early by:
-        // frames before the frame that needs the laser (2.170.0: 0-22 with the 24-frame hold, where the renderer
-        // measures each frame as it enters the hold; ClipGuard's own model sees 10 frames ahead with a shorter
-        // hold). Back on after: frames after it (0-72; 32 = DBLE's own 1.3 s rise at 24p).
-        bool DbleCut() { return Ini("DbleCut", "0") == "1"; }
-        // 2.171.0: DBLE only in dark scenes (TITAN, test): DBLE is on only while the banner's DBLE level stays under the
-        // threshold (ViewShared.dbleDark); the renderer decides, the loop switches DBLE the same way as for cuts.
-        bool DbleDark() { return Ini("DbleDark", "0") == "1"; }
-        int DbleDarkBelow() { int v; return int.TryParse(Ini("DbleDarkBelow", "120"), out v) && v >= 5 && v <= 250 ? v : 120; }
         // 2.244.0: DBLE+ (TITAN, private): the laser app holds the laser from the player's start to its end
         // 2.244.17: the Valerion's is EBL+, with its own values (keys
         // ending in V; Lift and Deepest dimming start at the TITAN's)
         bool DpOf(int dev) { return Ini(dev == 1 ? "DblePlusV" : "DblePlus", "0") == "1"; }
-        bool DblePlus() { return DpOf(LaserDevice()); }
+        bool DblePlus() { return DpOf(LaserDevice()) && laAutoPick != -1; }   // public 2.0.3: not when the automatic look-ahead found no room for 24 frames
+        // public 2.0.3: automatic look-ahead. While DBLE+ / EBL+ is switched on the renderer picks the look-ahead itself at the
+        // start of each film from the video memory Windows says is free: 48 frames, else 24, else it can't (ViewShared.laAuto asks for it;
+        // the pick comes back in Local\ClipGuard_laser_v1 words 50-52). When not even 24 fit, DBLE+ / EBL+ counts as off for that film
+        // (DblePlus() false: the laser goes back to the projector, as when the row is switched off) and a message says why.
+        static volatile int laAutoPick;   // 48, 24, -1 = can't, 0 = not automatic / no film
+        int LaShown() { int a = laAutoPick; return a > 0 ? a : (a < 0 ? Math.Min(host.LookAheadFrames(), 12) : host.LookAheadFrames()); }
+        void LaAutoSeen(int pick, int needMb, int freeMb)
+        {
+            if (pick == laAutoPick) return;
+            laAutoPick = pick; Settings.LaAuto = pick;
+            string n = DpName(LaserDevice() == 1);
+            TitanLaser.Log("automatic look-ahead: " + (pick == 48 ? "48 frames" : pick == 24 ? "24 frames" : pick == -1 ? "not possible: 24 frames need " + needMb.ToString(CultureInfo.InvariantCulture) + " MB of video memory, " + freeMb.ToString(CultureInfo.InvariantCulture) + " MB free; " + n + " does not run in this film" : "off"));
+            if (!IsHandleCreated) return;
+            try
+            {
+#if PLAYER
+                if (pick == -1)
+                    BeginInvoke(new Action(() => Say(n + " can't run in this film: its look-ahead of 24 frames needs " + needMb.ToString(CultureInfo.InvariantCulture) + " MB of video memory and the graphics card has " + freeMb.ToString(CultureInfo.InvariantCulture) + " MB free. The projector's own dimming is used.", 12000)));
+                else
+#endif
+                BeginInvoke(new Action(Invalidate));
+            }
+            catch (Exception) { }
+        }
         static string DpName(bool val) { return val ? "EBL+" : "DBLE+"; }
-        // 2.244.2: while DBLE+ is on, DBLE off at cuts and DBLE only in dark scenes are ignored, whatever their
-        // saved setting (DBLE+ runs its own rule on every scene); with DBLE+ off they work as before
         bool DpRules() { return DblePlus(); }   // 2.244.17: the TITAN's DBLE+ or the Valerion's EBL+
-        bool EblCutUsed() { return EblCut() && LaserDevice() == 1 && !DpRules(); }
-        bool EblDarkUsed() { return EblDark() && LaserDevice() == 1 && !DpRules(); }
-        bool DbleCutUsed() { return DbleCut() && LaserDevice() == 0 && !DpRules(); }
-        bool DbleDarkUsed() { return DbleDark() && LaserDevice() == 0 && !DpRules(); }
         // 2.244.2: DBLE+'s lift: 0 Whole picture, 1 Per area, 2 (2.244.21) AI per area (ViewShared.dpLift)
         int DpLiftOf(int dev) { string t = Ini("DpLift", "2");   // 2.246.0: AI per area unless chosen otherwise
  t = (dev == 1 ? Ini("DpLiftV", t) : t).Trim(); return t == "1" ? 1 : t == "2" ? 2 : 0; }
@@ -1384,10 +1392,6 @@ namespace ClipGuard
         // 2.253.0: Ignore subtitles (ViewShared.subIgn): the dimming's measurements leave out the bars and the bottom 14% of the picture,
         // laser off on black doesn't. Each projector its own (IgnoreSubsV: the Valerion), default Off
         bool SubIgnOf(int dev) { return Ini(dev == 1 ? "IgnoreSubsV" : "IgnoreSubs", "0") == "1"; }
-        // 2.242.0: DBLE only in dark scenes (TITAN) goes by the picture's average level, x10 (5-500 = 0.5-50%, steps of 0.5%)
-        static int AvgIni10(string v, int def) { int n; return int.TryParse(v, out n) && n >= 5 && n <= 500 && n % 5 == 0 ? n : def; }
-        int DbleDarkAvg() { return AvgIni10(Ini("DbleDarkAvg", "100"), 100); }
-        static string Avg10Text(int v) { return (v / 10.0).ToString("0.0", CultureInfo.InvariantCulture) + "% average"; }
         static int DpShareMicro(int sh) { return Math.Max(1, Math.Min(1000000, (int)Math.Round(sh / 65535.0 * 1000000.0))); }   // a light share x 65535 (the renderer's plan) as the laser app takes it
         // 2.171.1: default 120 (was 65)
         // 2.177.0: iris in dark scenes (TITAN, test): the renderer decides from the look-ahead (ViewShared.irisDark,
@@ -1405,35 +1409,6 @@ namespace ClipGuard
         int IrisGainDelay() { int v; return int.TryParse(Ini("IrisGainDelay", "700"), out v) && v >= 0 && v <= 3000 ? v : 700; }
         // 2.180.0: how often the iris was closed / opened in this film (the switches the projector answered), for the banner
         volatile int irisClosedN, irisOpenedN;
-        int DbleCutLead() { int v; return int.TryParse(Ini("DbleCutLead", "14"), out v) && v >= 0 && v <= 22 ? v : 14; }   // 2.170.0: up to 22, default 14
-        int DbleCutBack() { int v; return int.TryParse(Ini("DbleCutBack", "32"), out v) && v >= 0 && v <= 72 ? v : 32; }
-        // 2.201.0: Valerion EBL: the same two switches as the TITAN's DBLE, with their own values (taken from the
-        // DBLE rows the first time), and Custom EBL: the player sends its own ClipPixel, Aperture and Speed to the
-        // Valerion's laser board (video item data 30, commands 0xBD, 0xB8, 0xC0) on top of EBL High.
-        int EblInt(string key, int dflt, int lo, int hi)
-        {
-            string v0 = Ini(key, "");
-            int v;
-            if (v0.Length == 0) { SetIni(key, dflt.ToString(CultureInfo.InvariantCulture)); return dflt; }
-            return int.TryParse(v0, out v) && v >= lo && v <= hi ? v : dflt;
-        }
-        bool EblCut() { return Ini("EblCut", "0") == "1"; }
-        int EblCutLead() { return EblInt("EblCutLead", DbleCutLead(), 0, 22); }
-        int EblCutBack() { return EblInt("EblCutBack", DbleCutBack(), 0, 72); }
-        bool EblDark() { return Ini("EblDark", "0") == "1"; }
-        int EblDarkBelow() { return EblInt("EblDarkBelow", DbleDarkBelow(), 5, 250); }
-        bool EblCustom() { return Ini("EblCustom", "0") == "1"; }
-        static readonly string[] EblValKeys = { "EblClipPixel", "EblAp1", "EblAp2", "EblAp3", "EblAp4", "EblSpeed" };
-        static readonly int[] EblValHigh = { 10000, 32, 0, 254, 0, 4 };   // the Valerion's own High (DLP_SSI.ini)
-        // 2.203.0: the Custom EBL starting values (tested 10 Dec 2026). 2.203.1: ClipPixel 5000 (12000 clipped a light badly, 5000 did not).
-        // Aperture 2 and 4 are no longer settable: always 0, as at every stock level.
-        static readonly int[] EblValDefault = { 5000, 16, 0, 126, 0, 16 };
-        static readonly int[] EblRows = { 0, 1, 3, 5 };   // the settable values, in menu / E bar order
-        static readonly int[] EblValMax = { 30000, 254, 254, 254, 254, 16 };
-        static readonly int[] EblValStep = { 500, 4, 4, 4, 4, 1 };
-        int EblVal(int i) { if (i == 2 || i == 4) return 0; int v; return int.TryParse(Ini(EblValKeys[i], ""), out v) && v >= 0 && v <= EblValMax[i] ? v : EblValDefault[i]; }
-        string EblValSig() { StringBuilder b = new StringBuilder(EblCustom() ? "1" : "0"); for (int i = 0; i < 6; i++) b.Append(',').Append(EblVal(i)); return b.ToString(); }
-        static string FramesMs(int f) { return f + (f == 1 ? " frame" : " frames") + "  (" + Math.Round(f * 1000 / 23.976).ToString(CultureInfo.InvariantCulture) + " ms at 24p)"; }
 
 #if PLAYER
         Thread laserThread;
@@ -1644,8 +1619,8 @@ namespace ClipGuard
             {
                 try
                 {
-                    if (DateTime.Now >= nextIni) { nextIni = DateTime.Now.AddMilliseconds(500); bool vDev = LaserDevice() == 1; LaserApp.On = vDev ? DblePlus() || dpIsOn || dpTaking : Ini("LaserApp", "0") == "1"; LaserApp.Key = Ini(vDev ? "LaserAppKeyV" : "LaserAppKey", ""); titan = LaserMode() == 1; dble = LaserDevice() == 0 ? (DbleCutUsed() || DbleDarkUsed()) : (EblCutUsed() || EblDarkUsed()); dbleSaved = LaserDevice() == 0 && (DbleCut() || DbleDark()); iris = IrisDark() > 0 && LaserDevice() == 0; dplus = DblePlus();   // 2.232.0: the laser app   // 2.234.2: these were inside the comment since 2.232.0
-                        eblCustom = vDev && EblCustom() && !dplus; eblSig = EblValSig();   // 2.201.0
+                    if (DateTime.Now >= nextIni) { nextIni = DateTime.Now.AddMilliseconds(500); bool vDev = LaserDevice() == 1; LaserApp.On = vDev ? DblePlus() || dpIsOn || dpTaking : Ini("LaserApp", "0") == "1"; LaserApp.Key = Ini(vDev ? "LaserAppKeyV" : "LaserAppKey", ""); titan = LaserMode() == 1; dble = false; dbleSaved = false;   /* 2.0.3: the old cut / dark scene rules are gone: the player never switches the projector's own DBLE / EBL for them */ iris = IrisDark() > 0 && LaserDevice() == 0; dplus = DblePlus();   // 2.232.0: the laser app   // 2.234.2: these were inside the comment since 2.232.0
+                        eblCustom = false; eblSig = "";   /* 2.0.3: Custom EBL is gone */   // 2.201.0
                         calDev = vDev;
                         titan = LaserMode() == 1 || LaserVp(); capF = CapFiles();   // public 1.9.0 / 1.14.0: either switch
                         pjOther = Ini("GreetProjector", "0") == "2";   // 2.265.0
@@ -1674,7 +1649,7 @@ namespace ClipGuard
                         try { map = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting("Local\\ClipGuard_laser_v1", System.IO.MemoryMappedFiles.MemoryMappedFileRights.Read); acc = map.CreateViewAccessor(0, 512, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read); }   // 2.233.0: 128 (DBLE 2.0, words 20-24); 2.234.3: 512 (its frames ahead)
                         catch (Exception) { acc = null; }
                     }
-                    bool wantOff = false, black = false;
+                    bool wantOff = false, black = false; int laPick = (playing != null || capturing) ? laAutoPick : 0, laNeed = 0, laFree = 0;   /* the film's pick stays while the renderer is quiet (pause); no film: 0 */
                     int frame = 0, peak = -1, rWant = -9, rAge = -1, rMagic = 0;
                     int rDble = 0;   // 2.169.0: the renderer's DBLE state for the shown frame (1 = off)
                     int rIris = 0;   // 2.177.0: the renderer's iris state for the shown frame (1 = closed)
@@ -1697,6 +1672,7 @@ namespace ClipGuard
                             for (int j = 0; j < 23; j++) rPlan[j] = acc.ReadInt32(416 + 4 * j);
                             rPlanShown = acc.ReadInt32(508);   // 2.240.4: [127] (was [117])
                             // 2.167.0: the renderer's real hold, ms; the sound follows it
+                            if (rAge >= 0 && rAge < 2000 && (playing != null || capturing)) { laPick = acc.ReadInt32(200); laNeed = acc.ReadInt32(204); laFree = acc.ReadInt32(208); if (laPick != 48 && laPick != 24 && laPick != -1) laPick = 0; }   // public 2.0.3: the automatic look-ahead's pick
                             int hold = acc.ReadInt32(24);
                             if (playing != null && rAge >= 0 && rAge < 2000 && hold >= 0 && hold <= 5000 && Math.Abs(hold - rendererHoldMs) >= 5)   // 2.244.22: was 2000: 48 frames at 23.976 fps are 2002 ms, so after a 0 the sound stayed 2 s early
                             {
@@ -1706,6 +1682,7 @@ namespace ClipGuard
                             }
                         }
                     }
+                    LaAutoSeen(laPick, laNeed, laFree);
                     if (laserGateOpen && rMagic == 0x4C415352) black = rAge >= 0 && rAge < 500 && rWant == 1;
                     // 2.166.0: the renderer times off and on itself (early by the call times); followed at once
                     if (!black) blackSinceTick = -1;
@@ -2080,18 +2057,6 @@ namespace ClipGuard
                             if (TitanLaser.Ebl(wantDbleOff ? 0 : eblOn, frame)) { dbleIsOff = wantDbleOff; if (!dbleIsOff) nextEblSend = DateTime.MinValue; }
                             else nextDble = DateTime.Now.AddSeconds(1);
                         }
-                        else if (dbleSynced && eblCustom && !dbleIsOff && (eblSig != eblSent || DateTime.Now >= nextEblSend))
-                        {
-                            if (eblOn != 2 && eblSent.Length == 0) { eblOn = 2; TitanLaser.Ebl(2, -1); }   // Custom EBL goes on top of High
-                            int[] v = new int[6]; for (int i = 0; i < 6; i++) v[i] = EblVal(i);
-                            if (TitanLaser.EblValues(v, eblSig != eblSent)) eblSent = eblSig;
-                            nextEblSend = DateTime.Now.AddSeconds(5);
-                        }
-                        else if (dbleSynced && !eblCustom && eblSent.Length > 0 && !dbleIsOff)
-                        {
-                            if (TitanLaser.Ebl(eblOn, -1)) { eblSent = ""; TitanLaser.Log("Custom EBL off: the projector's own values again"); }
-                            else nextDble = DateTime.Now.AddSeconds(1);
-                        }
                     }
                     else if (!TitanLaser.Valerion && DateTime.Now >= nextDble && !dpIsOn && !dpTaking && DateTime.Now >= dpGone)   // 2.244.0: DBLE stays off while DBLE+ holds
                     {
@@ -2190,7 +2155,7 @@ namespace ClipGuard
             }
             catch (Exception) { }
             try { if (dbleIsOff && pj && !TitanLaser.Valerion && TitanLaser.Dble(false, -1)) dbleIsOff = false; } catch (Exception) { }   // 2.169.0: DBLE back on too
-            try { if (TitanLaser.Ready && TitanLaser.Valerion && (dbleIsOff || (EblCustom() && !DpRules()))) { int lv = TitanLaser.EblRead(); TitanLaser.Ebl(lv == 1 || lv == 4 ? lv : 2, -1); dbleIsOff = false; } } catch (Exception) { }   // 2.201.0: EBL back on with the projector's own values
+            try { if (TitanLaser.Ready && TitanLaser.Valerion && dbleIsOff) { int lv = TitanLaser.EblRead(); TitanLaser.Ebl(lv == 1 || lv == 4 ? lv : 2, -1); dbleIsOff = false; } } catch (Exception) { }   // 2.201.0: EBL back on with the projector's own values
             try { if (irisIsClosed && irisNormal >= 0 && pj && !TitanLaser.Valerion && TitanLaser.Iris(irisNormal, -1)) irisIsClosed = false; } catch (Exception) { }   // 2.177.0: the iris open again too
             try   // 2.166.1: keep what Auto learned for next time
             {
@@ -2899,10 +2864,10 @@ namespace ClipGuard
                 viewAcc.Write(640, LaserShort());   // 2.168.2: ViewShared.laserShort
                 viewAcc.Write(644, LaserOffVp());   // public 1.9.0: ViewShared.laserOffVp
                 bool vEbl = LaserDevice() == 1;   // 2.201.0: the Valerion: EBL's own rows (dbleCut 2, dbleDark 1000 + level)
-                viewAcc.Write(648, vEbl ? (EblCutUsed() ? 2 : 0) : (DbleCutUsed() ? 1 : 0));   // 2.169.0: ViewShared.dbleCut, dbleLead, dbleBack
-                viewAcc.Write(652, vEbl ? EblCutLead() : DbleCutLead());
-                viewAcc.Write(656, vEbl ? EblCutBack() : DbleCutBack());
-                viewAcc.Write(660, vEbl ? (EblDarkUsed() ? 1000 + EblDarkBelow() : 0) : (DbleDarkUsed() ? 2000 + DbleDarkAvg() : 0));   // 2.242.0: 2000 + the average x10   // 2.171.0: ViewShared.dbleDark
+                viewAcc.Write(648, 0);   // 2.0.3: ViewShared.dbleCut, dbleLead, dbleBack, dbleDark: the old rules are gone, always 0 (the renderer never asks for DBLE / EBL off)
+                viewAcc.Write(652, 0);
+                viewAcc.Write(656, 0);
+                viewAcc.Write(660, 0);
                 viewAcc.Write(664, LaserDevice() == 0 ? IrisDark() : 0);   // 2.177.0: ViewShared.irisDark, irisBelow, irisGain, irisDelay
                 viewAcc.Write(668, IrisCloseBelow());
                 viewAcc.Write(672, IrisGain());
@@ -2921,6 +2886,7 @@ namespace ClipGuard
                 { int vn = 0; string[] vq = PlayerProgram.MediaPlayerVersion.Split('.'); int va, vb, vc; if (vq.Length == 3 && int.TryParse(vq[0], out va) && int.TryParse(vq[1], out vb) && int.TryParse(vq[2], out vc)) vn = va * 1000000 + vb * 1000 + vc; viewAcc.Write(756, vn); }   // 2.264.0: ViewShared.ver: this player's version, for the renderer's banner, menu and log
                 viewAcc.Write(752, DpFixBits());   // 2.262.0: ViewShared.dpFix: which laser colour corrections are saved and were taken (the banner's applied row)
                 viewAcc.Write(760, CapFiles() ? 0 : 1);   // public edition: ViewShared.capOld: 1 = Capture sound Receiver (public 1.14.0's capFiles, the other way round, so the private player's 0 stays "like files")
+                viewAcc.Write(772, DpOf(LaserDevice()) && !(capturing && !CapFiles()) ? 1 : 0);   // public 2.0.3: ViewShared.laAuto: DBLE+ / EBL+ is switched on, the renderer picks the look-ahead (not with Capture sound Receiver: 12 frames at most)
                 viewAcc.Write(748, MlGen());   // 2.256.0: ViewShared.mlGen: Tone models, 0 Gen 1, 1 Gen 2
                 LaserStart();   // 2.167.0: always (it also reads the renderer's hold for the sound); the TITAN only when laser off on black is on
                 viewAcc.Write(196, RifeUp());   // 2.150.0: the made frame's upscale: 0 Lanczos, 1 RAVU-Zoom-AR   // 2.141.0: RIFE 48p (ViewShared.rife)   // 2.139.0: 3D films (the renderer's ViewShared.stereo)
@@ -4989,7 +4955,7 @@ namespace ClipGuard
         // 2.167.0: the picture's real hold in ms, as the renderer reports it (frames x the film's own frame
         // length; 0 in HDR passthrough). Until it has reported, the old estimate at 23.976 fps.
         static volatile int rendererHoldMs = -1;
-        int LookAheadMs() { int r = rendererHoldMs; return r >= 0 ? r : (int)Math.Round(host.LookAheadFrames() * 1000.0 / 23.976); }
+        int LookAheadMs() { int r = rendererHoldMs; return r >= 0 ? r : (int)Math.Round(LaShown() * 1000.0 / 23.976); }
         int TotalDelay() { return LookAheadMs() + unpluggedDelay; }
 
 #if PLAYER
@@ -5456,7 +5422,7 @@ namespace ClipGuard
         string[] SettingsRows()
         {
 #if !PLAYER
-            int fr = host.LookAheadFrames();
+            int fr = LaShown();
 #endif
             string srv = "All servers (" + servers.Count.ToString(CultureInfo.InvariantCulture) + ")";
             Server one = servers.Find(delegate(Server x) { return x.Id == choice; });
@@ -6405,7 +6371,7 @@ namespace ClipGuard
             r.Add(new[] { "HDR", dr + (cs.Length > 0 ? ", " + cs : "") + (sDr == 1 || sDr == 2 ? "   (measured every frame)" : "") });
             r.Add(new[] { "Sound", SoundText() });
             r.Add(new[] { "Projector", ProjectorText() });
-            int la = host.LookAheadFrames();
+            int la = LaShown();
             int ms = sNum > 0 && sDen > 0 ? (int)Math.Round(la * 1000.0 * sDen / sNum) : 0;
             string gt = GpuTemp.Text();
             if (gt.Length > 0) r.Add(new[] { "GPU", gt });   // 2.123.0
@@ -7049,12 +7015,6 @@ namespace ClipGuard
                 else if (key == "!lasershort") { int[] st = LaserShortSteps; int i = Array.IndexOf(st, LaserShort()); if (i < 0) i = 2; i = (i + (dir < 0 ? st.Length - 1 : 1)) % st.Length; SetIni(LK("LaserShort"), st[i].ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.168.2 (2.168.8: per projector, up to 1.5 s)
                 else if (key == "!laservp") { SetIni("LaserVp", LaserVp() ? "0" : "1"); PublishView(); }   // 1.9.0
                 else if (key == "!laseroffvp") { SetIni(LK("LaserOffFramesVp"), Math.Max(-12, Math.Min(-1, LaserOffVp() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 1.9.0
-                else if ((key == "!dblecut" || key == "!dbledark") && DpOf(0)) { }   // 2.244.2: locked while DBLE+ is on (the saved setting stays)
-                else if (key == "!dblecut") { SetIni("DbleCut", DbleCut() ? "0" : "1"); PublishView(); }   // 2.169.0
-                else if (key == "!dblecutlead") { SetIni("DbleCutLead", Math.Max(0, Math.Min(22, DbleCutLead() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.169.0 (2.170.0: up to 22)
-                else if (key == "!dblecutback") { SetIni("DbleCutBack", Math.Max(0, Math.Min(72, DbleCutBack() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.169.0
-                else if (key == "!dbledark") { SetIni("DbleDark", DbleDark() ? "0" : "1"); PublishView(); }   // 2.171.0
-                else if ((key == "!eblcut" || key == "!ebldark" || key == "!eblcustom") && DpOf(1)) { }   // 2.244.17: locked while EBL+ is on (the saved setting stays)
                 else if (key == "!eblplus") { SetIni("DblePlusV", DpOf(1) ? "0" : "1"); PublishView(); }
                 else if (key == "!ebllift") { SetIni("DpLiftV", ((DpLiftOf(1) + (dir < 0 ? 2 : 1)) % 3).ToString(CultureInfo.InvariantCulture)); PublishView(); }
                 else if (key == "!ebldeep") DpDeepStep(1, dir);   // 2.258.0: one list for both, over 12x after the deep dimming color correction
@@ -7063,14 +7023,6 @@ namespace ClipGuard
                 else if (key == "!eblstay") { SetIni("DpStayDarkV", Math.Max(0, Math.Min(3, DpDarkOf(1) + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.251.0
                 else if (key == "!eblsmooth") { SetIni("DpSmoothV", Math.Max(0, Math.Min(2, DpSmoothOf(1) + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.252.0
                 else if (key == "!eblignsubs") { SetIni("IgnoreSubsV", SubIgnOf(1) ? "0" : "1"); PublishView(); }   // 2.253.0
-                else if (key == "!eblcut") { SetIni("EblCut", EblCut() ? "0" : "1"); PublishView(); }   // 2.201.0
-                else if (key == "!eblcutlead") { SetIni("EblCutLead", Math.Max(0, Math.Min(22, EblCutLead() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }
-                else if (key == "!eblcutback") { SetIni("EblCutBack", Math.Max(0, Math.Min(72, EblCutBack() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }
-                else if (key == "!ebldark") { SetIni("EblDark", EblDark() ? "0" : "1"); PublishView(); }
-                else if (key == "!ebldarkbelow") { SetIni("EblDarkBelow", Math.Max(5, Math.Min(250, EblDarkBelow() + (dir < 0 ? -5 : 5))).ToString(CultureInfo.InvariantCulture)); PublishView(); }
-                else if (key == "!eblcustom") { SetIni("EblCustom", EblCustom() ? "0" : "1"); }
-                else if (key.StartsWith("!eblv", StringComparison.Ordinal)) { int i = key[5] - '0'; if (i >= 0 && i < 6) SetIni(EblValKeys[i], Math.Max(0, Math.Min(EblValMax[i], EblVal(i) + (dir < 0 ? -EblValStep[i] : EblValStep[i]))).ToString(CultureInfo.InvariantCulture)); }
-                else if (key == "!eblreset") { if (k == Keys.Enter) for (int i = 0; i < 6; i++) SetIni(EblValKeys[i], EblValHigh[i].ToString(CultureInfo.InvariantCulture)); }
                 else if (key == "!irisdark") { SetIni("IrisDark", (((IrisDark() + (dir < 0 ? -1 : 1)) % 3 + 3) % 3).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.177.0
                 else if (key == "!irisclose") { SetIni("IrisCloseBelow", Math.Max(2, Math.Min(60, IrisCloseBelow() + (dir < 0 ? -2 : 2))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.178.0
                 else if (key == "!irisopen") { SetIni("IrisOpenAt", Math.Max(20, Math.Min(250, IrisOpenAt() + (dir < 0 ? -5 : 5))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.178.0
@@ -7082,7 +7034,6 @@ namespace ClipGuard
                 else if (key == "!dpsmooth") { SetIni("DpSmooth", Math.Max(0, Math.Min(2, DpSmoothOf(0) + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.252.0
                 else if (key == "!dpignsubs") { SetIni("IgnoreSubs", SubIgnOf(0) ? "0" : "1"); PublishView(); }   // 2.253.0
                 else if (key == "!dblplus") { SetIni("DblePlus", DpOf(0) ? "0" : "1"); PublishView(); }   // 2.240.0
-                else if (key == "!dbledarkbelow") { SetIni("DbleDarkAvg", Math.Max(5, Math.Min(500, DbleDarkAvg() + (dir < 0 ? -5 : 5))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.242.0 (2.171.0: the DBLE level)
                 else if (key == "!laserlead") { SetIni(LK("LaserOnFrames"), Math.Max(0, Math.Min(23, LaserOnFrames() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.168.4: frames   // 2.164.0 (2.166.0: on early, ms)
                 else if (key == "!lasermin") { SetIni(LK("LaserOffFramesMp"), Math.Max(-12, Math.Min(24, LaserOffSet() + (dir < 0 ? -1 : 1))).ToString(CultureInfo.InvariantCulture)); PublishView(); }   // 2.168.4
                 else if (key == "!laserdev") { SetIni("LaserDevice", LaserDevice() == 1 ? "0" : "1"); laserState = ""; PublishView(); LaserSearchKey(true); }   // 2.168.7: and find it
@@ -7173,8 +7124,7 @@ namespace ClipGuard
             if (key == "!lasershort") return LaserShort() == 0 ? "Auto (long enough for on time)" : (LaserShort() / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + " s";   // 2.168.2
             if (key == "!laservp") return LaserVp() ? "On (" + PjName + ")" : "Off";   // 1.9.0
             if (key == "!laseroffvp") return LaserFramesText(LaserOffVp());   // 1.9.0
-            if ((key == "!eblcut" || key == "!ebldark" || key == "!eblcustom") && DpOf(1)) return "Off (EBL+ is on)";   // 2.244.17
-            if (key == "!eblplus") return !DpOf(1) ? "Off" : (LaserDevice() == 1 ? "On" : "On (needs Laser projector Valerion)");
+            if (key == "!eblplus") return !DpOf(1) ? "Off" : (LaserDevice() == 1 ? (laAutoPick == -1 ? "On (not in this film: not enough video memory)" : "On") : "On (needs Laser projector Valerion)");
             if (key == "!ebllift") return DpLifts[DpLiftOf(1)] + (DpOf(1) ? "" : " (needs EBL+ on)");
             if (key == "!ebldeep") return DpDeepOf(1) + "x" + (DpDeepOf(1) == 12 && !DeepHas(1) ? " (deeper: run the deep dimming color correction first)" : "") + (DpOf(1) ? "" : " (needs EBL+ on)");
             if (key == "!ebldeepcal") return DeepCalText(1, 1);
@@ -7182,25 +7132,9 @@ namespace ClipGuard
             if (key == "!eblstay") return DpDarks[DpDarkOf(1)] + (DpOf(1) ? "" : " (needs EBL+ on)");   // 2.251.0
             if (key == "!eblsmooth") return DpSmooths[DpSmoothOf(1)] + (!DpOf(1) ? " (needs EBL+ on)" : DpSmoothOf(1) > 0 && DpLiftOf(1) == 0 ? " (no effect with Lift: Whole picture)" : "");   // 2.252.0
             if (key == "!eblignsubs") return !SubIgnOf(1) ? "Off" : (LaserDevice() == 1 ? "On" : "On (needs Laser projector Valerion)");   // 2.253.0
-            if ((key == "!dblecut" || key == "!dbledark") && DpOf(0)) return "Off (DBLE+ is on)";   // 2.244.2
-            if (key == "!dblecut") return !DbleCut() ? "Off" : (LaserDevice() == 0 ? "On" : "On (needs Laser projector TITAN)");   // 2.169.0
-            if (key == "!dblecutlead") return FramesMs(DbleCutLead());   // 2.169.0
-            if (key == "!dblecutback") return FramesMs(DbleCutBack());   // 2.169.0
-            if (key == "!dbledark") return !DbleDark() ? "Off" : (LaserDevice() == 0 ? "On" : "On (needs Laser projector TITAN)");   // 2.171.0
             if (key == "!irisdark") return IrisDark() == 0 || LaserDevice() == 0 ? IrisDarkNames[IrisDark()] : IrisDarkNames[IrisDark()] + " (needs Laser projector TITAN)";   // 2.177.0
             if (key == "!irisclose") return "DBLE level " + IrisCloseBelow();   // 2.178.0
             if (key == "!irisopen") return "DBLE level " + IrisOpenAt() + (IrisOpenAt() < IrisCloseBelow() + 10 ? "  (used: " + (IrisCloseBelow() + 10) + ", 10 over the close line)" : "");   // 2.178.0
-            if (key == "!eblinfoh") return "CP 10000 \u00B7 AP 32/0/254/0 \u00B7 SP 4";   // 2.202.1: one row per level (the single line ran off the panel)
-            if (key == "!eblinfom") return "CP 2000 \u00B7 AP 64/0/254/0 \u00B7 SP 4";
-            if (key == "!eblinfol") return "CP 2000 \u00B7 AP 32/0/254/0 \u00B7 SP 1";
-            if (key == "!eblcut") return !EblCut() ? "Off" : (LaserDevice() == 1 ? "On" : "On (needs Laser projector Valerion)");
-            if (key == "!eblcutlead") return FramesMs(EblCutLead());
-            if (key == "!eblcutback") return FramesMs(EblCutBack());
-            if (key == "!ebldark") return !EblDark() ? "Off" : (LaserDevice() == 1 ? "On" : "On (needs Laser projector Valerion)");
-            if (key == "!ebldarkbelow") return "Level " + EblDarkBelow() + "  (" + Math.Round(EblDarkBelow() * 100 / 255.0).ToString(CultureInfo.InvariantCulture) + "%)";
-            if (key == "!eblcustom") return !EblCustom() ? "Off" : (LaserDevice() == 1 ? "On (on top of EBL High)" : "On (needs Laser projector Valerion)");
-            if (key.StartsWith("!eblv", StringComparison.Ordinal)) { int i = key[5] - '0'; if (i >= 0 && i < 6) return EblVal(i).ToString(CultureInfo.InvariantCulture) + "   (High: " + EblValHigh[i].ToString(CultureInfo.InvariantCulture) + ")"; }
-            if (key == "!eblreset") return "Enter: back to High's values";
             if (key == "!dplift") return DpLifts[DpLiftOf(0)] + (DpOf(0) ? "" : " (needs DBLE+ on)");   // 2.244.2
             if (key == "!dpdeep") return DpDeepOf(0) + "x" + (DpDeepOf(0) == 5 ? " (as deep as stock)" : "") + (DpDeepOf(0) == 12 && !DeepHas(0) ? " (deeper: run the deep dimming color correction first)" : "") + (DpOf(0) ? "" : " (needs DBLE+ on)");
             if (key == "!deepcal") return DeepCalText(0, 1);
@@ -7208,8 +7142,7 @@ namespace ClipGuard
             if (key == "!dpstay") return DpDarks[DpDarkOf(0)] + (DpOf(0) ? "" : " (needs DBLE+ on)");   // 2.251.0
             if (key == "!dpsmooth") return DpSmooths[DpSmoothOf(0)] + (!DpOf(0) ? " (needs DBLE+ on)" : DpSmoothOf(0) > 0 && DpLiftOf(0) == 0 ? " (no effect with Lift: Whole picture)" : "");   // 2.252.0
             if (key == "!dpignsubs") return !SubIgnOf(0) ? "Off" : (LaserDevice() == 0 ? "On" : "On (needs Laser projector TITAN)");   // 2.253.0
-            if (key == "!dblplus") return !DpOf(0) ? "Off" : (LaserDevice() == 0 ? "On" : "On (needs Laser projector TITAN)");   // 2.244.0
-            if (key == "!dbledarkbelow") return Avg10Text(DbleDarkAvg());   // 2.242.0
+            if (key == "!dblplus") return !DpOf(0) ? "Off" : (LaserDevice() == 0 ? (laAutoPick == -1 ? "On (not in this film: not enough video memory)" : "On") : "On (needs Laser projector TITAN)");   // 2.244.0
             if (key == "!laserlead") return LaserOnFrames() + (LaserOnFrames() == 1 ? " frame" : " frames") + "  (" + Math.Round(LaserOnFrames() * 1000 / 23.976).ToString(CultureInfo.InvariantCulture) + " ms at 24p)";   // 2.168.4: frames
             if (key == "!lasermin") return LaserFramesText(LaserOffSet());   // 2.168.4
             if (key == "!laserdev") return PjName + (TitanLaser.WrongPj.Length > 0 && pjSearch.Length == 0 ? "   (found a " + TitanLaser.WrongPj + " instead)" : "");   // 1.17.0
@@ -8305,7 +8238,6 @@ namespace ClipGuard
             PublishView();
             depthOpen = false;   // 2.94.0
             dbleOpen = false;    // 2.101.0
-            eblOpen = false;     // 2.202.0
             // 2.57.0: start on the sound and subtitles Plex has chosen for this film.
             audioCur = PlexTrack(curVer == null ? null : curVer.Audios);
             subCur = PlexTrack(curVer == null ? null : curVer.Subs);
@@ -8699,57 +8631,6 @@ namespace ClipGuard
             msgUntil = DateTime.MinValue;
             Kick();
         }
-        // 2.202.0: the EBL bar (Valerion, Custom EBL) while watching or paused: E opens it, Up / Down pick the value,
-        // Left / Right change it (sent at once by the laser loop), Enter turns Custom EBL on or off, E / Esc / Back
-        // close it. Drawn dim like the DBLE strength bar. The same values as the menu rows. 2.202.2: inside the
-        // picture, no playback bar, and it stays until closed.
-        bool eblOpen;
-        DateTime eblUntil;
-        int eblRow;
-        static readonly string[] EblValNames = { "CLIPPIXEL", "APERTURE 1", "APERTURE 2", "APERTURE 3", "APERTURE 4", "SPEED" };
-        void EblOpen() { depthOpen = false; dbleOpen = false; eblOpen = true; EblShow(); }
-        void EblShow() { eblUntil = DateTime.MaxValue; msgUntil = DateTime.MinValue; Kick(); }   // 2.202.2: stays until closed
-        bool EblKey(Keys k)
-        {
-            if (k == Keys.Left || k == Keys.Right)
-            {
-                int i = EblRows[Math.Max(0, Math.Min(EblRows.Length - 1, eblRow))];
-                SetIni(EblValKeys[i], Math.Max(0, Math.Min(EblValMax[i], EblVal(i) + (k == Keys.Right ? EblValStep[i] : -EblValStep[i]))).ToString(CultureInfo.InvariantCulture));
-                EblShow();
-                return true;
-            }
-            if (k == Keys.Up || k == Keys.Down) { eblRow = (eblRow + (k == Keys.Down ? 1 : EblRows.Length - 1)) % EblRows.Length; EblShow(); return true; }
-            if (k == Keys.Enter) { SetIni("EblCustom", EblCustom() ? "0" : "1"); EblShow(); return true; }
-            if (k == Keys.E || k == Keys.Escape || k == Keys.Back || k == Keys.BrowserBack) { eblOpen = false; Kick(); return true; }
-            eblOpen = false;
-            return PlayerKey(k, false, false);
-        }
-        void DrawEblBar(Graphics g, float W)
-        {
-            const float BW = 1880, Scale = 0.5f;
-            GraphicsState st = g.Save();
-            try
-            {
-                // 2.202.2: inside the picture (its top edge, as the renderer reports it), not on the bar above it
-                float pt = 0, pb = 1080;
-                g.TranslateTransform((W - BW * Scale) / 2, pt + 16);
-                g.ScaleTransform(Scale, Scale);
-                const float H = 150;
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(8, 8, 10))) g.FillRectangle(b, 0, 0, BW, H);
-                using (SolidBrush b = new SolidBrush(DimWhite)) g.FillRectangle(b, 0, H - 4, BW, 4);
-                int i = EblRows[Math.Max(0, Math.Min(EblRows.Length - 1, eblRow))];
-                string head = "EBL  " + (EblCustom() ? "CUSTOM ON" : "CUSTOM OFF (Enter: on)") + (LaserDevice() == 1 ? "" : "   needs Laser projector Valerion");
-                Txt(g, head, 26, true, DimWhite, 56, 16);
-                Txt(g, "\u25c0 \u25b6  value     \u25b2 \u25bc  setting     OK  custom on / off     E  closes", 24, true, DimWhite, BW - 900, 18);
-                Txt(g, EblValNames[i], 40, true, DimYellow, 56, 70);
-                Txt(g, EblVal(i).ToString(CultureInfo.InvariantCulture), 40, true, DimWhite, 520, 70);
-                Txt(g, "High " + EblValHigh[i].ToString(CultureInfo.InvariantCulture), 30, false, Color.FromArgb(40, 40, 42), 760, 78);
-                StringBuilder all = new StringBuilder();
-                foreach (int j in EblRows) all.Append(j == 0 ? "CP " : j == 5 ? "   SP " : j == 1 ? "   AP " : "/").Append(EblVal(j));
-                Txt(g, all.ToString(), 26, false, Color.FromArgb(40, 40, 42), BW - 700, 82);
-            }
-            finally { g.Restore(st); }
-        }
         bool DbleKey(Keys k)
         {
             if (k == Keys.Left || k == Keys.Right)
@@ -8815,8 +8696,8 @@ namespace ClipGuard
         bool PreviewOn() { return seekTarget >= 0 && DateTime.Now < seekHold; }
         bool BarOn() { return !lipSync && playing != null && (DateTime.Now < barUntil || PreviewOn()); }   // 2.102.0: not held up while paused
         // 2.244.0: a menu, panel or the playback bar is up (DBLE+: full laser, no lift). Short messages and the volume don't count
-        bool PanelUp() { return player != null && (caEdit || (depthOpen && DateTime.Now < depthUntil) || (dbleOpen && DateTime.Now < dbleUntil) || (eblOpen && DateTime.Now < eblUntil) || avrMenu || BarOn() || menuOpen || (capturing && DateTime.Now < capUntil)); }
-        bool OverlayWanted() { return player != null && (caEdit || (depthOpen && DateTime.Now < depthUntil) || (dbleOpen && DateTime.Now < dbleUntil) || (eblOpen && DateTime.Now < eblUntil) || DateTime.Now < msgUntil || DateTime.Now < rateUntil || VolumeOn() || avrMenu || BarOn() || menuOpen || (capturing && DateTime.Now < capUntil)); }
+        bool PanelUp() { return player != null && (caEdit || (depthOpen && DateTime.Now < depthUntil) || (dbleOpen && DateTime.Now < dbleUntil) || avrMenu || BarOn() || menuOpen || (capturing && DateTime.Now < capUntil)); }
+        bool OverlayWanted() { return player != null && (caEdit || (depthOpen && DateTime.Now < depthUntil) || (dbleOpen && DateTime.Now < dbleUntil) || DateTime.Now < msgUntil || DateTime.Now < rateUntil || VolumeOn() || avrMenu || BarOn() || menuOpen || (capturing && DateTime.Now < capUntil)); }
 
         long PosMs() { return PreviewOn() ? seekTarget / 10000 : Math.Max(0, lastPos); }
         long DurMs() { return Math.Max(lastDur, playing != null ? playing.Duration : 0); }
@@ -8832,9 +8713,6 @@ namespace ClipGuard
             if (depthOpen && !ctrl) return DepthKey(k);
             if (dbleOpen && DateTime.Now > dbleUntil) dbleOpen = false;   // 2.101.0
             if (dbleOpen && !ctrl) return DbleKey(k);
-            if (eblOpen && DateTime.Now > eblUntil) eblOpen = false;   // 2.202.0
-            if (eblOpen && !ctrl) return EblKey(k);
-            if (k == Keys.E && !ctrl && !shift) { EblOpen(); return true; }   // 2.202.2: the EBL bar, without the playback bar
             // 2.0.2: the compare key, before the bar's line: nothing may come on screen (the projector's own dimming would react to it)
             if (k == Keys.C && !ctrl && !shift && playing != null && paused && !FrmHolds() && !lipSync && (dpCmp || (DblePlus() && (dpIsOn || dpTaking))))
             {
@@ -8889,7 +8767,6 @@ namespace ClipGuard
                     }
                 case Keys.Down: DepthOpen(); return true;   // 2.94.0: the Depth bar
                 case Keys.Up: DbleOpen(); return true;   // 2.107.0: Detail and Grain (low-bitrate films)
-                case Keys.E: EblOpen(); return true;   // 2.202.0: the EBL bar (Valerion, Custom EBL)
                 case Keys.PageUp: case Keys.MediaPreviousTrack: ChapterJump(-1); return true;
                 case Keys.PageDown: case Keys.MediaNextTrack: ChapterJump(1); return true;
                 case Keys.Home: SeekTo(0); return true;
@@ -9375,7 +9252,7 @@ namespace ClipGuard
         bool OverlayBarOnly()
         {
             DateTime now = DateTime.Now;
-            return BarOn() && !caEdit && !menuOpen && now >= msgUntil && now >= rateUntil && !(depthOpen && now < depthUntil) && !(dbleOpen && now < dbleUntil) && !(eblOpen && now < eblUntil)
+            return BarOn() && !caEdit && !menuOpen && now >= msgUntil && now >= rateUntil && !(depthOpen && now < depthUntil) && !(dbleOpen && now < dbleUntil)
                 && !(capturing && now < capUntil) && !avrMenu && !VolumeOn();
         }
 
@@ -9396,7 +9273,6 @@ namespace ClipGuard
                 if (DateTime.Now < rateUntil) DrawRateCard(g, W);   // 2.106.1
                 if (depthOpen && DateTime.Now < depthUntil && PHost != null) DrawBeeBar(g, W);   // 2.95.0
                 if (dbleOpen && DateTime.Now < dbleUntil) DrawDbleBar(g, W);   // 2.101.0
-                if (eblOpen && DateTime.Now < eblUntil) DrawEblBar(g, W);   // 2.202.0
                 if (capturing && DateTime.Now < capUntil) DrawCapCard(g, W);
                 if (caEdit) DrawCaEdit(g, W);   // 2.157.0
             }
@@ -10188,8 +10064,8 @@ namespace ClipGuard
                 "Non-linear stretch: fills a 2.39 picture onto the screen, for your anamorphic setup.",
                 "Calibrate a projector, and the LUT the picture uses.",
                 "The projector connection, and the light off on black for films and the Video Processor.",
-                "DBLE off at cuts, and DBLE only in dark scenes.",
-                "The Valerion's EBL: off at cuts, only in dark scenes, and custom EBL values.",
+                "DBLE+: ClipGuard runs the TITAN's laser itself, frame by frame.",
+                "EBL+: ClipGuard runs the Valerion's laser itself, frame by frame.",
                 "Full 4:4:4 chroma: your picture settings and Original frame rate in the TITAN's Game mode.",   // 2.271.0
                 "RIFE 48p, frame rate matching, the motion test.",
                 "Output gamma, 3D films, and how frames are presented.",
@@ -10332,29 +10208,19 @@ namespace ClipGuard
                 new PRow(S_LASER, "!lasershort", "Shortest black to switch", null, 0, "", "Blacks shorter than this keep the light on (0.2 to 1.5 s). Default 0.3 s. Kept for each projector: a slower projector (Valerion) can skip short blacks between shots (about 1 s) while the TITAN still switches them. Auto switches only blacks long enough for the light to be back for the picture. Media Player only."),   // 2.168.2 (2.168.4)
                 new PRow(S_LASER, "!laservp", "Laser off on black (Video Processor)", null, 0, "", "Video Processor: the TITAN's light goes off on black and comes back on when the picture returns. Separate from the Media Player setting. The Video Processor shows each frame as it arrives (no look-ahead), so it can't tell the light early: the first half second or so after a black can be dark, and it switches on every black. The Video Processor needs an unencrypted HDMI signal."),   // 1.9.0
                 new PRow(S_LASER, "!laseroffvp", "Laser off timing (Video Processor)", null, 0, "", "When the light is told to go off for the Video Processor, in frames after the first black frame. Default and earliest: 1 frame late (each frame's black check is ready a frame after it is shown). Left = later."),   // 1.9.0
-                new PRow(S_DBLE, "!dblecut", "DBLE off at cuts (TITAN)", null, 0, "", "Test. With Projector Titan Noir Max DBLE High (Predictive): when a brighter shot is coming that needs more laser than DBLE will have ready, DBLE is switched off just before it and back on once the shot is running, so its start is not clipped while the laser climbs. Everywhere else DBLE stays on (dark scenes with small lights too). Films with Look-ahead on, and the Video Processor. Uses the same TITAN connection as laser off on black (Laser projector TITAN, ADB over network on); the DBLE level set in the projector (High) is not changed. DBLE is switched back on for pause, menus, seeking and stop, when the player closes, and once each time the player connects to the TITAN. The banner shows DBLE off (cut) while it is off; every switch goes to laser.log. While DBLE+ is on this is off; your setting comes back when DBLE+ is off."),   // 2.169.0
-                new PRow(S_DBLE, "!dblecutlead", "DBLE off early by", null, 0, "", "DBLE off at cuts: how many frames before the brighter shot DBLE is switched off (0 to 22). Default 14. Raise it if the start of the bright shot still clips; lower it if the black lifts before the cut. More than 10 needs Look-ahead (Media Player) at Ultra High Performance (24 frames): each frame is then checked as it enters the 24-frame hold. With a shorter look-ahead at most 10 are used."),   // 2.169.0 (2.170.0: up to 22)
-                new PRow(S_DBLE, "!dblecutback", "DBLE back on after", null, 0, "", "DBLE off at cuts: how many frames into the brighter shot DBLE is switched back on (0 to 72). Default 32 frames (1.3 s at 24p, the time DBLE itself takes to bring the laser up). Raise it if the picture dips when DBLE comes back."),   // 2.169.0
-                new PRow(S_DBLE, "!dbledark", "DBLE only in dark scenes (TITAN)", null, 0, "", "Test. With Projector Titan Noir Max DBLE High (Predictive): DBLE is kept on only in dark scenes and switched off everywhere else. A scene is dark while the banner's Average level (the whole picture's average, so a dark scene with a few lights stays dark) stays under Dark scene below. The level has to stay at or over the line for 3 seconds before DBLE is switched off (so a dark scene passing a window keeps it on), and under it for about a second before it comes back on; the switch itself takes the projector a bit over half a second. While DBLE is off there is no clipping to fight, so ClipGuard is idle and nothing is squeezed. Films with Look-ahead on, and the Video Processor. Uses the TITAN connection (Laser projector TITAN, ADB over network on). DBLE is switched back on for pause, menus, seeking and stop and when the player closes. The banner shows DBLE on (dark) or DBLE off (not dark). While DBLE+ is on this is off; your setting comes back when DBLE+ is off."),   // 2.171.0
-                new PRow(S_DBLE, "!dbledarkbelow", "Dark scene below", null, 0, "", "DBLE only in dark scenes: the average level under which a scene counts as dark (0.5% to 50% in steps of 0.5%). Default 10%. To set it: play scenes you call dark and scenes you do not, read Average level on the banner for each, and put this between them. Lower = DBLE on in fewer scenes. Needs Look-ahead over 12 frames (else ClipGuard's own average is used)."),   // 2.171.0
-                new PRow(S_DBLE, "!dblplus", "DBLE+", null, 0, "", "TITAN. On: the laser app takes the laser when the player opens and keeps it until it closes; DBLE is off for that time. Every frame gets its own laser level the way DBLE would give it (the bright area by its size, DBLE's fall speed), but it may go deeper (Deepest dimming below; DBLE stops at about 5x). From one frame to the next it changes by at most 10%; a bigger change is spread over the frames it needs (about a second at most), after a cut, and ending on the frame that needs it inside a shot. The picture is lifted to match and its highlights roll off toward the frame's brightest pixel instead of clipping. Every level has its own red, green and blue, metered to keep the colour of the full white, and is corrected for the laser's temperature with the projector's own formula. Paused: the frame keeps its level. Menus: full laser, within a second. DBLE+ goes by its own rule in every scene: DBLE off at cuts and DBLE only in dark scenes are off while it is on. Off: stock DBLE with ClipGuard; switching during a film can show for a few seconds. Needs laser app 2.9.1 (reinstall it) and Look-ahead over 12 frames. After changing the laser level, zoom or iris on the projector, close and open the player."),   // 2.244.0
+                new PRow(S_DBLE, "!dblplus", "DBLE+", null, 0, "", "TITAN. On: the laser app takes the laser when the player opens and keeps it until it closes; DBLE is off for that time. Every frame gets its own laser level the way DBLE would give it (the bright area by its size, DBLE's fall speed), but it may go deeper (Deepest dimming below; DBLE stops at about 5x). From one frame to the next it changes by at most 10%; a bigger change is spread over the frames it needs (about a second at most), after a cut, and ending on the frame that needs it inside a shot. The picture is lifted to match and its highlights roll off toward the frame's brightest pixel instead of clipping. Every level has its own red, green and blue, metered to keep the colour of the full white, and is corrected for the laser's temperature with the projector's own formula. Paused: the frame keeps its level. Menus: full laser, within a second. Off: stock DBLE with ClipGuard; switching during a film can show for a few seconds. Needs laser app 2.9.1 (reinstall it). The look-ahead is set for it automatically at the start of each film: 48 frames when the graphics card has the video memory free, else 24 (the Look-ahead row shows which). When not even 24 fit, a message says so and the projector's own DBLE is used for that film. Not with Capture sound Receiver: its look-ahead stops at 12 frames and DBLE+ needs more. After changing the laser level, zoom or iris on the projector, close and open the player."),   // 2.244.0
                 new PRow(S_DBLE, "!dpdeep", "Deepest dimming", null, 0, "", "DBLE+: how far the laser may go down in dark scenes: 5x (as deep as stock DBLE), 8x, 10x, 12x, 16x or 20x. Default 8x. Deeper gives darker blacks, but the picture is lifted more to make up for it, small bright spots in a very dark scene get dimmer (nothing can be brighter than the laser), and the laser takes a little longer back up after a cut (20x to full: 32 frames, 12x: 27, 8x: 22). 16x and 20x need the deep dimming color correction (two rows below) run first. Only dark scenes get there; bright scenes stay about the same. A change shows within a few seconds."),   // 2.244.15   // 2.257.0: 16x, 20x
                 new PRow(S_DBLE, "!shiftcal", "Color shift correction", null, 0, "", "DBLE+ (TITAN): Corrects the colour shift of the lasers through the laser levels: reads the white and red, green and blue at 1.5x, 2x, 3x, 4x, 5x, 6x, 7x, 8x, 10x and 12x dimming with the meter and corrects each laser, so the dimmed white keeps the full-laser white's colour. Separate from the 3D LUT: no LUT is built or changed, only the correction is saved, in the player's settings. Uses the same correction file (.ccss), meter mode and patterns as the chosen LUT's calibration. Greyed out until a 3D LUT calibration has been run and that LUT is chosen. Enter starts: aim the meter, Enter again, about 10 minutes. Enough for Deepest dimming up to 12x; 16x and 20x need the Deep dimming color correction (the row below) as well. Both read 8x and 12x: the run made last decides those two."),   // 2.259.0
                 new PRow(S_DBLE, "!deepcal", "Deep dimming color correction", null, 0, "", "DBLE+ (TITAN): Reads the white and red, green and blue at 8x, 12x, 16x and 20x dimming with the meter and corrects each laser, so the dimmed white keeps the full-laser white's colour. No LUT is built or changed: only the correction is saved, in the player's settings. Uses the same correction file (.ccss), meter mode and patterns as the chosen LUT's calibration. Greyed out until a 3D LUT calibration has been run (Calibration LUT, Calibrate a projector) and that LUT is chosen. Enter starts: aim the meter, Enter again, about 10 minutes. Deepest dimming goes past 12x only after this has been run."),   // 2.258.0
                 new PRow(S_DBLE, "!dpstay", "Stay dark", null, 0, "", "DBLE+: how much small bright areas (a lamp, a window, a flash) may lift the laser. Off: as before, halfway between DBLE 2.0's area rule and the light the brightest 0.05% of the picture needs. Mild: the area rule alone. Strong: the area rule, and a bright area must be 3x bigger to lift the laser as much. Max: 10x bigger. Darker blacks, but small highlights are shown dimmer. Measured on all of Thunderbolts* with Deepest dimming 12x (laser in dark scenes / blacks darker / small highlights dimmer, worst 10% of dark frames): Off 49%; Mild 45% / 9% / 0.3 stop; Strong 37.5% / 23% / 1 stop; Max 27% / 44% / 2 stops. Default Off. It counts for the frames measured from then on."),   // 2.251.0
                 new PRow(S_DBLE, "!dpsmooth", "Smooth deep scenes", null, 0, "", "DBLE+: with Lift Per area or AI per area, the deeper the dimming, the more evenly the lift is spread: the dark areas get a share of the lift the bright ones get, so neighbouring areas differ less. Fewer halos and less flicker, a less processed look; the cost is some depth (dark areas sit a little brighter) and a little more visible grain in them. Nothing changes up to 2x dimming; the most at 12x. Off: as before. Mild: dark areas get up to half the lift. Strong: up to three quarters. Tested on 450 films at 8-12x (halos / contrast / grain against Off): Mild 18.9 -> 9.8 / -0.22 stop / +13%; Strong 18.9 -> 5.7 / -0.37 stop / +20%. Default Off."),   // 2.252.0
-                new PRow(S_DBLE, "!dpignsubs", "Ignore subtitles", null, 0, "", "DBLE+ and DBLE (TITAN): subtitles that are part of the picture (burned into the film, or put in by a source before ClipGuard gets it) can lift the laser. On: the measurements the dimming goes by leave out the black bars and the bottom 14% of the picture (the part DBLE+'s lift per area already left out): DBLE+'s laser level and roll-off, the level DBLE off at cuts and DBLE only in dark scenes go by, and ClipGuard's estimate of DBLE's laser. Bright things there (a lamp at the bottom of the picture) don't lift the laser either. Laser off on black still counts them, so a subtitle on a black screen stays readable. The TITAN's own DBLE (without DBLE+) still measures the whole picture it receives. Subtitles ClipGuard draws itself (from Plex or a file) never counted. Default Off."),   // 2.253.0
+                new PRow(S_DBLE, "!dpignsubs", "Ignore subtitles", null, 0, "", "DBLE+ and DBLE (TITAN): subtitles that are part of the picture (burned into the film, or put in by a source before ClipGuard gets it) can lift the laser. On: the measurements the dimming goes by leave out the black bars and the bottom 14% of the picture (the part DBLE+'s lift per area already left out): DBLE+'s laser level and roll-off, and ClipGuard's estimate of DBLE's laser. Bright things there (a lamp at the bottom of the picture) don't lift the laser either. Laser off on black still counts them, so a subtitle on a black screen stays readable. The TITAN's own DBLE (without DBLE+) still measures the whole picture it receives. Subtitles ClipGuard draws itself (from Plex or a file) never counted. Default Off."),   // 2.253.0
                 new PRow(S_DBLE, "!dplift", "Lift", null, 0, "", "How DBLE+ lifts the picture while the laser is down. Whole picture: everything gets the same lift. Per area: the scene's darkest real content gets no lift, everything from the scene's average light up gets all of it, and everything between rises evenly with how bright its area is. More depth, but dark and middle areas are darker than in the film. AI per area: as Per area, but faces get all of the lift (AI finds them, over the whole look-ahead), and the detail in the dark areas is made stronger to make up for what the eye loses there; the areas themselves stay dark. Every way pure black stays black, highlights roll off instead of clipping, and the laser does the same. Changing to Per area takes about 2 seconds of playing (the frames already held have no areas worked out); back is at once. Per area uses about 150 MB more video memory, AI per area about 30 MB on top."),   // 2.244.2
                 // 2.236.0: DBLE 2.0 taken out (its rows: DBLE 2.0, Deepest dimming, Roll-off knee)
                 new PRow(S_DBLE, "!irisdark", "Iris in dark scenes", null, 0, "", "Test. Closes the iris to F7.0 in really dark scenes and opens it again for a clearly brighter one. Two positions only: the iris as it is when the film starts, and F7.0; the laser is never touched. Darker picture: the whole scene gets darker (F7.0 lets through about 37% of the light at every level, measured). Deeper blacks: the picture is brightened to match, so only the blacks get darker. It closes when 20 frames in a row under Iris closes below are coming (40 with Look-ahead 48 frames), just before that scene starts, and never within 5 seconds of the last time it opened. Black frames (the ones laser off on black acts on) are no scene: a fade to black alone never closes it, and after a black the scene that follows is judged on its own; when that scene is dark the iris closes during the black. It opens only when half a second of picture at Iris opens at or more is coming, sent early so it is open when that scene shows; anything between the two lines leaves it where it is. Needs Projector Titan Noir Max DBLE High (Predictive), ClipGuard on, Look-ahead (Media Player) over 12, and the TITAN connection (Laser projector TITAN, ADB over network on). Films only. While paused the iris stays as it is; it opens again on stop, on a seek and when the player closes. The banner counts how often it closed and opened in this film."),   // 2.177.0 / 2.178.0
                 new PRow(S_DBLE, "!irisclose", "Iris closes below", null, 0, "", "Iris in dark scenes: the iris closes to F7.0 when the scene's DBLE level (on the banner; with Look-ahead over 12 it now reads the real level, also under 100) is under this. 2 to 60 in steps of 2, default 10. To set it: play scenes you call really dark and read DBLE level on the banner."),   // 2.178.0
                 new PRow(S_DBLE, "!irisopen", "Iris opens at", null, 0, "", "Iris in dark scenes: once closed, the iris opens again only when the DBLE level reaches this or more for half a second. 20 to 250 in steps of 5, default 60; always at least 10 over Iris closes below. Higher = steadier, and a medium-dark scene after a dark one stays dim for longer."),   // 2.178.0
-                new PRow(S_EBL, "!eblcut", "EBL off at cuts (Valerion)", null, 0, "", "Test. The same as DBLE off at cuts, for the Valerion's EBL: when a brighter shot is coming that needs more laser than the dimming will have ready, EBL is switched off just before it and back on once the shot is running. Decided the same way as for the TITAN (the TITAN's DBLE High model stands in), in any Projector mode; the picture itself is not changed. Uses the Valerion connection (Laser projector Valerion, ADB over network on). EBL off is the projector's own Off; back on is the EBL level the projector had when the player connected (Low, Medium or High). Its own values, taken from the DBLE rows the first time."),   // 2.201.0
-                new PRow(S_EBL, "!eblcutlead", "EBL off early by", null, 0, "", "EBL off at cuts: how many frames before the brighter shot EBL is switched off (0 to 22). Starts at your DBLE value."),
-                new PRow(S_EBL, "!eblcutback", "EBL back on after", null, 0, "", "EBL off at cuts: how many frames into the brighter shot EBL is switched back on (0 to 72). Starts at your DBLE value."),
-                new PRow(S_EBL, "!ebldark", "EBL only in dark scenes (Valerion)", null, 0, "", "Test. The same as DBLE only in dark scenes, for the Valerion's EBL: EBL is kept on only while the scene's level (the brightest 0.05% of the picture, the banner's DBLE level) stays under Dark scene below, and switched off everywhere else."),
-                new PRow(S_EBL, "!ebldarkbelow", "Dark scene below", null, 0, "", "EBL only in dark scenes: the level under which a scene counts as dark (5 to 250 in steps of 5). Starts at your DBLE value."),
-                new PRow(S_EBL, "!eblplus", "EBL+", null, 0, "", "The Valerion's own DBLE+: the same as DBLE+ on the TITAN. On: a small program of ours takes the laser when the player opens and keeps it until it closes; the projector's own EBL is off for that time and goes back to what it was. Every frame gets its own laser level by the same rule as DBLE+, down to Deepest dimming; from one frame to the next it changes by at most 10%. The picture is lifted to match and its highlights roll off instead of clipping. Every level has its own red, green and blue, metered on the Valerion to keep the colour of the full white, and follows the laser's temperature (the projector itself doesn't). Nothing is installed: the player starts the program each time it connects, over the projector's USB debugging, which has to stay on. At 53 C the laser is given back, before the projector's own heat protection at 55 C. While it is on, EBL off at cuts, EBL only in dark scenes and Custom EBL are off; your settings come back with it off. The banner shows the level and the currents, or why it doesn't hold. Needs Laser projector Valerion and Look-ahead over 12 frames."),   // 2.244.17
+                new PRow(S_EBL, "!eblplus", "EBL+", null, 0, "", "The Valerion's own DBLE+: the same as DBLE+ on the TITAN. On: a small program of ours takes the laser when the player opens and keeps it until it closes; the projector's own EBL is off for that time and goes back to what it was. Every frame gets its own laser level by the same rule as DBLE+, down to Deepest dimming; from one frame to the next it changes by at most 10%. The picture is lifted to match and its highlights roll off instead of clipping. Every level has its own red, green and blue, metered on the Valerion to keep the colour of the full white, and follows the laser's temperature (the projector itself doesn't). Nothing is installed: the player starts the program each time it connects, over the projector's USB debugging, which has to stay on. At 53 C the laser is given back, before the projector's own heat protection at 55 C. The banner shows the level and the currents, or why it doesn't hold. Needs Laser projector Valerion. The look-ahead is set for it automatically at the start of each film: 48 frames when the graphics card has the video memory free, else 24 (the Look-ahead row shows which). When not even 24 fit, a message says so and the projector's own EBL is used for that film. Not with Capture sound Receiver: its look-ahead stops at 12 frames and EBL+ needs more."),   // 2.244.17
                 new PRow(S_EBL, "!ebldeep", "Deepest dimming", null, 0, "", "EBL+: how far the laser may go down in dark scenes: 5x, 8x, 10x, 12x, 16x or 20x, as for DBLE+. 16x and 20x need the deep dimming color correction (two rows below) run first. Starts at your DBLE+ value. The projector's own menu levels only go down to about 3x. A change shows within a few seconds."),
                 new PRow(S_EBL, "!eblshiftcal", "Color shift correction", null, 0, "", "EBL+ (Valerion): Corrects the colour shift of the lasers through the laser levels: reads the white and red, green and blue at 1.5x, 2x, 3x, 4x, 5x, 6x, 7x, 8x, 10x and 12x dimming with the meter and corrects each laser, so the dimmed white keeps the full-laser white's colour. Separate from the 3D LUT: no LUT is built or changed, only the correction is saved, in the player's settings. Uses the same correction file (.ccss), meter mode and patterns as the chosen LUT's calibration. Greyed out until a 3D LUT calibration has been run and that LUT is chosen. Enter starts: aim the meter, Enter again, about 10 minutes. Enough for Deepest dimming up to 12x; 16x and 20x need the Deep dimming color correction (the row below) as well. Both read 8x and 12x: the run made last decides those two."),   // 2.259.0
                 new PRow(S_EBL, "!ebldeepcal", "Deep dimming color correction", null, 0, "", "EBL+ (Valerion): Reads the white and red, green and blue at 8x, 12x, 16x and 20x dimming with the meter and corrects each laser, so the dimmed white keeps the full-laser white's colour. No LUT is built or changed: only the correction is saved, in the player's settings. Uses the same correction file (.ccss), meter mode and patterns as the chosen LUT's calibration. Greyed out until a 3D LUT calibration has been run (Calibration LUT, Calibrate a projector) and that LUT is chosen. Enter starts: aim the meter, Enter again, about 10 minutes. Deepest dimming goes past 12x only after this has been run."),   // 2.258.0
@@ -10362,15 +10228,6 @@ namespace ClipGuard
                 new PRow(S_EBL, "!eblsmooth", "Smooth deep scenes", null, 0, "", "EBL+: with Lift Per area or AI per area, the deeper the dimming, the more evenly the lift is spread, as for DBLE+: fewer halos and less flicker, some depth and a little more grain in dark areas the cost. Nothing changes up to 2x dimming; the most at the deepest. Off: as before. Mild: dark areas get up to half the lift. Strong: up to three quarters. Its own setting, default Off. Its numbers were measured with the TITAN's rules, not on a Valerion."),   // 2.252.0
                 new PRow(S_EBL, "!eblignsubs", "Ignore subtitles", null, 0, "", "EBL+ and EBL (Valerion): as Ignore subtitles for DBLE+, its own setting: the measurements the dimming goes by leave out the black bars and the bottom 14% of the picture; laser off on black still counts subtitles. The Valerion's own EBL (without EBL+) still measures the whole picture it receives. Default Off."),   // 2.253.0
                 new PRow(S_EBL, "!ebllift", "Lift", null, 0, "", "How EBL+ lifts the picture while the laser is down, as DBLE+'s Lift: Whole picture, Per area or AI per area (faces keep their light, the dark areas' detail is made stronger). Starts at your DBLE+ value."),
-                new PRow(S_EBL, "!eblinfoh", "High values", null, 0, "", "The Valerion's own EBL High values (its DLP_SSI.ini, confirmed in its log): CP ClipPixel, AP Aperture (4 numbers), SP Speed."),   // 2.202.1
-                new PRow(S_EBL, "!eblinfom", "Medium values", null, 0, "", "The Valerion's own EBL Medium values: CP ClipPixel, AP Aperture (4 numbers), SP Speed."),
-                new PRow(S_EBL, "!eblinfol", "Low values", null, 0, "", "The Valerion's own EBL Low values: CP ClipPixel, AP Aperture (4 numbers), SP Speed."),
-                new PRow(S_EBL, "!eblcustom", "Custom EBL", null, 0, "", "Test. On: EBL is set to High and the player sends the values below to the Valerion's laser board instead of High's own, at start, on every change and again every 5 seconds (the projector puts its own back whenever it applies EBL itself). Off: the projector's own values again. What each value does is not known yet; that is what this is for. Needs Laser projector Valerion and its connection."),
-                new PRow(S_EBL, "!eblv0", "ClipPixel", null, 0, "", "Custom EBL: ClipPixel (0 to 30000, steps of 500). Starts at 5000. High 10000, Low and Medium 2000."),
-                new PRow(S_EBL, "!eblv1", "Aperture 1", null, 0, "", "Custom EBL: the first Aperture number (0 to 254, steps of 4). Starts at 16. High and Low 32, Medium 64."),
-                new PRow(S_EBL, "!eblv3", "Aperture 3", null, 0, "", "Custom EBL: the third Aperture number (0 to 254, steps of 4). Starts at 126. 254 at every level."),
-                new PRow(S_EBL, "!eblv5", "Speed", null, 0, "", "Custom EBL: Speed (0 to 16). Starts at 16. High and Medium 4, Low 1."),
-                new PRow(S_EBL, "!eblreset", "Reset to High", null, 0, "", "Custom EBL: Enter puts all six values back to High's."),
                 new PRow(S_TEST, "!chroma", "Chroma test (4:4:4)", null, 0, "", "Test patterns drawn pixel for pixel (not through the video renderer), to check that colour reaches the screen at full resolution (4:4:4) and isn't cut to 4:2:2 or 4:2:0 on the way (Windows' output format, the cable, a processor, the projector). Enter shows them; Left / Right change the pattern; Back or OK closes. Each pattern has a reference beside it showing what 4:2:2 / 4:2:0 would look like. Projectors that shift pixels for 4K can soften 1-pixel lines themselves: then the text pattern is the better guide."),   // 2.151.0
                 new PRow(S_MOTION, "!motion", "Motion test", null, 0, "", "Plays a test clip at the chosen frame rate (Left / Right: 23.976 to 60) through the normal playback path: 24 squares, one lit per frame. Photograph the screen with a 1-2 second exposure: all squares equally bright = every frame shown for the same time; uneven squares = a cadence problem (frame rate not matched, dropped or repeated frames). Tests frame rate matching, frame lock and RIFE 48p."),   // 2.156.0
                 new PRow(S_OUT, "!s3d", "3D films", null, 0, "", "Plays 3D films in 2D: one eye, stretched back to the film's shape. Auto finds side-by-side and top-and-bottom films from the picture in about 2 seconds (films only, not the Video Processor). Off shows the frame as it is."),
@@ -12741,7 +12598,7 @@ namespace ClipGuard
         string HelpDelay()
         {
 #if PLAYER
-            int fr = host.LookAheadFrames();
+            int fr = LaShown();
             return "How far the sound is held back, so it matches the picture. It includes the look-ahead ("
                 + (fr <= 0 ? "Off" : (fr >= 48 ? "48 frames" : fr >= 24 ? "Ultra High Performance" : fr >= 12 ? "High Performance" : fr.ToString(CultureInfo.InvariantCulture) + " frames")) + ", "
                 + LookAheadMs().ToString(CultureInfo.InvariantCulture) + " ms) and follows it when the look-ahead is changed. Lip sync test sets it for you.";
@@ -12795,7 +12652,7 @@ namespace ClipGuard
             if (IsLowLatencyRow()) return "Video Processor shows each captured frame as soon as it is ready instead of on a schedule set when the capture starts, so the picture is less behind the sound (about 35 ms in the PC instead of about 150). No frame is dropped. The banner's Latency line shows the time. Off: as before. Works at once (the picture may pause for a moment when it changes).";
             if (IsWindowedRow()) return "The player in a normal window that can be moved, resized and maximised (the close button closes the player), instead of full screen. Its place and size are kept. Frame rate matching and 48 Hz for films work the same as full screen. Off: full screen again. Works at once.";
             if (IsCapSoundRow()) return CapFiles()
-                ? "This PC: your source goes straight into the capture card and sends 7.1 or 5.1 PCM (multichannel PCM, not bitstream). This PC plays the capture card's sound, held back exactly as long as the picture spends in the PC, so the Video Processor works like files: the full 24-frame look-ahead (Ultra High Performance), laser off on black, DBLE off at cuts and DBLE only in dark scenes, with the files' settings, and one lip sync for both. Leave your receiver on the PC's input. Capture cards cannot take Dolby or DTS bitstream, so your source decodes the sound: Atmos height channels are given up for the full look-ahead."
+                ? "This PC: your source goes straight into the capture card and sends 7.1 or 5.1 PCM (multichannel PCM, not bitstream). This PC plays the capture card's sound, held back exactly as long as the picture spends in the PC, so the Video Processor works like files: the full 24-frame look-ahead (Ultra High Performance), laser off on black, with the files' settings, and one lip sync for both. Leave your receiver on the PC's input. Capture cards cannot take Dolby or DTS bitstream, so your source decodes the sound: Atmos height channels are given up for the full look-ahead."
                 : "Receiver: the capture card is after your receiver, which plays the sound (bitstream and Atmos included). The Video Processor keeps its own look-ahead (at most 12 frames, as your receiver's lip-sync delay has to cover it) and its own laser off on black switch. Choose This PC when your source goes straight into the capture card and sends PCM.";
 #endif
             return IsFrameLockRow() ? "Test: films from the library are timed to the display's refreshes: each frame is aimed at its own refresh (two apart at 47.952 Hz) instead of landing on whichever comes first, so they no longer flip between two. When the film's clock and the display drift a refresh apart, one frame stays up a refresh longer, once. Off: the old timing. The banner shows the holds. Works at once."
@@ -14424,27 +14281,6 @@ namespace ClipGuard
             Match v = Regex.Match(t.ToString().Replace(".", ""), "high_dynamic\":(\\d+)");
             int n; return v.Success && int.TryParse(v.Groups[1].Value, out n) ? n : -1;
         }
-        // 2.201.0: Custom EBL: ClipPixel (0xBD, 2 bytes low first), Aperture (0xB8, 4 bytes), Speed (0xC0, speed and 0)
-        // straight to the laser board, through the video service's item data 30 (SetLaserCmd; tested 10 Dec 2026:
-        // accepted, opcode ret 0). Item data 31 (the read) crashes the video service: never used.
-        public static bool EblValues(int[] v, bool log)
-        {
-            if (!Valerion || v == null || v.Length < 6) return false;
-            string[] cmds = {
-                "189,2," + (v[0] & 0xFF) + "," + ((v[0] >> 8) & 0xFF),
-                "184,4," + v[1] + "," + v[2] + "," + v[3] + "," + v[4],
-                "192,2," + v[5] + ",0" };
-            bool ok = true;
-            foreach (string c in cmds)
-            {
-                double ms;
-                string r = Exec("service call " + Vs + " 2 s16 '{\"video_item_data\":{\"id\":30,\"value\":[" + c + "]}}'", 2000, out ms);
-                if (r == null) ok = false;
-                if (log || r == null) Log(string.Format(CultureInfo.InvariantCulture, "Custom EBL [{0}]  -> {1}  {2:0} ms", c, r ?? "(no answer)", ms));
-            }
-            return ok;
-        }
-
         // 2.177.0: iris in dark scenes: the TITAN's iris, IGmTvManager 199 SetIrisLevel (F-number x10: 20, 30, 35, 40,
         // 50, 55, 70) and 200 GetIrisLevel. Tested 6 Dec 2026: 199 with 70 gives the same light as the menu's F7.0
         // (0.03 lux black both ways, grey and white 37% of normal) and the menu then shows its F7.0 laser lock.
