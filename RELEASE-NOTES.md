@@ -1,5 +1,12 @@
-**ClipGuard Media Player 2.0.0.** Download **ClipGuard Media Player Setup 2.0.0.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
+**ClipGuard Media Player 2.0.1.** Download **ClipGuard Media Player Setup 2.0.1.exe** below and run it (no administrator rights needed). It installs over earlier versions and keeps your settings. See the [README](https://github.com/peterbiancardi-fenceman/ClipGuard-Media-Player#readme) for requirements, setup, keys, the remote and the mouse.
 
+## New in 2.0.1
+
+> Three fixes for DBLE+ and EBL+ in dark scenes. They were found on an XGIMI TITAN with two films (First Blood, Thunderbolts) and have not been tried on a Valerion.
+
+- **The laser no longer rises before a cut.** When a bright shot followed a dark one, the laser started coming up about a second before the cut, and the dark scene was raised with it. Now the laser stays where the dark scene needs it until the cut, then climbs over half a second from the first frame of the brighter shot. Rises inside a shot and the slow way down are as before.
+- **Lift per area: a wider step in very dark scenes.** The step from "no lift" to "all of the lift" is now at least half the size of the lift. Before, in a deeply dimmed scene whose black sits high (about 3% signal), things only a little brighter than black got all of the lift and glowed against the background.
+- **AI per area: a face gets a little more lift than its surroundings.** Before, a found face got all of the lift, which made a face glow in a deeply dimmed scene.
 ## New in 2.0.0
 
 > A public beta. This public build has not been run on a projector yet; a test copy of it was started and played a film here on a PC without a projector. Tell us what goes wrong: a log (F11) and the film's time help most.
